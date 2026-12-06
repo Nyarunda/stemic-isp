@@ -1,11 +1,43 @@
 [workspace]
-members = ["backend/api", "backend/domain"]
+members = ["backend/api", "backend/domain", "backend/secrets"]
 resolver = "2"
 
 [workspace.package]
 version = "0.1.0"
 edition = "2021"
 publish = false
+
+[workspace.dependencies]
+axum = "0.8"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "signal", "time", "sync"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sqlx = { version = "0.8.6", default-features = false, features = [
+    "postgres",
+    "runtime-tokio",
+    "tls-rustls-ring-webpki",
+    "uuid",
+    "time",
+    "json",
+    "migrate",
+    "macros",
+] }
+uuid = { version = "1", features = ["v4", "serde"] }
+time = { version = "0.3", features = ["serde", "serde-well-known"] }
+argon2 = "0.5"
+rand_core = { version = "0.6", features = ["getrandom"] }
+sha2 = "0.10"
+hmac = "0.12"
+sha1 = "0.10"
+subtle = "2"
+aes-gcm = "0.10"
+base64 = "0.22"
+thiserror = "2"
+dotenvy = "0.15"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+tower = { version = "0.5", features = ["util"] }
+http-body-util = "0.1"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
@@ -14,3 +46,7 @@ unsafe_code = "forbid"
 dbg_macro = "deny"
 todo = "deny"
 unwrap_used = "warn"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
