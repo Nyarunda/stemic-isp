@@ -1,0 +1,35 @@
+\set ON_ERROR_STOP on
+BEGIN;
+-- Run only against the development database as isp_owner. All rows roll back.
+INSERT INTO isp.tenants (id, slug, display_name) VALUES
+('e8c0c3b0-c789-4a44-a4d9-9fa7ae529a01', 'rls-test-tenant-a', 'Isolation test A'),
+('e8c0c3b0-c789-4a44-a4d9-9fa7ae529a02', 'rls-test-tenant-b', 'Isolation test B');
+SET LOCAL ROLE isp_app;
+DO $$ BEGIN
+    IF (SELECT count(*) FROM isp.tenants) <> 0 THEN
+        RAISE EXCEPTION 'Unscoped access returned tenants';
+    END IF;
+    IF has_table_privilege(current_user, 'isp.tenants', 'INSERT') OR
+       has_table_privilege(current_user, 'isp.tenants', 'UPDATE') OR
+       has_table_privilege(current_user, 'isp.tenants', 'DELETE') THEN
+        RAISE EXCEPTION 'Application role has unexpected write privileges';
+    END IF;
+END $$;
+SELECT set_config('app.tenant_id', 'e8c0c3b0-c789-4a44-a4d9-9fa7ae529a01', true);
+DO $$ BEGIN
+    IF (SELECT count(*) FROM isp.tenants) <> 1 OR
+       NOT EXISTS (SELECT 1 FROM isp.tenants WHERE slug='rls-test-tenant-a') OR
+       EXISTS (SELECT 1 FROM isp.tenants WHERE slug='rls-test-tenant-b') THEN
+        RAISE EXCEPTION 'Tenant A isolation failed';
+    END IF;
+END $$;
+SELECT set_config('app.tenant_id', 'e8c0c3b0-c789-4a44-a4d9-9fa7ae529a02', true);
+DO $$ BEGIN
+    IF (SELECT count(*) FROM isp.tenants) <> 1 OR
+       NOT EXISTS (SELECT 1 FROM isp.tenants WHERE slug='rls-test-tenant-b') OR
+       EXISTS (SELECT 1 FROM isp.tenants WHERE slug='rls-test-tenant-a') THEN
+        RAISE EXCEPTION 'Tenant B isolation failed';
+    END IF;
+END $$;
+ROLLBACK;
+SELECT 'PASS: initial tenant RLS smoke test' AS result;
