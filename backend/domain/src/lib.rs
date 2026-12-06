@@ -48,10 +48,16 @@ mod tests {
     use super::*;
 
     fn debit(minor_units: i64) -> JournalLine {
-        JournalLine { side: Side::Debit, minor_units }
+        JournalLine {
+            side: Side::Debit,
+            minor_units,
+        }
     }
     fn credit(minor_units: i64) -> JournalLine {
-        JournalLine { side: Side::Credit, minor_units }
+        JournalLine {
+            side: Side::Credit,
+            minor_units,
+        }
     }
 
     #[test]
@@ -60,23 +66,41 @@ mod tests {
     }
     #[test]
     fn accepts_split_credit() {
-        assert_eq!(validate_journal(&[debit(5000), credit(4000), credit(1000)]), Ok(()));
+        assert_eq!(
+            validate_journal(&[debit(5000), credit(4000), credit(1000)]),
+            Ok(())
+        );
     }
     #[test]
     fn rejects_unbalanced() {
-        assert_eq!(validate_journal(&[debit(5000), credit(4999)]), Err(JournalError::Unbalanced));
+        assert_eq!(
+            validate_journal(&[debit(5000), credit(4999)]),
+            Err(JournalError::Unbalanced)
+        );
     }
     #[test]
     fn rejects_single_line() {
-        assert_eq!(validate_journal(&[debit(1)]), Err(JournalError::TooFewLines));
+        assert_eq!(
+            validate_journal(&[debit(1)]),
+            Err(JournalError::TooFewLines)
+        );
     }
     #[test]
     fn rejects_zero_and_negative() {
-        assert_eq!(validate_journal(&[debit(0), credit(0)]), Err(JournalError::NonPositiveAmount));
-        assert_eq!(validate_journal(&[debit(-1), credit(-1)]), Err(JournalError::NonPositiveAmount));
+        assert_eq!(
+            validate_journal(&[debit(0), credit(0)]),
+            Err(JournalError::NonPositiveAmount)
+        );
+        assert_eq!(
+            validate_journal(&[debit(-1), credit(-1)]),
+            Err(JournalError::NonPositiveAmount)
+        );
     }
     #[test]
     fn large_valid_totals_do_not_overflow_i64() {
-        assert_eq!(validate_journal(&[debit(i64::MAX), debit(1), credit(i64::MAX), credit(1)]), Ok(()));
+        assert_eq!(
+            validate_journal(&[debit(i64::MAX), debit(1), credit(i64::MAX), credit(1)]),
+            Ok(())
+        );
     }
 }
