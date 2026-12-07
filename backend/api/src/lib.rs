@@ -5,6 +5,7 @@
 
 pub mod audit;
 pub mod auth;
+pub mod client_ip;
 pub mod config;
 pub mod db;
 pub mod error;
@@ -16,7 +17,7 @@ pub mod secrets_store;
 pub mod state;
 
 use axum::routing::{get, patch, post, put};
-use axum::{middleware as axum_middleware, Router};
+use axum::{middleware as axum_middleware, Extension, Router};
 
 use crate::routes::{auth as auth_routes, health, journal as journal_routes, platform, tenant};
 use crate::state::AppState;
@@ -66,5 +67,6 @@ pub fn app(state: AppState) -> Router {
         .route("/health/ready", get(health::ready))
         .nest("/api", api)
         .layer(axum_middleware::from_fn(middleware::security_headers))
+        .layer(Extension(state.config.trusted_proxies.clone()))
         .with_state(state)
 }

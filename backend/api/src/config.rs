@@ -1,6 +1,7 @@
 //! Runtime configuration from environment variables. Secrets (database
 //! passwords, master keys) are read here and never logged.
 
+use crate::client_ip::TrustedProxies;
 use isp_secrets::Keyring;
 use std::env;
 use std::fmt;
@@ -21,6 +22,8 @@ pub struct Config {
     pub lockout_minutes: i32,
     /// Upper bound on concurrent Argon2 computations (CPU and memory guard).
     pub password_hash_concurrency: usize,
+    /// Reverse proxies whose `X-Forwarded-For` entries are believed.
+    pub trusted_proxies: Arc<TrustedProxies>,
     pub keyring: Arc<Keyring>,
 }
 
@@ -32,6 +35,7 @@ impl fmt::Debug for Config {
             .field("cookie_secure", &self.cookie_secure)
             .field("session_idle", &self.session_idle)
             .field("session_absolute", &self.session_absolute)
+            .field("trusted_proxies", &self.trusted_proxies)
             .field("keyring", &self.keyring)
             .finish_non_exhaustive()
     }
@@ -43,6 +47,8 @@ pub enum ConfigError {
     Missing(&'static str),
     #[error("invalid value for {0}")]
     Invalid(&'static str),
+    #[error("TRUSTED_PROXIES: {0}")]
+    TrustedProxies(String),
     #[error("master keys: {0}")]
     Keys(#[from] isp_secrets::SecretsError),
 }
@@ -77,6 +83,10 @@ impl Config {
             lockout_minutes: optional_number("LOCKOUT_MINUTES", 15)?,
             password_hash_concurrency: optional_number("PASSWORD_HASH_CONCURRENCY", 4_usize)?
                 .max(1),
+            trusted_proxies: Arc::new(
+                TrustedProxies::parse(&env::var("TRUSTED_PROXIES").unwrap_or_default())
+                    .map_err(ConfigError::TrustedProxies)?,
+            ),
             keyring: Arc::new(keyring),
         })
     }
