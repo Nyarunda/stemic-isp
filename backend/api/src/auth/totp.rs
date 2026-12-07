@@ -36,24 +36,32 @@ pub fn code_for(secret: &[u8], unix_seconds: u64) -> Option<String> {
 /// Checks `code` against the current window and its neighbours, in constant
 /// time per comparison.
 pub fn verify(secret: &[u8], code: &str, unix_seconds: u64) -> bool {
+    matching_step(secret, code, unix_seconds).is_some()
+}
+
+pub fn matching_step(secret: &[u8], code: &str, unix_seconds: u64) -> Option<i64> {
     let code = code.trim();
     if code.len() != DIGITS as usize || !code.bytes().all(|b| b.is_ascii_digit()) {
-        return false;
+        return None;
     }
-    let counter = (unix_seconds / STEP_SECONDS) as i64;
-    let mut matched = 0_u8;
+    let counter = i64::try_from(unix_seconds / STEP_SECONDS).ok()?;
+    let mut matched = None;
     for delta in -WINDOW..=WINDOW {
         let Ok(step) = u64::try_from(counter + delta) else {
             continue;
         };
         if let Some(expected) = code_at(secret, step) {
-            matched |= format!("{expected:06}")
+            if format!("{expected:06}")
                 .as_bytes()
                 .ct_eq(code.as_bytes())
-                .unwrap_u8();
+                .unwrap_u8()
+                == 1
+            {
+                matched = i64::try_from(step).ok();
+            }
         }
     }
-    matched == 1
+    matched
 }
 
 /// RFC 4648 base32 without padding, as authenticator apps expect.
