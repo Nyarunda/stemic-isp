@@ -22,8 +22,8 @@ use axum::routing::{get, patch, post, put};
 use axum::{middleware as axum_middleware, Extension, Router};
 
 use crate::routes::{
-    auth as auth_routes, health, invitations, journal as journal_routes, platform, platform_staff,
-    phone, platform_support, routers, tenant, wireguard,
+    auth as auth_routes, health, invitations, journal as journal_routes, phone, platform,
+    platform_staff, platform_support, routers, tenant, wireguard,
 };
 use crate::state::AppState;
 
