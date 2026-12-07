@@ -14,6 +14,7 @@ const router = createRouter({
       component: () => import('./layouts/AppShell.vue'),
       children: [
         { path: '', component: () => import('./views/DashboardView.vue') },
+        { path: 'routers', component: () => import('./views/RoutersView.vue') },
         { path: 'users', component: () => import('./views/UsersView.vue') },
         { path: 'journal', component: () => import('./views/JournalView.vue') },
         { path: 'audit', component: () => import('./views/AuditView.vue') },
