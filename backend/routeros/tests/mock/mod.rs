@@ -214,7 +214,7 @@ async fn session(socket: TcpStream, options: MockOptions, stats: Arc<Stats>) {
                 // Send from a task so other commands interleave, as on a router.
                 tokio::spawn(async move {
                     for i in 0..count {
-                        let kind = if i % 4 == 0 { "wlan" } else { "ether" };
+                        let kind = if i.is_multiple_of(4) { "wlan" } else { "ether" };
                         if type_filter.as_deref().is_some_and(|t| t != kind) {
                             continue;
                         }
