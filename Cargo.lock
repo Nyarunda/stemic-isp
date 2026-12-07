@@ -825,6 +825,16 @@ name = "isp-domain"
 version = "0.1.0"
 
 [[package]]
+name = "isp-routeros"
+version = "0.1.0"
+dependencies = [
+ "md-5",
+ "thiserror",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "isp-secrets"
 version = "0.1.0"
 dependencies = [

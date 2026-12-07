@@ -121,6 +121,9 @@ jobs:
           kill -TERM "$api"
           wait "$api"
 
+      - name: RouterOS codec benchmark
+        run: cargo bench -p isp-routeros --bench codec $CARGO_LOCKED
+
       - name: Ignored advisories are not in the build graph
         run: |
           # .cargo/audit.toml ignores advisories for crates that are only in the

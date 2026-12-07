@@ -1,0 +1,22 @@
+[package]
+name = "isp-routeros"
+description = "Native asynchronous MikroTik RouterOS API client"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+tokio = { workspace = true, features = ["io-util"] }
+thiserror.workspace = true
+tracing.workspace = true
+md-5 = "0.10"
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["io-util", "rt-multi-thread", "macros", "test-util"] }
+
+[[bench]]
+name = "codec"
+harness = false
+
+[lints]
+workspace = true
