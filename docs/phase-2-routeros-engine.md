@@ -220,8 +220,100 @@ Unit tests cover target building and encoding, head parsing, the chunk
 decoder (every prefix of a valid body, hostile sizes, endless lines and
 trailers), error mapping and JSON-to-row conversion.
 
+## Reachability probe (3E)
+
+`isp_routeros::probe(&RouterConfig, Depth)` answers "can the platform reach
+this router, and where does it stop?" without changing anything on it.
+
+| Depth | Steps | Sends credentials? |
+|---|---|---|
+| `Tcp` | open the API port | no |
+| `Tls` | TCP, then the TLS handshake with the certificate validated (public CA, own CA or pinned fingerprint) | no |
+| `Login` | TCP, TLS, then `/login` and close | yes, the login only |
+
+The result is a `Report`: the outcome, the time of each completed step, and
+the total time. A failure names the stage and a class:
+
+| Failure | Typical cause |
+|---|---|
+| `Refused` | nothing listening, reset by a firewall |
+| `TimedOut` | firewall drop, router down, tunnel down |
+| `Unreachable` | no route to the host or network |
+| `CertificateRejected` | wrong pin, unknown CA, expired, name mismatch |
+| `TlsFailed` | the port speaks plain API, handshake reset |
+| `AuthenticationRejected` | wrong username or password |
+| `LegacyLoginRefused` | router offers only the pre-6.43 login |
+| `ProtocolError`, `Io` | the peer is not a RouterOS API, other I/O errors |
+
+Rules for callers (the connection lifecycle manager, 3F):
+
+- Use `Depth::Tls` for routine health checks. A `Login` probe is a real login
+  and repeated wrong passwords trip the router's own login protection; after
+  `AuthenticationRejected`, do not probe with credentials again until the
+  credential has been replaced.
+- Probes are bounded (per-step timeouts, hard ceiling of 30 s), use their own
+  short-lived connection, and never touch a `Router`'s shared session or
+  backoff state.
+- A report holds no password, certificate or router-supplied text, so it can
+  be stored and shown as it is.
+- Probes must target only the router's authorized management address (the
+  overlay address from the router inventory), never an address taken from
+  user input at probe time.
+
+Tests (`tests/reachability.rs`): each depth, pinned and own-CA trust, wrong
+pin, wrong CA and wrong name (no password sent), wrong password, closed port,
+silent router (TLS and login timeouts within bounds), a TLS client against the
+plain port, the plain test transport, and secrets absent from reports.
+
+## Connection lifecycle manager (3F)
+
+`isp_routeros::lifecycle` keeps a health record for each router and decides
+when to look again. A pure `Tracker` state machine (no clock, socket or
+randomness; time is passed in) is wrapped by `Lifecycle`, which runs the 3E
+probes. `check_due(&routers, concurrency)` checks many routers with a global
+concurrency limit and returns the state changes.
+
+| State | Meaning | Next check |
+|---|---|---|
+| `Unknown` | never checked | at once |
+| `Reachable` | last check passed; the platform may send work | every 60 s (+ up to 10% jitter) |
+| `Degraded` | 1 or 2 failures in a row | retry after 15 s, 30 s |
+| `Down` | 3 or more failures in a row | 60 s, 120 s, 240 s, then every 5 min |
+| `ActionRequired(..)` | an operator must act | **never, until `resume()`** |
+
+- **First contact** does a full login check; **routine checks** stop after
+  the certificate is validated and send no credentials. A login check
+  happens again only after `resume()`.
+- **`ActionRequired`** is not an outage. It is entered on a rejected password
+  (`FixCredentials`), a rejected certificate (`VerifyCertificate`: the router
+  may have regenerated it, or something is intercepting the connection; the
+  pin is never updated automatically) and the obsolete pre-6.43 login
+  (`UpgradeRouter`). Nothing is sent to the router afterwards, so repeated
+  wrong credentials cannot trip its login protection. After the credential,
+  pin or firmware is fixed, `resume()` schedules an immediate full check.
+- Jitter is deterministic per router and check, so a fleet is spread out
+  without a random-number dependency and tests stay exact.
+- One probe per router at a time; a `Snapshot` (state, failures in a row,
+  time in state, last success, last failure stage and class, latency, time to
+  next check) can be read at any moment without waiting for a probe.
+- `Transition` values (`from`, `to`) are what the platform should audit and
+  notify on. Snapshots hold no secrets.
+- `Snapshot::state.is_usable()` is true only for `Reachable`; workers that
+  send commands should check it first.
+
+Tests: the state machine is unit-tested with injected times (backoff
+sequence and cap, degraded to down to recovered, never-reached routers,
+every action-required cause, resume, jitter bounds and spread);
+`tests/lifecycle.rs` runs it against the mock router (login once then only
+TLS, outage and backoff, wrong password probed once, changed certificate
+refused, bounded concurrent checks with no traffic when nothing is due).
+
+Not yet connected to the database or the API: persisting snapshots, the
+background schedule, and the router status screen come with the Router
+Manager phase.
+
 ## Next
 
 1. Run the laboratory kit on real routers (hAP, CCR, CHR; RouterOS 6.49 and
    7.x) and record the results here, including a REST read against `www-ssl`.
-2. Phase 3: WireGuard connectivity (`claude/phase-3-wireguard`).
+2. Wire the lifecycle manager to the router inventory (Phase 5, Router Manager): load routers, decrypt credentials in memory, run `check_due` on a schedule, store snapshots.

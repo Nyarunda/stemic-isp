@@ -10,6 +10,11 @@
 //!   pinned router certificate).
 //! * [`authentication`]: login for RouterOS 6.43+ and v7.
 //! * [`client`]: a managed router that reconnects with backoff.
+//! * [`lifecycle`]: per-router health state (reachable, degraded, down,
+//!   action required) with backoff, jitter and no repeated bad logins.
+//! * [`reachability`]: a bounded, read-only probe that says how far a
+//!   connection to a router gets (TCP, TLS certificate, login) and why it
+//!   stops.
 //! * [`rest`]: the RouterOS v7 REST adapter and the [`Gateway`] that prefers
 //!   the binary API and falls back to REST.
 //! * [`capabilities`]: what a router is and can do (model, version, Wi-Fi
@@ -25,6 +30,8 @@ pub mod codec;
 pub mod command;
 pub mod connection;
 pub mod error;
+pub mod lifecycle;
+pub mod reachability;
 pub mod response;
 pub mod rest;
 pub mod tls;
@@ -36,6 +43,8 @@ pub use client::{connect, Router, RouterConfig, Transport};
 pub use command::Command;
 pub use connection::{Connection, ConnectionConfig, ReplyStream, Response};
 pub use error::{CodecError, CommandError, Error, Result, Trap};
+pub use lifecycle::{check_due, Lifecycle, Policy, Snapshot, State};
+pub use reachability::{probe, Depth, Failure, Outcome, Report, Stage};
 pub use response::{Reply, ReplyKind, Row};
 pub use rest::{Gateway, Method, Protocol, RestClient, RestConfig, Selection};
 pub use tls::TlsTrust;
