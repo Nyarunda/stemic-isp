@@ -100,3 +100,28 @@ staff username. ISPs can see who from support looked, and when.
   delivered by email today.
 - Subscriber (end-customer) accounts. These belong to the Phase 9
   self-service portal.
+
+
+## Credential concurrency hardening (migration 0011)
+
+Password verification and hashing remain outside the database transaction.
+After verification, login locks the user row and rechecks the exact
+observed password hash, identifier, current status, lockout and temporary
+password expiry. The lock is held through session creation, so a reset
+that wins first invalidates the old credential, and a reset that runs
+after login revokes the session that login just created. A stale result
+does not change the new credential's failure counters.
+
+Password changes compare the exact observed hash under the same lock,
+recheck the live session, lockout and expiry, then revoke other sessions.
+Two concurrent first-password changes cannot both succeed. Temporary
+sessions cease to authenticate when their password expires even if the
+cookie was issued earlier.
+
+Migration 0011 is additive relative to the deployed migration history,
+but replaces the old three-argument password-change database function;
+apply it with the matching API build (do not mix old and new API versions).
+The tests exercise the stale-snapshot boundary, concurrent password
+replacement and a session which crosses the expiry deadline. Mobile
+numbers remain unverified until SMS proof of possession is implemented.
+No new dependencies or services.
