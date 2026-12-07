@@ -80,6 +80,9 @@ fn phone_prefix(input: &str) -> Option<String> {
         Some(format!("+254{local}"))
     } else if compact.starts_with('+') {
         Some(compact)
+    } else if compact.starts_with(['7', '1']) {
+        // 712 345 is how staff type a Kenyan number without the leading 0.
+        Some(format!("+254{compact}"))
     } else {
         Some(format!("+{compact}"))
     }
@@ -523,6 +526,8 @@ mod tests {
         assert_eq!(phone_prefix("0712 34").as_deref(), Some("+25471234"));
         assert_eq!(phone_prefix("+254 712").as_deref(), Some("+254712"));
         assert_eq!(phone_prefix("254712").as_deref(), Some("+254712"));
+        assert_eq!(phone_prefix("712 345").as_deref(), Some("+254712345"));
+        assert_eq!(phone_prefix("112").as_deref(), Some("+254112"));
         assert_eq!(phone_prefix("john"), None);
         assert_eq!(phone_prefix("07x"), None);
         assert_eq!(phone_prefix(""), None);
