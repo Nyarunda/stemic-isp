@@ -18,7 +18,7 @@ pub mod state;
 use axum::routing::{get, patch, post, put};
 use axum::{middleware as axum_middleware, Router};
 
-use crate::routes::{auth as auth_routes, health, journal as journal_routes, platform, tenant};
+use crate::routes::{auth as auth_routes, health, invitations, journal as journal_routes, platform, tenant};
 use crate::state::AppState;
 
 /// Embedded migrations (also used by `isp-migrate`).
@@ -28,6 +28,14 @@ pub fn app(state: AppState) -> Router {
     let api = Router::new()
         .route("/auth/login", post(auth_routes::login))
         .route("/auth/logout", post(auth_routes::logout))
+        .route("/invitations/register", post(invitations::register))
+        .route("/invitations/accept", post(invitations::accept))
+        .route(
+            "/invitations",
+            get(invitations::list_staff).post(invitations::invite_staff),
+        )
+        .route("/invitations/{id}/revoke", post(invitations::revoke_staff))
+        .route("/platform/tenant-invitations", post(invitations::invite_owner))
         .route("/auth/me", get(auth_routes::me))
         .route("/auth/tenant", post(auth_routes::select_tenant))
         .route("/auth/mfa/setup", post(auth_routes::mfa_setup))
