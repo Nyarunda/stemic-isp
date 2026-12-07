@@ -424,3 +424,162 @@ async fn isp_staff_sign_in_with_their_mobile_number() {
         StatusCode::UNAUTHORIZED
     );
 }
+
+#[tokio::test]
+async fn stale_password_snapshot_cannot_survive_a_reset() {
+    let Some(app) = common::setup().await else {
+        return;
+    };
+    let admin = app.platform_session().await;
+    let (id, username, old_cookie) = onboard_staff(&app, &admin, &["platform.tenants.read"]).await;
+    let user_id: uuid::Uuid = id.parse().unwrap();
+
+    // Capture the credential which a login or password-change request might
+    // be verifying outside the database while another request resets it.
+    let old_hash: String = sqlx::query_scalar("SELECT password_hash FROM isp.users WHERE id=$1")
+        .bind(user_id)
+        .fetch_one(&app.migrator_pool)
+        .await
+        .unwrap();
+    let reset = app
+        .post(
+            &format!("/api/platform/staff/{id}/reset-password"),
+            Some(&admin),
+            json!({}),
+        )
+        .await;
+    assert_eq!(reset.status, StatusCode::OK);
+    let temporary = reset.body["temporary_password"].as_str().unwrap();
+    assert_eq!(
+        app.get("/api/auth/me", &old_cookie).await.status,
+        StatusCode::UNAUTHORIZED
+    );
+
+    // Deterministic regression at the exact boundary after Argon2. A stale
+    // verification result must not authorize the login transaction.
+    let matched: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM isp.auth_recheck_credentials($1,$2,$3,$4))",
+    )
+    .bind(user_id)
+    .bind("username")
+    .bind(&username)
+    .bind(&old_hash)
+    .fetch_one(&app.app_pool)
+    .await
+    .unwrap();
+    assert!(!matched);
+    let (status, cookie, _) = sign_in(&app, &username, temporary).await;
+    assert_eq!(status, StatusCode::OK);
+    let cookie = cookie.unwrap();
+    let session_id: uuid::Uuid =
+        sqlx::query_scalar("SELECT id FROM isp.sessions WHERE user_id=$1 AND revoked_at IS NULL")
+            .bind(user_id)
+            .fetch_one(&app.app_pool)
+            .await
+            .unwrap();
+
+    // Even with a valid current session, the old observed hash cannot
+    // overwrite the new password. No new hash or session is created.
+    let replacement = app
+        .state
+        .hasher
+        .hash("another long password".into())
+        .await
+        .unwrap();
+    let mut tx = isp_api::db::begin_scoped(&app.app_pool, &isp_api::db::Scope::user(user_id))
+        .await
+        .unwrap();
+    let changed: bool = sqlx::query_scalar("SELECT isp.change_own_password($1,$2,$3,$4)")
+        .bind(user_id)
+        .bind(session_id)
+        .bind(&old_hash)
+        .bind(replacement)
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+    assert!(!changed);
+    tx.commit().await.unwrap();
+
+    // The 72-hour deadline also covers a session issued before expiry.
+    sqlx::query("UPDATE isp.users SET password_expires_at=now()-interval '1 second' WHERE id=$1")
+        .bind(user_id)
+        .execute(&app.migrator_pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        app.get("/api/auth/me", &cookie).await.status,
+        StatusCode::UNAUTHORIZED
+    );
+    let change = app
+        .post(
+            "/api/auth/password",
+            Some(&cookie),
+            json!({"current_password":temporary,"new_password":NEW_PASSWORD}),
+        )
+        .await;
+    assert_eq!(change.status, StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn concurrent_first_password_changes_have_one_winner() {
+    let Some(app) = common::setup().await else {
+        return;
+    };
+    let admin = app.platform_session().await;
+    let username = unique("race").replace('-', ".");
+    let created = app
+        .post(
+            "/api/platform/staff",
+            Some(&admin),
+            json!({"username":username,"display_name":"Race","permissions":["platform.tenants.read"]}),
+        )
+        .await;
+    assert_eq!(created.status, StatusCode::CREATED);
+    let temp = created.body["temporary_password"].as_str().unwrap();
+    let (_, a, _) = sign_in(&app, &username, temp).await;
+    let (_, b, _) = sign_in(&app, &username, temp).await;
+    let a = a.unwrap();
+    let b = b.unwrap();
+    let password_a = "first recipient chosen password";
+    let password_b = "second recipient chosen password";
+    let (first, second) = tokio::join!(
+        app.post(
+            "/api/auth/password",
+            Some(&a),
+            json!({"current_password":temp,"new_password":password_a}),
+        ),
+        app.post(
+            "/api/auth/password",
+            Some(&b),
+            json!({"current_password":temp,"new_password":password_b}),
+        ),
+    );
+    assert_eq!(
+        [first.status, second.status]
+            .iter()
+            .filter(|status| **status == StatusCode::NO_CONTENT)
+            .count(),
+        1,
+        "{:?} / {:?}",
+        first.body,
+        second.body
+    );
+    let (winner, loser, winner_password) = if first.status == StatusCode::NO_CONTENT {
+        (&a, &b, password_a)
+    } else {
+        (&b, &a, password_b)
+    };
+    assert_eq!(app.get("/api/auth/me", winner).await.status, StatusCode::OK);
+    assert_eq!(
+        app.get("/api/auth/me", loser).await.status,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        sign_in(&app, &username, temp).await.0,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        sign_in(&app, &username, winner_password).await.0,
+        StatusCode::OK
+    );
+}
