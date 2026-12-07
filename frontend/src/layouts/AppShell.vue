@@ -21,6 +21,13 @@ const groups = computed<{ label: string; items: NavItem[] }[]>(() => [
     items: [{ to: '/', label: 'Dashboard', show: !!me.value?.active_tenant }],
   },
   {
+    label: 'Business',
+    items: [
+      { to: '/customers', label: 'Customers', show: can('customers.read') },
+      { to: '/plans', label: 'Plans and services', show: can('plans.read') },
+    ],
+  },
+  {
     label: 'Network',
     items: [{ to: '/routers', label: 'Router inventory', show: can('routers.read') }],
   },
