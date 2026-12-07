@@ -70,31 +70,37 @@ pub struct PasswordHasherPool {
 
 impl PasswordHasherPool {
     pub fn new(concurrency: usize) -> Self {
+        let _ = dummy_hash();
         Self {
             permits: Arc::new(Semaphore::new(concurrency.max(1))),
         }
     }
 
-    pub async fn hash(&self, password: String) -> ApiResult<String> {
-        let _permit = self
+    async fn run_blocking<T: Send + 'static>(
+        &self,
+        job: impl FnOnce() -> T + Send + 'static,
+    ) -> ApiResult<T> {
+        let permit = self
             .permits
-            .acquire()
-            .await
-            .map_err(|_| ApiError::Internal("hasher closed".into()))?;
-        tokio::task::spawn_blocking(move || hash_blocking(&password))
-            .await
-            .map_err(|e| ApiError::Internal(format!("hash task: {e}")))?
+            .clone()
+            .try_acquire_owned()
+            .map_err(|_| ApiError::RateLimited)?;
+        tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            job()
+        })
+        .await
+        .map_err(|e| ApiError::Internal(format!("hash task: {e}")))
+    }
+
+    pub async fn hash(&self, password: String) -> ApiResult<String> {
+        self.run_blocking(move || hash_blocking(&password)).await?
     }
 
     /// Verifies `password` against `stored_hash`, or against a dummy hash when
     /// the account does not exist, taking similar time either way.
     pub async fn verify(&self, stored_hash: Option<String>, password: String) -> ApiResult<bool> {
-        let _permit = self
-            .permits
-            .acquire()
-            .await
-            .map_err(|_| ApiError::Internal("hasher closed".into()))?;
-        tokio::task::spawn_blocking(move || match stored_hash {
+        self.run_blocking(move || match stored_hash {
             Some(hash) => verify_blocking(&hash, &password),
             None => {
                 let _ = verify_blocking(dummy_hash(), &password);
@@ -102,13 +108,45 @@ impl PasswordHasherPool {
             }
         })
         .await
-        .map_err(|e| ApiError::Internal(format!("verify task: {e}")))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn cancellation_does_not_release_active_blocking_permit() {
+        let pool = PasswordHasherPool::new(1);
+        let worker = pool.clone();
+        let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+        let (finish_tx, finish_rx) = std::sync::mpsc::channel();
+        let task = tokio::spawn(async move {
+            worker
+                .run_blocking(move || {
+                    let _ = started_tx.send(());
+                    let _ = finish_rx.recv();
+                })
+                .await
+        });
+        tokio::time::timeout(std::time::Duration::from_secs(5), started_rx)
+            .await
+            .unwrap()
+            .unwrap();
+        task.abort();
+        let _ = task.await;
+        let rejected = matches!(pool.run_blocking(|| ()).await, Err(ApiError::RateLimited));
+        finish_tx.send(()).unwrap();
+        assert!(rejected);
+        let permit = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            pool.permits.clone().acquire_owned(),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        drop(permit);
+    }
 
     #[test]
     fn hashes_are_argon2id_and_verify() {
