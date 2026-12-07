@@ -9,12 +9,14 @@ use rustix::process::geteuid;
 use sqlx::postgres::{PgConnectOptions, PgSslMode};
 use sqlx::ConnectOptions;
 use url::Url;
+use zeroize::Zeroizing;
 
 use crate::AgentError;
 
 const VARIABLE: &str = "WG_AGENT_DATABASE_URL_FILE";
 const CREDENTIAL_PATH: &str = "/run/credentials/isp-wg-agent.service/database-url";
 const MAX_BYTES: u64 = 4096;
+const MAX_CA_BYTES: u64 = 128 * 1024;
 
 fn invalid<T>() -> Result<T, AgentError> {
     Err(AgentError::InvalidCredentials)
@@ -77,10 +79,29 @@ pub(super) fn load() -> Result<PgConnectOptions, AgentError> {
     let run = directory(&root, "run", uid, false)?;
     let credentials = directory(&run, "credentials", uid, false)?;
     let service = directory(&credentials, "isp-wg-agent.service", uid, true)?;
+    let mut text = Zeroizing::new(String::new());
+    protected_file(&service, "database-url", uid, MAX_BYTES)?
+        .take(MAX_BYTES + 1)
+        .read_to_string(&mut text)
+        .map_err(|_| AgentError::InvalidCredentials)?;
+    if text.len() as u64 > MAX_BYTES {
+        return invalid();
+    }
+    let mut ca = Vec::new();
+    protected_file(&service, "ca.pem", uid, MAX_CA_BYTES)?
+        .take(MAX_CA_BYTES + 1)
+        .read_to_end(&mut ca)
+        .map_err(|_| AgentError::InvalidCredentials)?;
+    validate_ca(&ca)?;
+    // Use bytes read from the verified descriptor, not a path reopened by SQLx.
+    Ok(parse(text.trim_end_matches(['\r', '\n']))?.ssl_root_cert_from_pem(ca))
+}
+
+fn protected_file(directory: &File, name: &str, uid: u32, limit: u64) -> Result<File, AgentError> {
     let file = File::from(
         openat(
-            &service,
-            "database-url",
+            directory,
+            name,
             OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK,
             Mode::empty(),
         )
@@ -93,18 +114,28 @@ pub(super) fn load() -> Result<PgConnectOptions, AgentError> {
         || (metadata.uid() != 0 && metadata.uid() != uid)
         || metadata.mode() & 0o7777 != 0o400
         || metadata.nlink() != 1
-        || metadata.len() > MAX_BYTES
+        || metadata.len() == 0
+        || metadata.len() > limit
     {
         return invalid();
     }
-    let mut text = String::new();
-    file.take(MAX_BYTES + 1)
-        .read_to_string(&mut text)
-        .map_err(|_| AgentError::InvalidCredentials)?;
-    if text.len() as u64 > MAX_BYTES {
+    Ok(file)
+}
+
+fn validate_ca(bytes: &[u8]) -> Result<(), AgentError> {
+    if bytes.len() as u64 > MAX_CA_BYTES {
         return invalid();
     }
-    parse(text.trim_end_matches(['\r', '\n']))
+    let pem = std::str::from_utf8(bytes).map_err(|_| AgentError::InvalidCredentials)?;
+    let pem = pem.trim();
+    if !pem.starts_with("-----BEGIN CERTIFICATE-----")
+        || !pem.ends_with("-----END CERTIFICATE-----")
+        || pem.contains("PRIVATE KEY")
+    {
+        return invalid();
+    }
+    // Rustls performs actual certificate parsing and trust verification.
+    Ok(())
 }
 
 fn decode(value: &str) -> Result<String, AgentError> {
@@ -121,19 +152,39 @@ fn parse(text: &str) -> Result<PgConnectOptions, AgentError> {
     if text.chars().any(char::is_control) || text.len() as u64 > MAX_BYTES {
         return invalid();
     }
-    let url = Url::parse(text).map_err(|_| AgentError::InvalidCredentials)?;
-    if !matches!(url.scheme(), "postgres" | "postgresql")
-        || url.query().is_some()
-        || url.fragment().is_some()
-        || url.username() != "isp_wg_agent"
+    let (scheme, remainder) = text
+        .split_once("://")
+        .ok_or(AgentError::InvalidCredentials)?;
+    if !matches!(scheme, "postgres" | "postgresql") {
+        return invalid();
+    }
+    let (userinfo, location) = remainder
+        .split_once('@')
+        .ok_or(AgentError::InvalidCredentials)?;
+    let (user, encoded_password) = userinfo
+        .split_once(':')
+        .ok_or(AgentError::InvalidCredentials)?;
+    if user != "isp_wg_agent"
+        || location.contains('@')
+        || encoded_password.contains('/')
+        || encoded_password.contains('?')
+        || encoded_password.contains('#')
+        || encoded_password.contains(':')
     {
+        return invalid();
+    }
+    // Parse only the non-secret location with Url, so it does not allocate
+    // a second full URL containing the password.
+    let url = Url::parse(&format!("{scheme}://{location}"))
+        .map_err(|_| AgentError::InvalidCredentials)?;
+    if url.query().is_some() || url.fragment().is_some() || !url.username().is_empty() {
         return invalid();
     }
     let host = url
         .host_str()
         .filter(|host| !host.is_empty())
         .ok_or(AgentError::InvalidCredentials)?;
-    let password = decode(url.password().ok_or(AgentError::InvalidCredentials)?)?;
+    let password = Zeroizing::new(decode(encoded_password)?);
     let database = decode(
         url.path()
             .strip_prefix('/')
@@ -148,7 +199,7 @@ fn parse(text: &str) -> Result<PgConnectOptions, AgentError> {
         .host(host)
         .port(url.port().unwrap_or(5432))
         .username("isp_wg_agent")
-        .password(&password)
+        .password(password.as_str())
         .database(&database)
         .ssl_mode(PgSslMode::VerifyFull)
         .application_name("isp-wg-agent")
@@ -158,6 +209,15 @@ fn parse(text: &str) -> Result<PgConnectOptions, AgentError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ca_input_is_bounded_and_requires_certificate_pem() {
+        assert!(validate_ca(b"").is_err());
+        assert!(validate_ca(b"-----BEGIN PRIVATE KEY-----\nx\n-----END PRIVATE KEY-----").is_err());
+        assert!(validate_ca(&vec![b'x'; MAX_CA_BYTES as usize + 1]).is_err());
+        // Structural validation only; actual DER/trust validation is Rustls.
+        assert!(validate_ca(b"-----BEGIN CERTIFICATE-----\nx\n-----END CERTIFICATE-----").is_ok());
+    }
 
     #[test]
     fn strict_urls_refuse_missing_credentials_and_overrides() {

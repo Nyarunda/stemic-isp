@@ -78,7 +78,8 @@ impl PgSession {
                 .map_err(|_| AgentError::DatabaseUnavailable)?;
         }
         let rows = sqlx::query_as::<_, (i32, bool, bool)>(
-            "SELECT pg_backend_pid(), NOT pg_is_in_recovery(),              current_setting('transaction_read_only') = 'off'",
+            "SELECT pg_backend_pid(), NOT pg_is_in_recovery(), \
+             current_setting('transaction_read_only') = 'off'",
         )
         .fetch_all(&mut connection)
         .await
