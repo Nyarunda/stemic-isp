@@ -52,7 +52,22 @@ Tenant-specific routing authorization is independent of the public key.
 
 ## Execution, failure and audit
 
-Single active executor per interface; bounded 128-operation plan and
+Single active executor per interface: acquire an exclusive host lock file
+in a protected local directory using a nonblocking OS file lock, and a
+PostgreSQL session advisory lock on a dedicated pinned connection for
+the whole run. The lock namespace/key is installation-wide and agreed by
+all executors for this gateway; it is not supplied by a tenant. Neither
+lock may be borrowed from a connection pool or silently reacquired after
+failure. If either cannot be acquired, exit without changes. Before each
+mutation, verify both locks and the original database session are still
+held; loss, disconnection or uncertainty stops the run before further
+changes, with no automatic reconnect or resume. Hold the local lock until
+any in-flight operation has terminated, then require fresh observation
+and both locks for a new run. Advisory locking is cooperative, not a
+kernel fencing token: the executor must remain the only authorized writer
+in its dedicated host namespace.
+
+Bounded 128-operation plan and
 provisional 5-second deadline per host operation, configurable only by
 deployment operators. Timeout/partial failure stops the batch, reads the
 actual state again, obtains fresh desired state and replans with bounded
@@ -65,7 +80,12 @@ count, interface identifier, revision, outcome and duration; no keys,
 credentials, command output containing sensitive values or tenant secrets.
 Dry-run is default: display redacted plan and counts, never mutate.
 An operator-approved activation setting plus an approved lab host is
-required for any live operation. No automatic production activation.
+required for any live operation. The executor has no live effect until
+the Phase 3D.4 firewall design is approved and its isolation controls
+are installed and verified on that lab host, and the user gives a
+separate explicit go-ahead for lab activation. Approval of PR #19 only
+authorizes implementation and mock tests, not host changes. No automatic
+production activation.
 
 ## Validation and approval gates
 

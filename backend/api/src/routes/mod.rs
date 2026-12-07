@@ -8,3 +8,4 @@ pub mod platform_support;
 pub mod routers;
 pub mod tenant;
 pub mod validate;
+pub mod wireguard;
