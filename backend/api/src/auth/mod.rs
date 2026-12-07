@@ -331,7 +331,7 @@ pub async fn load_context(
          LEFT JOIN isp.tenants t ON t.id = m.tenant_id AND t.status = 'active' \
          LEFT JOIN isp.roles r ON r.key = m.role_key \
          LEFT JOIN isp.role_permissions rp ON rp.role_key = r.key \
-         WHERE u.id = $1 \
+         WHERE u.id = $1 AND (NOT u.must_change_password OR u.password_expires_at > clock_timestamp()) \
          GROUP BY u.id, u.email, u.phone, u.username, u.must_change_password, \
                   u.display_name, u.status, u.is_platform_staff, u.mfa_enabled, \
                   m.role_key, r.rank, r.requires_mfa, t.slug, t.display_name",

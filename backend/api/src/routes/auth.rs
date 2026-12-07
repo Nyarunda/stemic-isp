@@ -161,6 +161,23 @@ async fn credentials_for(
     .await
 }
 
+// Acquire the user's row lock only after Argon2 completes. Re-read the
+// credential state under that lock before creating a session or changing
+// authentication counters. Never hold a connection during password hashing.
+async fn recheck_credentials(
+    conn: &mut PgConnection,
+    identifier: &Identifier,
+    observed: &Credentials,
+) -> Result<Option<Credentials>, sqlx::Error> {
+    sqlx::query_as("SELECT * FROM isp.auth_recheck_credentials($1, $2, $3, $4)")
+        .bind(observed.user_id)
+        .bind(identifier.kind())
+        .bind(identifier.value())
+        .bind(&observed.password_hash)
+        .fetch_optional(conn)
+        .await
+}
+
 async fn record_login_result(
     conn: &mut PgConnection,
     state: &AppState,
@@ -219,6 +236,11 @@ pub async fn login(
         return Err(ApiError::InvalidCredentials);
     };
 
+    let Some(credentials) = recheck_credentials(&mut tx, &identifier, &credentials).await? else {
+        // A reset, phone change or other credential update won the race.
+        // Do not record a stale failure or successful login against the new hash.
+        return Err(ApiError::InvalidCredentials);
+    };
     let user_id = credentials.user_id;
     let locked = credentials
         .locked_until
@@ -669,11 +691,19 @@ pub async fn change_password(
         .ok_or(ApiError::Unauthenticated)?;
     let current_ok = state
         .hasher
-        .verify(Some(credentials.password_hash), request.current_password)
+        .verify(Some(credentials.password_hash.clone()), request.current_password)
         .await?;
     if !current_ok {
         let mut tx = db::begin_scoped(&state.pool, &ctx.user_scope()).await?;
-        record_login_result(&mut tx, &state, ctx.user_id, false).await?;
+        if let Some(current) = recheck_credentials(&mut tx, &identifier, &credentials).await? {
+            if current.status == "active"
+                && current.locked_until.is_none_or(|until| until <= OffsetDateTime::now_utc())
+                && (!current.must_change_password
+                    || current.password_expires_at.is_some_and(|until| until > OffsetDateTime::now_utc()))
+            {
+                record_login_result(&mut tx, &state, ctx.user_id, false).await?;
+            }
+        }
         audit::record(
             &mut tx,
             &AuditEvent::new("auth.password_change", Outcome::Denied)
@@ -686,9 +716,10 @@ pub async fn change_password(
     }
     let hash = state.hasher.hash(request.new_password).await?;
     let mut tx = db::begin_scoped(&state.pool, &ctx.user_scope()).await?;
-    let changed: bool = sqlx::query_scalar("SELECT isp.change_own_password($1, $2, $3)")
+    let changed: bool = sqlx::query_scalar("SELECT isp.change_own_password($1, $2, $3, $4)")
         .bind(ctx.user_id)
         .bind(ctx.session_id)
+        .bind(&credentials.password_hash)
         .bind(&hash)
         .fetch_one(&mut *tx)
         .await?;
