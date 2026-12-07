@@ -1,13 +1,17 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from 'vue'
-import { api, ApiError, formatTime, type Member, type Role } from '../api'
+import { api, ApiError, formatTime, type Member, type Role, type IssuedInvitation } from '../api'
 import { can, session } from '../session'
+import InvitationList from '../components/InvitationList.vue'
+import InvitationDelivery from '../components/InvitationDelivery.vue'
 
 const members = ref<Member[]>([])
 const roles = ref<Role[]>([])
 const error = ref('')
-const notice = ref('')
-const form = reactive({ email: '', display_name: '', password: '', role: 'support' })
+const form = reactive({ email: '', display_name: '', role: 'support' })
+const issued = ref<IssuedInvitation | null>(null)
+const revision = ref(0)
+const issuing = ref(false)
 const showForm = ref(false)
 
 const myRank = computed(() => roles.value.find((r) => r.key === session.me?.active_tenant?.role)?.rank ?? 0)
@@ -26,14 +30,17 @@ async function load() {
 
 async function create() {
   error.value = ''
+  issuing.value = true
   try {
-    await api('POST', '/users', { ...form })
-    notice.value = `${form.email} added as ${form.role}.`
-    Object.assign(form, { email: '', display_name: '', password: '', role: 'support' })
+    issued.value = await api<IssuedInvitation>('POST', '/invitations', { ...form })
+    Object.assign(form, { email: '', display_name: '', role: 'support' })
     showForm.value = false
+    revision.value++
     await load()
   } catch (e) {
     error.value = e instanceof ApiError ? e.message : String(e)
+  } finally {
+    issuing.value = false
   }
 }
 
@@ -58,32 +65,30 @@ onMounted(load)
         <h1>Staff and roles</h1>
         <p class="muted">Who can sign in to this ISP, and what they can do.</p>
       </div>
-      <button v-if="manage" class="btn" type="button" @click="showForm = !showForm">{{ showForm ? 'Cancel' : 'Add staff' }}</button>
+      <button v-if="manage" class="btn" type="button" @click="showForm = !showForm">{{ showForm ? 'Cancel' : 'Invite staff' }}</button>
     </div>
     <p v-if="error" class="error-text" role="alert">{{ error }}</p>
-    <p v-if="notice" class="notice">{{ notice }}</p>
 
     <form v-if="showForm" class="card" @submit.prevent="create">
       <div class="card-header">
-        <h2>Add staff</h2>
-        <p class="description">Passwords need at least 12 characters. Owners and Finance must set up two-step sign-in.</p>
+        <h2>Invite staff</h2>
+        <p class="description">Recipients choose their own password or sign in to consent. Owners and Finance must set up two-step sign-in.</p>
       </div>
       <div class="card-content form-grid">
         <div class="field"><label for="n">Name</label><input id="n" v-model="form.display_name" class="input" required /></div>
         <div class="field"><label for="e">Email</label><input id="e" v-model="form.email" class="input" type="email" required /></div>
-        <div class="field">
-          <label for="p">Initial password</label>
-          <input id="p" v-model="form.password" class="input" type="password" minlength="12" autocomplete="new-password" required />
-        </div>
         <div class="field">
           <label for="r">Role</label>
           <select id="r" v-model="form.role" class="input">
             <option v-for="r in assignable" :key="r.key" :value="r.key">{{ r.name }}</option>
           </select>
         </div>
-        <button class="btn" type="submit">Add</button>
+        <button class="btn" type="submit" :disabled="issuing">Send invitation</button>
       </div>
     </form>
+
+    <InvitationDelivery v-if="issued" :issued="issued" @dismiss="issued = null" />
+    <InvitationList v-if="manage" path="/invitations" :revision="revision" @issued="issued = $event" @changed="load" />
 
     <div class="card card-flush">
       <div class="table-wrap">
