@@ -7,7 +7,9 @@ fresh desired and observed snapshots from a future trusted executor.
 The installation currently reserves 100.96.0.0/16. Only its unreserved
 IPv4 /32 peer addresses are accepted. Each public key and address must
 be unique. Invalid desired data yields an error, not a partial plan.
-Observed keys must be unique. Unknown peers, incorrect allowed-IP sets,
+Observed keys and address literals must be unique; impossible prefix lengths
+are rejected. An overlapping broad route with a different address is drift,
+not a new desired peer. Unknown peers, incorrect allowed-IP sets,
 extra routes or broader prefixes are removed before any additions.
 
 A plan is one of Converged, Remove (at most 128 keys), or Add (at most

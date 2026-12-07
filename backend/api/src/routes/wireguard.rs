@@ -190,6 +190,9 @@ pub async fn replace(
                 "tunnel address pool exhausted; contact platform administrator".into(),
             ));
         }
+        Err(sqlx::Error::Database(error)) if error.code().as_deref() == Some("23505") => {
+            return Err(ApiError::Conflict("this key cannot be used".into()));
+        }
         Err(error) => return Err(error.into()),
     };
     audit::record(

@@ -43,6 +43,8 @@ pub enum PlanError {
     DuplicateDesiredAddress,
     InvalidObservedKey,
     DuplicateObservedKey,
+    DuplicateObservedAddress,
+    InvalidObservedPrefix,
     TooManyAllowedIps,
 }
 
@@ -76,6 +78,7 @@ pub fn reconcile(desired: &[DesiredPeer], observed: &[ObservedPeer]) -> Result<P
     }
 
     let mut seen = BTreeSet::new();
+    let mut observed_addresses = BTreeSet::new();
     let mut remove = BTreeSet::new();
     for peer in observed {
         if peer.public_key == [0; 32] {
@@ -86,6 +89,15 @@ pub fn reconcile(desired: &[DesiredPeer], observed: &[ObservedPeer]) -> Result<P
         }
         if peer.allowed_ips.len() > 64 {
             return Err(PlanError::TooManyAllowedIps);
+        }
+        for (address, prefix) in &peer.allowed_ips {
+            let max_prefix = if address.is_ipv4() { 32 } else { 128 };
+            if *prefix > max_prefix {
+                return Err(PlanError::InvalidObservedPrefix);
+            }
+            if !observed_addresses.insert(*address) {
+                return Err(PlanError::DuplicateObservedAddress);
+            }
         }
         let exact = by_key.get(&peer.public_key).is_some_and(|wanted| {
             peer.allowed_ips.as_slice() == [(IpAddr::V4(wanted.tunnel_ip), 32)]
@@ -174,6 +186,20 @@ mod tests {
     }
 
     #[test]
+    fn drift_is_removed_then_replaced_then_converges() {
+        let wanted = desired(1, 2);
+        let mut drift = observed(&wanted);
+        drift.allowed_ips = vec![(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 0)];
+        let desired = std::slice::from_ref(&wanted);
+        assert_eq!(
+            reconcile(desired, &[drift]),
+            Ok(Plan::Remove(vec![wanted.public_key]))
+        );
+        assert_eq!(reconcile(desired, &[]), Ok(Plan::Add(vec![wanted.clone()])));
+        assert_eq!(reconcile(desired, &[observed(&wanted)]), Ok(Plan::Converged));
+    }
+
+    #[test]
     fn rejects_duplicate_keys_and_addresses() {
         assert_eq!(
             reconcile(&[desired(1, 2), desired(1, 3)], &[]),
@@ -182,6 +208,10 @@ mod tests {
         assert_eq!(
             reconcile(&[desired(1, 2), desired(2, 2)], &[]),
             Err(PlanError::DuplicateDesiredAddress)
+        );
+        assert_eq!(
+            reconcile(&[], &[observed(&desired(1, 2)), observed(&desired(2, 2))]),
+            Err(PlanError::DuplicateObservedAddress)
         );
         let a = observed(&desired(1, 2));
         assert_eq!(
@@ -225,5 +255,17 @@ mod tests {
         let observed: Vec<_> = peers.iter().map(observed).collect();
         let expected_keys: Vec<_> = (1..=128).map(|i| [i; 32]).collect();
         assert_eq!(reconcile(&[], &observed), Ok(Plan::Remove(expected_keys)));
+        let partial: Vec<_> = peers.iter().rev().take(MAX_BATCH).map(self::observed).collect();
+        let remaining: Vec<_> = peers.iter().rev().skip(MAX_BATCH).cloned().collect();
+        assert_eq!(reconcile(&peers, &partial), Ok(Plan::Add(remaining)));
+        assert_eq!(reconcile(&peers, &observed), Ok(Plan::Converged));
+        let still_present: Vec<_> = observed
+            .iter()
+            .filter(|peer| peer.public_key[0] > MAX_BATCH as u8)
+            .cloned()
+            .collect();
+        let remaining_keys: Vec<_> = (129..=200).map(|i| [i; 32]).collect();
+        assert_eq!(reconcile(&[], &still_present), Ok(Plan::Remove(remaining_keys)));
+        assert_eq!(reconcile(&[], &[]), Ok(Plan::Converged));
     }
 }

@@ -22,6 +22,8 @@ in the same transaction; failure rolls back the previous revocation.
 
 Provisional installation overlay 100.96.0.0/16, hub reserved at .0.1.
 A locked transactional PostgreSQL counter allocates unique /32s from .0.2 through .255.254. Failed inserts and rolled-back transactions do not consume addresses.
+The single counter row serializes all peer inserts across tenants until commit.
+This is acceptable for infrequent provisioning, not a packet-processing path.
 Public keys are globally unique and historical addresses are not recycled.
 A per-tenant lifetime budget of 1024 successful allocations is provisional.
 Exhaustion needs operator intervention. The counter is inaccessible to the

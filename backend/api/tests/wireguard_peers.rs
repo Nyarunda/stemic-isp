@@ -73,6 +73,7 @@ async fn peer_lifecycle_is_atomic_and_isolated() {
         )
         .await;
     assert_eq!(duplicate.status, StatusCode::CONFLICT);
+    assert_eq!(duplicate.body["message"], "this key cannot be used");
     // CI uses a dedicated database. This is its only test allocating peers,
     // so the rejected duplicate must not consume the next address.
     let other_key = key();
@@ -100,6 +101,7 @@ async fn peer_lifecycle_is_atomic_and_isolated() {
         )
         .await;
     assert_eq!(invalid_rotation.status, StatusCode::CONFLICT);
+    assert_eq!(invalid_rotation.body["message"], "this key cannot be used");
     assert_eq!(
         app.get(&a, &cookie).await.body["desired_peer"]["id"],
         first_id
@@ -171,14 +173,72 @@ async fn peer_lifecycle_is_atomic_and_isolated() {
     );
     assert_eq!(app.get(&a, &cookie).await.body["desired_peer"], Value::Null);
 
-    let last = app
-        .post(
+    let second_id = second.body["desired_peer"]["id"].as_str().unwrap();
+    assert_eq!(
+        app.post(
+            &format!("{b}/revoke"),
+            Some(&other),
+            json!({"expected_peer_id":second_id}),
+        )
+        .await
+        .status,
+        StatusCode::NO_CONTENT
+    );
+    // Distinct tenants can provision concurrently; neither allocation is lost.
+    let (last, parallel) = tokio::join!(
+        app.post(
             &a,
             Some(&cookie),
             json!({"public_key":key(),"expected_peer_id":null}),
+        ),
+        app.post(
+            &b,
+            Some(&other),
+            json!({"public_key":key(),"expected_peer_id":null}),
+        )
+    );
+    assert_eq!(last.status, StatusCode::CREATED, "{:?}", last.body);
+    assert_eq!(parallel.status, StatusCode::CREATED, "{:?}", parallel.body);
+    assert_ne!(
+        last.body["desired_peer"]["tunnel_ip"],
+        parallel.body["desired_peer"]["tunnel_ip"]
+    );
+
+    // Only this test allocates peer addresses in the dedicated CI database.
+    // Restore the counter before asserting so a failed assertion cannot
+    // leave the test database exhausted.
+    let saved: i32 = sqlx::query_scalar(
+        "SELECT next_offset FROM isp.wireguard_allocator WHERE singleton",
+    )
+    .fetch_one(&app.migrator_pool)
+    .await
+    .unwrap();
+    sqlx::query("UPDATE isp.wireguard_allocator SET next_offset=65535 WHERE singleton")
+        .execute(&app.migrator_pool)
+        .await
+        .unwrap();
+    let parallel_id = parallel.body["desired_peer"]["id"].as_str().unwrap();
+    let exhausted = app
+        .post(
+            &b,
+            Some(&other),
+            json!({"public_key":key(),"expected_peer_id":parallel_id}),
         )
         .await;
-    assert_eq!(last.status, StatusCode::CREATED);
+    sqlx::query("UPDATE isp.wireguard_allocator SET next_offset=$1 WHERE singleton")
+        .bind(saved)
+        .execute(&app.migrator_pool)
+        .await
+        .unwrap();
+    assert_eq!(exhausted.status, StatusCode::CONFLICT);
+    assert_eq!(
+        exhausted.body["message"],
+        "tunnel address pool exhausted; contact platform administrator"
+    );
+    assert_eq!(
+        app.get(&b, &other).await.body["desired_peer"]["id"],
+        parallel_id
+    );
     let retire = format!("{}/retire", a.trim_end_matches("/wireguard"));
     assert_eq!(
         app.post(&retire, Some(&cookie), json!({"revision":1}))
