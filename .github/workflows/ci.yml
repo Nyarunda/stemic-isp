@@ -190,6 +190,55 @@ jobs:
           test "$(psql -tAc "SELECT count(*) FROM isp.tenants WHERE slug = 'existing-isp'")" = "1"
           psql -v ON_ERROR_STOP=1 -f tests/tenant_isolation.sql | grep -q PASS
 
+  negative-control:
+    name: Database fixes fail before migration 0008 and pass after
+    runs-on: ubuntu-latest
+    services:
+      db:
+        image: postgres:17
+        env:
+          POSTGRES_DB: isp
+          POSTGRES_USER: isp_owner
+          POSTGRES_PASSWORD: ci_owner_only
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U isp_owner -d isp"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 12
+    env:
+      PGHOST: localhost
+      PGPORT: "5432"
+      PGDATABASE: isp
+    steps:
+      - uses: actions/checkout@v4
+      - name: Bootstrap and apply migrations 0001-0007 only
+        env:
+          PGUSER: isp_owner
+          PGPASSWORD: ci_owner_only
+        run: |
+          psql -v ON_ERROR_STOP=1 -v migrator_password=ci_migrator_only -v app_password=ci_app_only \
+            -f infrastructure/postgres/bootstrap.sql
+          for f in migrations/000[1-7]_*.sql; do
+            PGUSER=isp_migrator PGPASSWORD=ci_migrator_only psql -v ON_ERROR_STOP=1 -1 -f "$f"
+          done
+      - name: Schema 7 is vulnerable (attacks must succeed)
+        env:
+          PGUSER: isp_owner
+          PGPASSWORD: ci_owner_only
+        run: psql -v ON_ERROR_STOP=1 -v expect=vulnerable -f tests/phase1c_negative_control.sql | tee before.log && grep -q "PASS" before.log
+      - name: Apply migration 0008
+        env:
+          PGUSER: isp_migrator
+          PGPASSWORD: ci_migrator_only
+        run: psql -v ON_ERROR_STOP=1 -1 -f migrations/0008_foundation_hardening.sql
+      - name: Schema 8 is fixed (attacks must fail)
+        env:
+          PGUSER: isp_owner
+          PGPASSWORD: ci_owner_only
+        run: psql -v ON_ERROR_STOP=1 -v expect=fixed -f tests/phase1c_negative_control.sql | tee after.log && grep -q "PASS" after.log
+
   frontend:
     name: Vue type-check and build
     runs-on: ubuntu-latest

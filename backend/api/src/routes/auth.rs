@@ -414,16 +414,18 @@ async fn consume_mfa_code(
     }
     let secret = stored_mfa_secret(state, conn, user_id).await?;
     let step = totp::matching_step(&secret, code, auth::unix_now());
-    Ok(sqlx::query_scalar(
-        "SELECT isp.auth_mfa_attempt($1, $2, $3, $4, make_interval(mins => $5))",
+    Ok(
+        sqlx::query_scalar(
+            "SELECT isp.auth_mfa_attempt($1, $2, $3, $4, make_interval(mins => $5))",
+        )
+        .bind(user_id)
+        .bind(step)
+        .bind(enabling)
+        .bind(state.config.max_failed_logins)
+        .bind(state.config.lockout_minutes)
+        .fetch_one(conn)
+        .await?,
     )
-    .bind(user_id)
-    .bind(step)
-    .bind(enabling)
-    .bind(state.config.max_failed_logins)
-    .bind(state.config.lockout_minutes)
-    .fetch_one(conn)
-    .await?)
 }
 
 #[derive(Serialize)]
@@ -453,7 +455,9 @@ pub async fn mfa_setup(
         .execute(&mut *tx)
         .await?;
     if updated.rows_affected() != 1 {
-        return Err(ApiError::Conflict("two-step sign-in is already enabled".into()));
+        return Err(ApiError::Conflict(
+            "two-step sign-in is already enabled".into(),
+        ));
     }
     audit::record(
         &mut tx,
