@@ -1,12 +1,12 @@
 # Phase 3D.2B.4 — migration 0016 applied-state design
 
-Status: **design-only draft for manager approval**. No migration, code,
+Status: **revised design-only draft for manager re-review**. No migration, code,
 role grants, live reporting, WireGuard, firewall or router operations in
 this PR. Migration 0016 is reserved for the subsequent single implementation
 migration; 0017 remains reserved for Phase 6B. Do not edit 0001–0015.
 Base reviewed: main 8ecfa3e; existing 0012_router_inventory.sql,
 0013_wireguard_peer_intent.sql, 0001/0003 tenant policies, 0006 outbox,
-0009 invitations, bootstrap role ownership, and the merged lock and
+0009 invitations, 0004 audit, bootstrap role ownership, and the merged lock and
 reconciliation design. Run history is explicitly deferred.
 
 ## 1. Semantics and scope
@@ -72,7 +72,7 @@ covered; port, pin and credential changes are not peer configuration
 changes and will be independently checked by the future firewall/worker
 binding.
 
-### Lock ordering — required correction
+### Lock ordering — approved with narrow triggers
 
 0013 allocator takes a row lock BEFORE INSERT, but existing rotation
 revokes first and inserts second. Simply adding revision bumps on both
@@ -81,18 +81,23 @@ another insert takes allocator then revision. Revocations also do not
 currently take the allocator. Therefore the requested lock order must be
 enforced, not just documented.
 
-Proposed BEFORE STATEMENT serialization trigger on peer INSERT and
-UPDATE (and tenant status UPDATE and router retirement UPDATE as needed)
-takes the existing allocator singleton row FOR UPDATE, before any
-revision bump or target row modification in that statement. The existing
-BEFORE ROW allocation trigger reuses the same transaction's lock.
-Nested retirement->peer update and revoke->insert reuse it too.
+BEFORE STATEMENT serialization triggers on peer INSERT and UPDATE,
+tenant UPDATE OF status, and router UPDATE OF retired_at take the
+existing allocator singleton row FOR UPDATE before any revision bump
+or target row modification in that statement. The tenant and router
+BEFORE triggers MUST be column-specific, not generic UPDATE triggers.
+The existing BEFORE ROW allocation trigger reuses the same transaction's
+lock. Nested retirement->peer update and revoke->insert reuse it too.
 This is a lock, not an address allocation: do not change next_offset.
-For tenant/router UPDATE, a BEFORE STATEMENT trigger with UPDATE OF
-status/retired_at can be used; transition tables are only on separate
-AFTER STATEMENT triggers. No extra revision bump on retirement.
-This adds a conservative serialization point even for no-op statements;
-review contention and exact existing mutator lock order. Existing API
+Transition tables remain on separate AFTER STATEMENT triggers, without
+column lists; those triggers compare old/new values and only bump on
+effective changes. No extra revision bump on retirement.
+A statement targeting status or retired_at may conservatively lock the
+allocator even when no value changes. An ordinary metadata edit not
+targeting these columns must not take that lock. Inspect actual API
+UPDATE SET lists too: if they unnecessarily include retired_at or
+status, separate ordinary edits from lifecycle edits so the normal API
+path does not serialize on the allocator. Existing API
 tenant advisory locks are taken before allocator; do not acquire tenant
 advisory locks inside these triggers or reporting functions. Lock order
 for participating desired writers: tenant advisory (where used), allocator,
@@ -131,35 +136,80 @@ isp.wireguard_reporting_control:
 - current_epoch bigint NOT NULL DEFAULT 0 CHECK (current_epoch >= 0)
 - last_observation_sequence bigint NOT NULL DEFAULT 0
   CHECK (last_observation_sequence >= 0)
+- reported_revision bigint NULL CHECK (reported_revision > 0)
+- observed_at timestamptz NULL (latest complete report's acquisition time)
+- verified_at timestamptz NULL (latest complete report's DB acceptance time)
 - updated_at timestamptz NOT NULL DEFAULT clock_timestamp()
 
-Seed disabled, epoch 0 (no active reporting epoch), sequence 0.
+Seed disabled, epoch 0, sequence 0, and NULL reported_revision,
+observed_at, verified_at. Constraints require that a zero sequence has
+all three report fields NULL; a positive sequence requires positive
+epoch, all three non-NULL and observed_at <= verified_at. No partial
+report metadata. These are report-wide facts, not per-peer columns.
 No RLS; REVOKE ALL from PUBLIC and isp_app. No executor role, no
-new grants. Only separately approved installation DB administrator
-(isp_owner in the local bootstrap/CI environment; production actual
-administrator identity must be verified) may enable reporting by
-controlled operation. Bootstrap creates isp_migrator and isp_app, not
-a guaranteed isp_owner role in every environment; do not add or assume
-a new named owner role. As table owner isp_migrator and superusers
-inherently retain administrative authority; cannot enforce exclusion
-of the owner with REVOKE. Document owner/migrator credentials as
+new runtime function grants. Only separately approved installation DB
+administrator (isp_owner in local/CI; production identity must be
+verified) may change reporting_enabled by controlled operation.
+Bootstrap does not guarantee isp_owner in every environment. Table
+owner isp_migrator and superusers inherently retain administrative
+authority; REVOKE cannot remove owner power. Keep their credentials
 operator-only, never application credentials.
 
 Proposed isp.wireguard_begin_epoch() returns bigint, SECURITY DEFINER,
 no caller-chosen epoch. Lock control FOR UPDATE; first check enabled,
-increment current_epoch with overflow refusal, reset last sequence to 0
-atomically. Requires future independent helper fencing and separately
-approved grants before use. No automatic enable, epoch bump, reset or
-restart path. Epoch invalidates all prior evidence logically, without
-rewriting every peer. This is a durable counter, not resource fencing:
-a stale process with database access might still request a new epoch if
-granted carelessly. Later design must bind issuance to the verified
-exclusive holder and independently reject stale operations, including
-failover/old-primary cases. 0016 grants no reporting/epoch access to
-runtime. Disable invalidates all readiness, even if rows remain.
-Re-enable must be paired with fresh epoch, never reuse prior evidence;
-operator procedure to perform disable/enable+epoch atomically in a later
-reviewed activation increment. No activation script in 0016.
+increment current_epoch with overflow refusal, reset sequence to 0
+and clear all three report metadata fields atomically. Requires future
+independent helper fencing and separately approved grants before use.
+No automatic enable, epoch bump, reset or restart path. Epoch
+invalidates all prior evidence logically. First complete report in a
+new epoch must refresh every catalogued peer row, even unchanged ones.
+This is a durable counter, not resource fencing. Later design must
+bind issuance to verified exclusive holder and independently reject
+stale operations, including failover/old-primary cases. 0016 grants
+no reporting/epoch access to runtime. Disable invalidates all readiness
+even if rows remain; clear report metadata and reset sequence only on
+epoch advance (do not allow an in-epoch sequence reset). Require
+re-enable to advance epoch and clear report metadata in the same
+control update; otherwise reject. No activation script in 0016.
+
+### Control integrity and audit
+
+Two separate migrator-owned SECURITY DEFINER trigger functions,
+fully qualified references, pinned search_path = pg_catalog, isp,
+EXECUTE revoked from PUBLIC and isp_app:
+
+1. BEFORE UPDATE row guard refuses any decrease in current_epoch,
+   refuses sequence decrease/reset within the same epoch, enforces
+   epoch increment (exactly +1) with sequence zero and NULL report
+   metadata, and enforces fresh epoch on disabled->enabled.
+   Enforce epoch 0/no report consistency and forbid changing the
+   singleton identity. Reject deletion/truncation using separate
+   existing reject_mutation-style triggers; no normal reset path.
+2. AFTER UPDATE row audit fires when reporting_enabled, current_epoch
+   or last_observation_sequence changes (IS DISTINCT FROM). Insert
+   one platform-level isp.audit_log row in the same transaction.
+   Use tenant_id NULL, actor_user_id NULL, acting_as_platform true,
+   action 'wireguard.control_changed', outcome 'success',
+   target_type 'wireguard_reporting_control', target_id 'singleton',
+   details containing session_user (database login, not current_user)
+   and old/new reporting_enabled, current_epoch,
+   last_observation_sequence, reported_revision, observed_at,
+   verified_at. No keys, IPs, credentials or arbitrary caller text.
+   Existing 0004 audit_insert_migrator policy permits the definer
+   insert even with forced RLS; no new audit grants. A failed audit
+   insert aborts the control update, and rollback removes both.
+   No-op updates do not emit audit. Initial seed is disabled, not
+   an activation event. Audit includes every accepted sequence
+   advance, including unchanged reports; one audit row per report
+   adds a known append-only write cost. Measure audit growth and
+   retention needs before activation, do not silently omit events.
+
+The guards apply to ordinary owner DML too, but the schema owner or
+superuser can disable triggers/alter schema; no claim of tamper-proof
+audit against a malicious administrator. Rejected updates cannot
+durably audit their own rollback in the same transaction; operator
+logs are separate. Readiness always false when disabled or before a
+first report.
 
 ## 4. Per-generation applied state
 
@@ -173,114 +223,149 @@ public_key/tunnel_ip remain. Add table isp.wireguard_applied_state:
 - FOREIGN KEY (tenant_id,peer_id,router_id) REFERENCES
   isp.wireguard_peers(tenant_id,id,router_id), no cascade delete
 - epoch bigint NOT NULL CHECK (epoch > 0)
-- observation_sequence bigint NOT NULL CHECK (observation_sequence > 0)
-- desired_revision bigint NOT NULL CHECK (desired_revision > 0)
 - present boolean NOT NULL
 - configuration_matches boolean NOT NULL
   CHECK (NOT configuration_matches OR present)
-- verified_at timestamptz NOT NULL (database-stamped acceptance time)
-- observed_at timestamptz NOT NULL (trusted provider acquisition time)
-- CHECK (observed_at <= verified_at)
+- changed_at timestamptz NOT NULL (DB-stamped row change time,
+  including epoch refresh)
 
-Index (tenant_id,router_id). No duplicate key/IP stored; derive immutable
-identity from the peer FK. Keep row after removal, present=false,
+Index (tenant_id,router_id). No per-peer observation sequence,
+desired revision, observed_at or verified_at: those live solely on
+control. No duplicate key/IP stored; derive immutable identity from
+the peer FK. Keep row after removal, present=false,
 configuration_matches=false. New peer without report has no row, not
-applied. Unknown/old/failed evidence is derived from epoch, revision,
-freshness and presence; do not create a misleading status enum or
-store raw command errors. A revoked peer that remains present is
-reportable and queryable; never suppress reports for it. A peer in a
-paused/closed tenant may still be observed. Unknown keys counted only,
-never persisted. No handshake or reachability fields here.
+applied. Unknown/old evidence derived from control metadata and row
+epoch/state; no misleading status enum or raw command errors.
+A revoked peer still present is reportable and queryable. A peer in
+a paused/closed tenant may still be observed. Unknown keys counted
+only, never stored. No handshake or reachability fields.
 
 ### Atomic report contract (disabled and ungranted)
 
 Proposed isp.wireguard_record_observation(p_epoch bigint,
 p_sequence bigint, p_desired_revision bigint, p_observed_at timestamptz,
 p_observed jsonb) returns redacted counts: known_present, known_absent,
-unknown_present. Trusted caller supplies a COMPLETE observed snapshot,
-not desired peers or tenant/router UUIDs; input each item is canonical
-base64 public_key and allowed_ips array of address/prefix strings.
+unknown_present. Trusted caller supplies COMPLETE observed snapshot,
+not desired peers or tenant/router UUIDs; each item canonical base64
+public_key and allowed_ips array of address/prefix strings.
 No endpoint, private key, handshake, command output, credentials or
-caller-controlled matching boolean. Compute configuration_matches from
-actual allowed_ips = exactly the peer's single authorized IPv4 /32.
-A malformed, partial or oversized input is rejected atomically, never
-treated as empty. A complete empty array is valid only when the trusted
-provider actually observed an empty owned interface. Completeness and
-freshness are trusted-provider contracts; database cannot independently
-prove kernel observation. A separate live executor/fencing review must
-establish that authority. No dry-run invocation.
+caller-controlled matching boolean. Parse allowed IPs as inet, not
+string equality. Match iff exactly one element, IPv4 family,
+masklen=32, and inet value equal to immutable tunnel_ip. Multiple
+elements (including duplicate IPs) are mismatch, never deduplicated
+into a match. Valid drift including IPv6 or broader CIDR may be
+observed, but is not matching. Malformed IP/prefix rejected. Malformed,
+partial or oversized input is rejected atomically, never treated as
+empty. Empty array valid only for actual complete empty observation.
+Completeness and acquisition freshness remain trusted-provider
+contracts, not something the DB proves from JSON; future fenced
+executor must establish that authority. No dry-run invocation.
 
-Start by locking control FOR UPDATE, refuse if disabled, epoch !=
-current_epoch or <=0, sequence <= last_observation_sequence, or
-nonpositive revision. Read revision under lock (FOR SHARE) and reject
-future revisions; older revisions remain reportable as evidence, but
-not ready. Enforce a bounded age for observed_at relative to a single
-database clock sample (proposed <=30 seconds and no future timestamp);
-caller clocks must be synchronized. Verify array shape, canonical key
-length/nonzero, no duplicate keys, <=65,533 peers, <=64 allowed IPs
-per peer, valid address/prefix shape, bounded total payload (proposed
-32 MiB). Review memory and PostgreSQL jsonb costs before activation;
-failure on bound is safe. Strictly validate unknown keys too. A key
-not in peer catalog increments unknown_present; never insert unknown
-key. Reject attempts to reference unknown peer identifiers, if a
-future API ever adds them; this API takes keys only.
+Lock control FOR UPDATE, refuse if disabled, epoch != current_epoch
+or <=0, sequence <= last_observation_sequence, or nonpositive
+revision. Read committed desired revision using ordinary MVCC SELECT;
+reject future revision. **No FOR SHARE, FOR UPDATE, allocator lock
+or revision-row lock in the reporter.** Older revision accepted as
+evidence, cannot produce readiness. Require READ COMMITTED. After
+control lock, use one set-based SQL statement/MVCC snapshot for
+catalog lookup and report transformation, including committed revision
+validation (ordinary read). Use one sampled DB time for acceptance;
+reject observed_at future or older than proposed 30s, and reject
+acquisition timestamp regression within an epoch (strict sequence is
+primary ordering; equal timestamp permitted at DB resolution).
+Recheck age before final acceptance after long processing; fail
+rather than publish stale evidence. Caller clocks synchronized.
 
-Match on globally unique public_key, not caller-supplied tenant. Record
-all known present peers including revoked ones; for complete snapshots
-mark known peers absent only where they already have state or are
-currently catalogued desired/revoked (proposed all catalogued peers,
-bounded by lifetime allocator). Bulk set-based upsert, no row-by-row
-round trips. Store exact supplied revision, epoch, sequence, observation
-time and DB verification time. Advance global sequence only after all
-rows accepted, same transaction. No sequence advancement on rejected
-input or rollback. No report about a revoked generation is rejected
-merely for revocation; old epochs and non-increasing sequences are
-rejected globally. Older revision observation accepted but cannot
-produce readiness. Unknown keys only counted; readiness must not
-authorize traffic around unknown peers: future executor/firewall must
-verify complete clean state and quarantine as required.
+Bound serialized JSONB text size to 16 MiB (16 * 1024 * 1024 bytes,
+octet_length; SQL input already parsed, so future client/transport
+also needs a pre-decode byte limit). Validate top-level array, exact
+item fields/types, <=65,533 peer entries, <=64 allowed IPs per peer,
+canonical base64 key length/nonzero, duplicate public keys, address
+and prefix shape, NULLs and malformed input. Use set-based parsing
+(jsonb_to_recordset/jsonb_array_elements and unnest/lateral joins,
+aggregates); no procedural loop per peer or allowed IP. Parse each
+IP as inet; retain multiplicity, do not normalize away duplicates.
+Strictly validate unknown keys too, count them, never store them.
+Reject unknown peer identifiers if future API ever accepts identifiers;
+current API only accepts keys. Match on globally unique public_key.
+All known peers including revoked generations are considered.
 
-Lock order for reporter: control then revision (shared). Never acquire
-allocator, tenant advisory locks or lock peer/router rows afterward.
-Read catalog rows with MVCC under the revision serialization boundary;
-do not write peer intent. Desired writers never need control lock.
-Use READ COMMITTED transaction; lock control, then revision before
-catalog queries, which see the latest committed snapshot after waits.
-Reject or explicitly document/review non-READ-COMMITTED isolation
-before allowing writers; no stale-snapshot assumptions. No FK key
-changes or deletion in runtime; foreign-key checks need review for
-conflicts with peer writers. Tests must prove no lock-order cycle on
-rotation/report concurrency. Unknown key observed before a new peer
-commits remains unknown in that report; new revision cannot be ready
-from stale evidence.
+For each complete report derive candidate rows from all catalogued
+peers (bounded lifetime allocator), left joined to validated observed
+keys. Absent = present false and configuration_matches false. First
+report of epoch (control sequence 0) creates or refreshes all rows
+to current epoch, even unchanged state. Subsequent reports insert
+missing rows and UPDATE only if (epoch,present,configuration_matches)
+IS DISTINCT FROM candidate. changed_at advances only on actual row
+change/epoch refresh, never just because a report arrived. Use set-based
+INSERT ... ON CONFLICT ... DO UPDATE with distinct-value WHERE (or
+filter candidates before upsert, preferred to avoid locking unchanged
+rows); no sequence-driven rewrite. Complete unchanged report writes
+zero peer rows. Control advances sequence, reported_revision,
+observed_at, verified_at, updated_at exactly once only after all
+validation and state writes succeed. Audit trigger records the same
+transaction. Rollback restores everything. No per-peer report facts.
+Redacted counts can include changed row count for test/measurement;
+no keys in results. Unknown keys only counted, readiness not a
+substitute for independent firewall/quarantine verification.
+
+### Concurrency and consistency
+
+Desired writers: allocator -> target rows -> revision, with existing
+tenant advisory lock where applicable. Reporter serializes only on
+control; no explicit revision lock, no allocator or tenant advisory
+lock, no explicit row lock on peer/router catalog. Ordinary MVCC
+read of revision and peer catalog in one report-statement snapshot
+permits desired writer to commit during a long report. The report
+can then be accepted with its old revision, but readiness compares
+against the now-current revision and is false. Do not relabel old
+report with newly committed revision. Never claim future revision.
+Newly committed peer after report snapshot lacks current evidence
+until next full report. A report about revoked peer remains valid
+evidence even during rotation. FK references take implicit KEY SHARE
+on immutable peer identities; revocation is non-key UPDATE, compatible
+with KEY SHARE. Test actual concurrency, including new generation
+insert, retirement and tenant changes while reporting; no assumption
+that all DB locking disappears. Reporter does not serialize desired
+writes on control; writers never need control lock. The agent must
+report immediately after each actually applied batch, not after dry-run
+preview, once live reporting is independently approved.
 
 ## 5. Path readiness (not actual traffic authorization)
 
 Proposed isp.wireguard_router_path_ready(p_tenant uuid,p_router uuid)
 returns boolean STABLE SECURITY DEFINER, no path/address or other
 tenant data. Single SQL statement using the same desired predicate,
-joining exact generation and the control and revision singletons.
-Return false for missing rows, reporting disabled, no active epoch,
-no current desired peer, present=false, configuration_matches=false,
-epoch mismatch, desired_revision != current revision, or stale timestamp.
-Require both observed_at and verified_at within proposed 30s TTL and
-not future relative to statement_timestamp(). Require the row sequence
-to equal global last_observation_sequence (complete snapshot policy).
-Never return NULL. Re-read peer/router/tenant in the same statement,
-so revocation, rotation, retirement and suspension invalidate readiness
-for a fresh transaction/statement immediately upon commit. An already
-running statement or Repeatable Read transaction cannot see a later
-commit; worker must use fresh READ COMMITTED transaction before dialing.
-Database readiness cannot revoke sockets or provide kernel fencing.
+joining exact generation and control/revision singletons. Never NULL.
+All three conditions required:
 
-Strict global revision equality conservatively invalidates other
-tenants' readiness on any desired mutation until next fresh report.
-This trades availability for safety and simplicity; measure before
-live activation. TTL 30s is proposed, not yet approved operational SLA.
-Future worker must separately validate exact endpoint, port, pin,
-credential revision and firewall generation; no dial authorization from
-this boolean alone. Keep API applied:false unchanged in 0016. No
-Router Manager/monitoring caller wired yet.
+1. Row exists for current desired generation (unrevoked peer,
+   unretired router, active tenant), present AND configuration_matches.
+2. Row epoch equals current_epoch > 0.
+3. Control reporting_enabled, last_observation_sequence > 0, its
+   reported_revision equals current committed desired revision,
+   observed_at and verified_at non-NULL and each within proposed
+   30s TTL and not future relative to statement_timestamp().
+
+No per-peer sequence/revision/timestamp check. changed_at is not
+freshness; an unchanged row in current epoch is valid when latest
+complete report refreshed control. Old epoch rows not ready until
+first report refreshes them. Re-read peer/router/tenant in same
+statement, so revocation, rotation, retirement and suspension
+invalidate readiness for a new statement after commit. Already running
+statement or Repeatable Read transaction cannot see later commits;
+worker must use fresh READ COMMITTED transaction before dialing.
+Database readiness cannot revoke sockets or provide resource fencing.
+
+Strict global revision equality deliberately invalidates all tenant
+readiness on any desired mutation until next fresh report; approved
+conservative trade-off. Future agent reports immediately after each
+applied batch, including post-mutation observation; measure before
+activation. TTL 30s proposed, not measured SLA. Worker separately
+validates exact endpoint, port, pin, credential revision and firewall
+generation. No dial authorization from this boolean alone. Keep API
+applied:false unchanged in 0016. No Router Manager/monitoring caller
+wired yet.
 
 ## 6. Privilege and forced RLS
 
@@ -320,8 +405,9 @@ and reporter use function-local worker setting; current_user is
 isp_migrator in definer context. Existing invitation-specific policies
 remain intact. is_system_worker reads a GUC, not a privilege boundary
 by itself; role-specific policy plus revoked EXECUTE is essential.
-Review whether any pre-existing definer that sets worker context
-could expose these new read policies; audit before merge.
+Manager checked no existing SQL sets app.system_worker; Rust worker
+settings on isp_app connections cannot reach migrator-only policies.
+Recheck effective ACLs and definer contexts in implementation tests.
 Avoid accidental inheritance from PUBLIC/default grants; inspect
 effective ACLs. Existing tenant runtime and platform status workflows
 must remain functional.
@@ -339,73 +425,109 @@ assertion, migration checks and any schema-version fixtures discovered.
 Test clean install, existing version 15 data, Phase 1A upgrade,
 idempotent migration runner and rollback. 0017 stays reserved.
 
-One complete report may touch up to 65,533 peer rows. This is a
-bounded correctness-first proposal, not a measured write budget.
-Use set-based statements, avoid unnecessary index churn; later measure
-WAL/CPU/latency at expected fleet sizes and decide cadence/delta storage
-before activation. Never reduce completeness to save resources without
-new review. Run-history retention/partitioning deferred. No new external
+One complete report reads/compares up to 65,533 catalogued peers,
+but writes only changed/missing rows plus a single control update and
+required audit insert. First report of a new epoch refreshes the full
+catalog. No per-peer sequence or freshness churn. Filter unchanged
+candidates before upsert where practical to avoid unnecessary row
+locks; use distinct-value conflict WHERE as a correctness guard.
+Set-based parsing and comparison, maximum 16 MiB serialized payload.
+This reduces steady-state writes, not the cost of scanning complete
+snapshots or the audit append per report. Measure row changes, locks,
+WAL, CPU, memory, latency and audit growth at expected fleet sizes.
+Test unchanged report and small delta versus full epoch refresh.
+Never reduce completeness to save resources without new review.
+Run-history retention/partitioning deferred. No new external
 dependencies or network binaries in migration PR.
 
 ## 8. Required implementation tests
 
-All tests run only on disposable CI databases; no real router/kernel.
-Exercise SQL functions with isolated admin test fixtures; temporary
-enable/grants for tests must be scoped/rolled back or use throwaway DB,
-not shipped as production grants.
+All tests only disposable CI databases, no real router/kernel.
+Isolated admin fixtures for temporary enable/grants, rolled back or
+throwaway database; no production grants shipped.
 
-1. Initial revision 1, disabled control epoch/sequence 0, empty applied.
-2. Multi-row insert/UPDATE bumps once, zero-row/no-op does not;
-   rotation revoke+insert may bump twice; rollback restores counter.
-3. Retirement trigger, active->paused/closed and nonactive->active
-   bump; name edits do not. Inactive peers excluded from snapshot.
-4. Concurrent registration, rotation, revoke, retirement, status change
-   and report; allocator-before-revision enforced, no deadlock in
-   supported paths, no partial commits; snapshot revision matches peers.
-5. Empty snapshot carries revision; bounded complete ordered output;
-   no tenant/credentials returned. Definer RLS reads across tenants only
-   when invoked by approved test role.
-6. Cross-tenant mismatched peer/router FK rejected; immutable generation
-   identity and revocation enforced. isp_app sees own rows only, cannot
-   write singleton/applied rows or execute internal functions even
-   after setting app.system_worker=on. Test PUBLIC and lock-only role.
-7. Disabled epoch/report refuse; epoch issuance and reporting sequence
-   atomic; old epoch, duplicate/backward sequence, future revision,
-   malformed/partial/oversized observation rejected with no state change.
-8. Revoked peer reported present retained; complete absence becomes
-   present=false; unknown key counted, not stored; drifted allowed IPs
-   present but configuration_matches=false. Old revision report accepted
-   as evidence but not ready.
-9. Readiness true only in isolated enabled fixture for exact live peer,
-   current epoch/revision/sequence and fresh matching observation.
-   Revocation, rotation, retirement, suspension, disabled control,
-   stale observation or epoch immediately false for new statement.
-   No dry-run or API path can claim applied.
-10. Old and new epoch concurrency, replay and atomic rollback; verify
-    no runtime role may mint epochs. Real helper fencing is separate.
-11. Existing CI jobs plus both PostgreSQL 16/17 lock lab jobs green
-    (seven total). Dependency and real agent TLS checks remain separate.
+1. Initial revision 1, disabled control epoch/sequence 0, all report
+   metadata NULL, empty applied. Existing schema 15 peer data preserved.
+2. Multi-row INSERT/UPDATE bump once; zero-row/no-op does not;
+   revoke+insert rotation may bump twice; rollback restores revision.
+3. Retirement trigger, active->paused/closed and nonactive->active bump;
+   inactive peers excluded. Ordinary router metadata and tenant display
+   name edits do not take allocator lock: hold allocator in another
+   session and prove edits complete with short lock_timeout; status
+   and retirement UPDATE must contend. Cover actual API SET lists.
+4. Concurrent registration, rotation, revoke, retirement, tenant status
+   changes and reports. Assert allocator-before-revision for writers,
+   reporter only explicitly locks control; hold report transaction
+   open after observation and prove desired writer commits without
+   waiting on revision. FK KEY SHARE compatible with revoke. No
+   partial commits; atomic snapshot revision matches peer set.
+5. Empty snapshot carries revision; bounded complete deterministic
+   output, no tenant/credential fields. Definer RLS cross-tenant
+   reads restricted to isolated approved test role.
+6. Cross-tenant mismatched peer/router FK rejected; immutable identity
+   and revocation enforced. isp_app reads own rows only, cannot write
+   singleton/applied rows or execute internal functions even after
+   app.system_worker=on; test PUBLIC and CONNECT-only role.
+7. Disabled epoch/report refuse; epoch issuance/sequence/metadata
+   atomic. Old epoch, duplicate/backward sequence, future revision,
+   stale/future/regressing observation timestamp, malformed JSON,
+   partial/oversized report rejected without any changes.
+8. Revoked present retained, absence becomes false, unknown counted
+   never stored; compare parsed inet values, including equivalent
+   IPv4 text, broader prefix, IPv6 and duplicate allowed IPs as
+   mismatch. Reject malformed prefix/IP. Old revision accepted but
+   not ready. Test 16 MiB bound and per-peer/total limits.
+9. First report of epoch refreshes all rows (including unchanged);
+   same-epoch identical report changes no peer rows/changed_at
+   (verify row versions or write counters), updates control only
+   plus audit. Single peer drift changes exactly that row; newly
+   catalogued missing row inserted. Second epoch invalidates prior
+   evidence, then full refresh restores readiness for unchanged peers.
+10. Readiness true only isolated enabled fixture for exact desired
+    generation, current epoch and fresh control report at current
+    revision. Unchanged older changed_at must not invalidate readiness.
+    Revoke/rotate/retire/suspend/disable/stale control/new epoch false.
+    Race desired commit during report: old revision accepted but
+    readiness false; next complete current-revision report restores.
+11. Control audit: platform tenant_id NULL, session_user captured,
+    correct before/after values for enabled/epoch/sequence/report
+    metadata, one row per change, no-op no row; audit rollback with
+    control. Owner ordinary DML epoch decrease, in-epoch sequence
+    reset, deletion/truncation and re-enable without epoch rejected.
+    Audit insert failure aborts control change. Do not claim owner
+    cannot bypass DDL. No runtime role may mint epochs.
+12. Clean install/upgrade from schema 15/Phase 1A upgrade, schema
+    version 16, EXPECTED_SCHEMA_VERSION and CI assertions/labels
+    applies 3-16. Existing five jobs and PG16/17 labs green (7 total).
+    Real agent TLS, helper fencing and dependency review separate.
 
-## 9. Explicit follow-ups and manager decisions
+## 9. Review decisions and remaining gates
 
-- Approve allocator serialization trigger and lock order correction
-  (rotation revokes before allocating), including tenant/retirement
-  statement lock coverage and FK interactions. This is the most important
-  implementation decision to validate against actual callers.
-- Approve one complete JSONB snapshot/report contract, per-generation
-  presence + exact-match semantics, and bounded 32 MiB report with
-  proposed 30s observation/readiness TTL. Validate payload and
-  performance limits before real reporting.
-- Approve strict global-revision readiness (conservative invalidation),
-  epoch 0 disabled baseline, and no new grants until fencing.
-- Confirm role-specific migrator SELECT policies required by existing
-  forced RLS, and clarify installation administrator vs table owner
-  (no guaranteed isp_owner role outside local/CI).
-- Fix #40 provider freshness and shared allowed-IP constant before any
-  live source is wired; post-mutation verification still outstanding.
-- Fencing design, firewall independent quarantine/conntrack, real
-  SQLx TLS and host guard lab, dependency cargo deny, worker and health
-  tables, and run-history retention are all later work.
+Manager approved the desired predicate, atomic snapshot, epoch 0
+disabled baseline, global sequence, generation FK, strict global
+revision readiness, allocator lock order and migrator-only read
+policies. This revision implements the five required design
+corrections: report-wide metadata and changed-row writes, no
+revision lock for reporter, column-specific lifecycle triggers,
+control audit/monotonic epoch guard, and set-based parsed inet
+comparison with 16 MiB cap.
+
+Additional design choices for confirmation: clear report metadata
+on epoch advance and require fresh epoch on re-enable; preserve
+sequence monotonicity within epoch; use changed_at for row
+change/epoch refresh only; reject acquisition timestamp regression;
+audit every sequence advance (one append-only row per accepted
+report); prefer filtering unchanged candidates before upsert.
+The proposed 30s TTL and complete snapshot scan/write budget remain
+unmeasured. Explicitly audit actual API UPDATE lists and concurrency
+in implementation; no migration written yet.
+
+Fix #40 provider freshness and shared allowed-IP constant before
+any live source is wired; post-mutation verification outstanding.
+Fencing design, independent firewall quarantine/conntrack, real SQLx
+TLS and host guard lab, cargo deny, worker/health tables and
+run-history retention are later work. Reporting disabled and no
+new roles or grants remain mandatory.
 
 No schema code until manager approves this full proposal. No live
 activation authorized by design approval or migration merge.
