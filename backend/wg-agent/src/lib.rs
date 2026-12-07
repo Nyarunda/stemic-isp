@@ -1,7 +1,11 @@
 //! Lab-only dry-run lock and ownership policy.
-//! No real database, filesystem, process, socket or kernel adapter exists.
+//! An isolated host lock adapter exists on Linux but is not wired into the run.
+//! No real database, process, socket or network adapter exists.
 //! This crate cannot apply a WireGuard change or open a router connection.
 #![forbid(unsafe_code)]
+
+#[cfg(target_os = "linux")]
+pub mod host_lock;
 
 use std::time::Duration;
 
