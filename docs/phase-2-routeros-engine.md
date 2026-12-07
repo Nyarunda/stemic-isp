@@ -220,8 +220,53 @@ Unit tests cover target building and encoding, head parsing, the chunk
 decoder (every prefix of a valid body, hostile sizes, endless lines and
 trailers), error mapping and JSON-to-row conversion.
 
+## Reachability probe (3E)
+
+`isp_routeros::probe(&RouterConfig, Depth)` answers "can the platform reach
+this router, and where does it stop?" without changing anything on it.
+
+| Depth | Steps | Sends credentials? |
+|---|---|---|
+| `Tcp` | open the API port | no |
+| `Tls` | TCP, then the TLS handshake with the certificate validated (public CA, own CA or pinned fingerprint) | no |
+| `Login` | TCP, TLS, then `/login` and close | yes, the login only |
+
+The result is a `Report`: the outcome, the time of each completed step, and
+the total time. A failure names the stage and a class:
+
+| Failure | Typical cause |
+|---|---|
+| `Refused` | nothing listening, reset by a firewall |
+| `TimedOut` | firewall drop, router down, tunnel down |
+| `Unreachable` | no route to the host or network |
+| `CertificateRejected` | wrong pin, unknown CA, expired, name mismatch |
+| `TlsFailed` | the port speaks plain API, handshake reset |
+| `AuthenticationRejected` | wrong username or password |
+| `LegacyLoginRefused` | router offers only the pre-6.43 login |
+| `ProtocolError`, `Io` | the peer is not a RouterOS API, other I/O errors |
+
+Rules for callers (the connection lifecycle manager, 3F):
+
+- Use `Depth::Tls` for routine health checks. A `Login` probe is a real login
+  and repeated wrong passwords trip the router's own login protection; after
+  `AuthenticationRejected`, do not probe with credentials again until the
+  credential has been replaced.
+- Probes are bounded (per-step timeouts, hard ceiling of 30 s), use their own
+  short-lived connection, and never touch a `Router`'s shared session or
+  backoff state.
+- A report holds no password, certificate or router-supplied text, so it can
+  be stored and shown as it is.
+- Probes must target only the router's authorized management address (the
+  overlay address from the router inventory), never an address taken from
+  user input at probe time.
+
+Tests (`tests/reachability.rs`): each depth, pinned and own-CA trust, wrong
+pin, wrong CA and wrong name (no password sent), wrong password, closed port,
+silent router (TLS and login timeouts within bounds), a TLS client against the
+plain port, the plain test transport, and secrets absent from reports.
+
 ## Next
 
 1. Run the laboratory kit on real routers (hAP, CCR, CHR; RouterOS 6.49 and
    7.x) and record the results here, including a REST read against `www-ssl`.
-2. Phase 3: WireGuard connectivity (`claude/phase-3-wireguard`).
+2. Phase 3F: connection lifecycle manager built on the probe and the `Gateway`.
