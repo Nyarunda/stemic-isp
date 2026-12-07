@@ -22,7 +22,7 @@ use axum::{middleware as axum_middleware, Extension, Router};
 
 use crate::routes::{
     auth as auth_routes, health, invitations, journal as journal_routes, platform, platform_staff,
-    platform_support, routers, tenant,
+    platform_support, routers, tenant, wireguard,
 };
 use crate::state::AppState;
 
@@ -120,6 +120,11 @@ pub fn app(state: AppState) -> Router {
             put(routers::rotate_credentials),
         )
         .route("/routers/{id}/retire", post(routers::retire))
+        .route(
+            "/routers/{id}/wireguard",
+            get(wireguard::current).post(wireguard::replace),
+        )
+        .route("/routers/{id}/wireguard/revoke", post(wireguard::revoke))
         .route("/secrets", get(journal_routes::list_secrets))
         .route("/secrets/{name}", put(journal_routes::put_secret))
         .layer(axum_middleware::from_fn_with_state(
