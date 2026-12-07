@@ -102,6 +102,20 @@ jobs:
           psql -v ON_ERROR_STOP=1 -tAc "SELECT rolsuper OR rolbypassrls OR rolcreaterole OR rolcreatedb FROM pg_roles WHERE rolname = 'isp_app'" | grep -qx f
           psql -v ON_ERROR_STOP=1 -tAc "SELECT rolsuper OR rolbypassrls FROM pg_roles WHERE rolname = 'isp_migrator'" | grep -qx f
 
+      - name: Applied-state migration 15 upgrade and isolated concurrency tests
+        run: |
+          createdb network_applied_ci
+          trap 'PGDATABASE=postgres dropdb --if-exists network_applied_ci' EXIT
+          export PGDATABASE=network_applied_ci
+          psql -v ON_ERROR_STOP=1 -v migrator_password=ci_migrator_only -v app_password=ci_app_only -f infrastructure/postgres/bootstrap.sql
+          for f in migrations/00{01,02,03,04,05,06,07,08,09,10,11,12,13,14,15}_*.sql; do
+            PGUSER=isp_migrator PGPASSWORD=ci_migrator_only psql -v ON_ERROR_STOP=1 -1 -f "$f"
+          done
+          psql -v ON_ERROR_STOP=1 -f tests/network_applied_fixture.sql
+          PGUSER=isp_migrator PGPASSWORD=ci_migrator_only psql -v ON_ERROR_STOP=1 -1 -f migrations/0016_network_applied_state.sql
+          psql -v ON_ERROR_STOP=1 -f tests/network_applied_state.sql
+          python3 tests/network_applied_concurrency.py
+
       - name: Unit and integration tests
         run: cargo test --workspace $CARGO_LOCKED -- --nocapture
 
