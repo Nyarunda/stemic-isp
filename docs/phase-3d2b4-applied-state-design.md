@@ -401,34 +401,40 @@ Forced RLS on applied_state:
   RLS itself follows existing tenant-context model, not per-user
   permission enforcement. No cross-tenant platform/system-worker
   bypass for isp_app. GRANT SELECT only, no INSERT/UPDATE/DELETE.
-- SELECT TO isp_migrator USING (isp.is_system_worker()) for definer
-  reads; INSERT and UPDATE TO isp_migrator with worker predicate in
-  USING/WITH CHECK as applicable. No delete policy/grant in runtime.
-  Definer functions establish worker context via function-scoped
-  SET app.system_worker = 'on' (restored on exit); callers cannot gain
-  owner-role policy simply by setting the GUC. Check exact syntax
-  and nested behavior with PostgreSQL. Singleton tables not forced RLS.
+- SELECT TO isp_migrator USING (true), INSERT WITH CHECK (true),
+  UPDATE USING (true) WITH CHECK (true), scoped only to isp_migrator.
+  No delete policy/grant in runtime. Singleton tables not forced RLS.
 
-Important existing-schema correction: 0012 routers and 0013 peers have
-FORCE RLS and only isp_app policies. tenants is also FORCE RLS, with
-narrow existing migrator invitation policies. Migrator-owned definer
-queries would otherwise see no global desired rows. Add explicit
-SELECT policies TO isp_migrator USING (isp.is_system_worker()) on
-peers, routers and tenants in 0016, not changes to old migration files.
-No broad UPDATE policies and no grants to isp_app. The global helper
-and reporter use function-local worker setting; current_user is
-isp_migrator in definer context. Existing invitation-specific policies
-remain intact. is_system_worker reads a GUC, not a privilege boundary
-by itself; role-specific policy plus revoked EXECUTE is essential.
-Manager checked no existing SQL sets app.system_worker; Rust worker
-settings on isp_app connections cannot reach migrator-only policies.
-Recheck effective ACLs and definer contexts in implementation tests.
-Avoid accidental inheritance from PUBLIC/default grants; inspect
-effective ACLs. Existing tenant runtime and platform status workflows
-must remain functional.
+Manager review of #42 verified on PostgreSQL 16 that the original
+function-level SET app.system_worker clause fails when creating
+functions as the non-superuser isp_migrator. Moving the flag into
+function bodies also risks changing readiness snapshot semantics.
+Use the verified variant A: remove the three custom function SET
+clauses and make the six migrator-only policies unconditional.
+Keep readiness a single STABLE SQL statement. Do not add an
+out-of-band GRANT SET ON PARAMETER or bootstrap dependency.
+
+Existing 0012 routers, 0013 peers and tenants have FORCE RLS.
+Add SELECT TO isp_migrator USING (true) on all three in 0016.
+Existing invitation-specific policies remain; no new UPDATE policy
+on those catalog tables. This intentionally permits a direct
+isp_migrator login to read all tenants, routers and peers and to
+read/insert/update applied state. It is a trusted schema-owner
+migration role, not a runtime identity, and already has DDL
+authority over these objects. Restrict its credentials to migration
+and reviewed operator use. This is a broader ordinary-DML privilege
+for that role, not a new privilege for isp_app or the lock-only
+role. No runtime EXECUTE grants or additional table writes.
+Runtime tenant policies stay unchanged, including when a runtime
+caller sets app.system_worker. Recheck effective ACLs and test
+definer calls from a temporary non-superuser with only explicit
+EXECUTE grants in a disposable rolled-back fixture. Never ship
+that test role or grants in the migration.
 
 ## 7. Upgrade and performance
 
+Minimum PostgreSQL version: 16 (pg_input_is_valid); production/primary
+CI target remains PostgreSQL 17. Apply as non-superuser isp_migrator.
 Single transactional migrations/0016_network_applied_state.sql, one
 schema_version row 16. Existing peer catalog and allocator preserved;
 applied state empty, two singleton seed rows only. No historical
@@ -478,7 +484,9 @@ throwaway database; no production grants shipped.
    partial commits; atomic snapshot revision matches peer set.
 5. Empty snapshot carries revision; bounded complete deterministic
    output, no tenant/credential fields. Definer RLS cross-tenant
-   reads restricted to isolated approved test role.
+   reads restricted to trusted migrator and explicitly authorized test
+   role. Exercise snapshot, report and readiness with effective
+   non-superuser identity and no direct catalog/control access.
 6. Cross-tenant mismatched peer/router FK rejected; immutable identity
    and revocation enforced. isp_app reads own rows only, cannot write
    singleton/applied rows or execute internal functions even after
@@ -543,7 +551,8 @@ or epoch refresh only, reject acquisition timestamp regression and
 filter unchanged candidates before upsert.
 The proposed 30s TTL and complete snapshot scan/write budget remain
 unmeasured. Explicitly audit actual API UPDATE lists and concurrency
-in implementation; no migration written yet.
+in implementation. PR #42 implements 0016 separately; manager's
+verified variant A replaces the earlier GUC-based policy design.
 
 Fix #40 provider freshness and shared allowed-IP constant before
 any live source is wired; post-mutation verification outstanding.

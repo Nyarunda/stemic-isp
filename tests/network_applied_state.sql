@@ -137,6 +137,41 @@ BEGIN
 END
 $$;
 RESET ROLE;
+
+-- Exercise SECURITY DEFINER with a real non-superuser effective role,
+-- no table privileges, no role memberships, and only these three grants.
+-- Creation/grants/report are rolled back with this disposable fixture.
+CREATE ROLE wg_observation_test NOLOGIN NOSUPERUSER NOBYPASSRLS NOINHERIT;
+GRANT USAGE ON SCHEMA isp TO wg_observation_test;
+GRANT EXECUTE ON FUNCTION isp.wireguard_desired_snapshot(),
+    isp.wireguard_record_observation(bigint,bigint,bigint,timestamptz,jsonb),
+    isp.wireguard_router_path_ready(uuid,uuid) TO wg_observation_test;
+SET LOCAL ROLE wg_observation_test;
+DO $$
+DECLARE snapshot jsonb; observation jsonb; result jsonb;
+BEGIN
+    IF current_user <> 'wg_observation_test'
+        OR EXISTS (SELECT 1 FROM pg_roles WHERE rolname=current_user AND (rolsuper OR rolbypassrls))
+        OR has_table_privilege(current_user,'isp.wireguard_peers','SELECT')
+        OR has_table_privilege(current_user,'isp.wireguard_reporting_control','SELECT')
+        OR has_table_privilege(current_user,'isp.wireguard_applied_state','UPDATE')
+        OR has_function_privilege(current_user,'isp.wireguard_begin_epoch()','EXECUTE')
+    THEN RAISE EXCEPTION 'test caller unexpectedly privileged'; END IF;
+    snapshot := isp.wireguard_desired_snapshot();
+    IF (snapshot->>'revision')::bigint<>4 OR jsonb_array_length(snapshot->'peers')<>1
+    THEN RAISE EXCEPTION 'non-superuser snapshot failed'; END IF;
+    SELECT jsonb_agg(jsonb_build_object('public_key',p->>'public_key',
+        'allowed_ips',jsonb_build_array((p->>'tunnel_ip') || '/32')))
+    INTO observation FROM jsonb_array_elements(snapshot->'peers') p;
+    result := isp.wireguard_record_observation(2,2,(snapshot->>'revision')::bigint,
+        clock_timestamp(),observation);
+    IF (result->>'known_present')::int<>1 OR (result->>'changed')::int<>0
+        OR NOT isp.wireguard_router_path_ready(
+            '00000000-0000-0000-0000-000000000102','00000000-0000-0000-0000-000000000302')
+    THEN RAISE EXCEPTION 'non-superuser report/readiness failed'; END IF;
+END
+$$;
+RESET ROLE;
 ROLLBACK;
 -- Separate transaction so isolation can be selected before any query.
 BEGIN ISOLATION LEVEL REPEATABLE READ;
