@@ -209,10 +209,10 @@ pub async fn register(
     let secret_name = format!("router.{id}");
     let mut tx = db::begin_scoped(&state.pool, &ctx.tenant_scope(tenant)).await?;
     auth::revalidate_tenant_mutation(
-        &mut tx, &ctx, tenant.tenant_id, Permission::RoutersManage, false,
+        &mut tx, &ctx, tenant.tenant_id, Permission::RoutersManage, true,
     ).await?;
     auth::revalidate_tenant_mutation(
-        &mut tx, &ctx, tenant.tenant_id, Permission::RoutersCredentials, false,
+        &mut tx, &ctx, tenant.tenant_id, Permission::RoutersCredentials, true,
     ).await?;
     secrets_store::put(
         &mut tx, &state.config.keyring, tenant.tenant_id, &secret_name, &credential,
@@ -276,7 +276,7 @@ pub async fn update(
     request.metadata.validate()?;
     let mut tx = db::begin_scoped(&state.pool, &ctx.tenant_scope(tenant)).await?;
     auth::revalidate_tenant_mutation(
-        &mut tx, &ctx, tenant.tenant_id, Permission::RoutersManage, false,
+        &mut tx, &ctx, tenant.tenant_id, Permission::RoutersManage, true,
     ).await?;
     require_current(&mut tx, tenant.tenant_id, id, request.revision).await?;
     let row = sqlx::query_as::<_, RouterView>(&format!(
@@ -312,10 +312,10 @@ pub async fn rotate_credentials(
     let (ip, pin, credential) = request.connection.validated()?;
     let mut tx = db::begin_scoped(&state.pool, &ctx.tenant_scope(tenant)).await?;
     auth::revalidate_tenant_mutation(
-        &mut tx, &ctx, tenant.tenant_id, Permission::RoutersManage, false,
+        &mut tx, &ctx, tenant.tenant_id, Permission::RoutersManage, true,
     ).await?;
     auth::revalidate_tenant_mutation(
-        &mut tx, &ctx, tenant.tenant_id, Permission::RoutersCredentials, false,
+        &mut tx, &ctx, tenant.tenant_id, Permission::RoutersCredentials, true,
     ).await?;
     require_current(&mut tx, tenant.tenant_id, id, request.revision).await?;
     // Endpoint and pin changes require fresh credentials in the same request.
@@ -353,7 +353,7 @@ pub async fn retire(
     let tenant = ctx.require_tenant(Permission::RoutersManage)?;
     let mut tx = db::begin_scoped(&state.pool, &ctx.tenant_scope(tenant)).await?;
     auth::revalidate_tenant_mutation(
-        &mut tx, &ctx, tenant.tenant_id, Permission::RoutersManage, false,
+        &mut tx, &ctx, tenant.tenant_id, Permission::RoutersManage, true,
     ).await?;
     require_current(&mut tx, tenant.tenant_id, id, request.revision).await?;
     let row = sqlx::query_as::<_, RouterView>(&format!(

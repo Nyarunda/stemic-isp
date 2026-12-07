@@ -34,7 +34,6 @@ CREATE TABLE isp.routers (
 );
 CREATE UNIQUE INDEX routers_live_name ON isp.routers(tenant_id,lower(name)) WHERE retired_at IS NULL;
 CREATE UNIQUE INDEX routers_live_endpoint ON isp.routers(tenant_id,management_ip,api_port) WHERE retired_at IS NULL;
-CREATE INDEX routers_inventory_idx ON isp.routers(tenant_id,id);
 ALTER TABLE isp.routers ENABLE ROW LEVEL SECURITY;
 ALTER TABLE isp.routers FORCE ROW LEVEL SECURITY;
 CREATE POLICY routers_select ON isp.routers FOR SELECT TO isp_app
