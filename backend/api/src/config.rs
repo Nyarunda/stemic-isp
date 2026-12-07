@@ -22,6 +22,8 @@ pub struct Config {
     /// Upper bound on concurrent Argon2 computations (CPU and memory guard).
     pub password_hash_concurrency: usize,
     pub keyring: Arc<Keyring>,
+    pub invitation_ttl_hours: i32,
+    pub invitation_manual_delivery: bool,
 }
 
 impl fmt::Debug for Config {
@@ -64,13 +66,25 @@ impl Config {
             &required("ISP_MASTER_KEYS")?,
             &required("ISP_ACTIVE_MASTER_KEY")?,
         )?;
+        let invitation_ttl_hours = optional_number("INVITATION_TTL_HOURS", 24_i32)?;
+        if !(1..=168).contains(&invitation_ttl_hours) {
+            return Err(ConfigError::Invalid("INVITATION_TTL_HOURS"));
+        }
+        let invitation_manual_delivery =
+            env::var("INVITATION_MANUAL_DELIVERY").as_deref() == Ok("true");
+        let cookie_secure = env::var("COOKIE_SECURE")
+            .map(|v| v != "false")
+            .unwrap_or(true);
+        if invitation_manual_delivery && cookie_secure {
+            return Err(ConfigError::Invalid("INVITATION_MANUAL_DELIVERY"));
+        }
         Ok(Self {
             database_url: required("DATABASE_URL")?,
             bind: env::var("API_BIND").unwrap_or_else(|_| "127.0.0.1:8080".into()),
             app_origin: env::var("APP_ORIGIN").unwrap_or_else(|_| "http://127.0.0.1:5173".into()),
-            cookie_secure: env::var("COOKIE_SECURE")
-                .map(|v| v != "false")
-                .unwrap_or(true),
+            cookie_secure,
+            invitation_ttl_hours,
+            invitation_manual_delivery,
             session_idle: Duration::minutes(optional_number("SESSION_IDLE_MINUTES", 30_i64)?),
             session_absolute: Duration::hours(optional_number("SESSION_ABSOLUTE_HOURS", 12_i64)?),
             max_failed_logins: optional_number("MAX_FAILED_LOGINS", 5)?,
