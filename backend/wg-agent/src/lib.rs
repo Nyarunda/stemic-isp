@@ -551,9 +551,11 @@ mod tests {
         let mock = Mock::default();
         let run = start(mock.clone()).await;
         mock.0.borrow_mut().cleanup_stall = true;
-        assert!(tokio::time::timeout(Duration::from_millis(20), run.shutdown())
-            .await
-            .is_err());
+        assert!(
+            tokio::time::timeout(Duration::from_millis(20), run.shutdown())
+                .await
+                .is_err()
+        );
         assert!(mock.0.borrow().host_held);
         assert!(matches!(
             DryRun::start(mock, record()).await,

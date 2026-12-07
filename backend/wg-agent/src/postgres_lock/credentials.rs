@@ -97,12 +97,7 @@ pub(super) fn load() -> Result<PgConnectOptions, AgentError> {
     Ok(parse(text.trim_end_matches(['\r', '\n']))?.ssl_root_cert_from_pem(ca))
 }
 
-fn protected_file(
-    directory: &File,
-    name: &str,
-    uid: u32,
-    limit: u64,
-) -> Result<File, AgentError> {
+fn protected_file(directory: &File, name: &str, uid: u32, limit: u64) -> Result<File, AgentError> {
     let file = File::from(
         openat(
             directory,
