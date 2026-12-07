@@ -73,6 +73,8 @@ pub async fn setup() -> Option<TestApp> {
         lockout_minutes: 15,
         password_hash_concurrency: 4,
         keyring: Arc::new(test_keyring(1)),
+        invitation_ttl_hours: 24,
+        invitation_manual_delivery: true,
     };
     let state = AppState::new(app_pool.clone(), config);
     Some(TestApp {
