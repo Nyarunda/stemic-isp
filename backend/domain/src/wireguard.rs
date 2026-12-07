@@ -196,7 +196,10 @@ mod tests {
             Ok(Plan::Remove(vec![wanted.public_key]))
         );
         assert_eq!(reconcile(desired, &[]), Ok(Plan::Add(vec![wanted.clone()])));
-        assert_eq!(reconcile(desired, &[observed(&wanted)]), Ok(Plan::Converged));
+        assert_eq!(
+            reconcile(desired, &[observed(&wanted)]),
+            Ok(Plan::Converged)
+        );
     }
 
     #[test]
@@ -255,7 +258,12 @@ mod tests {
         let observed: Vec<_> = peers.iter().map(observed).collect();
         let expected_keys: Vec<_> = (1..=128).map(|i| [i; 32]).collect();
         assert_eq!(reconcile(&[], &observed), Ok(Plan::Remove(expected_keys)));
-        let partial: Vec<_> = peers.iter().rev().take(MAX_BATCH).map(self::observed).collect();
+        let partial: Vec<_> = peers
+            .iter()
+            .rev()
+            .take(MAX_BATCH)
+            .map(self::observed)
+            .collect();
         let remaining: Vec<_> = peers.iter().rev().skip(MAX_BATCH).cloned().collect();
         assert_eq!(reconcile(&peers, &partial), Ok(Plan::Add(remaining)));
         assert_eq!(reconcile(&peers, &observed), Ok(Plan::Converged));
@@ -265,7 +273,10 @@ mod tests {
             .cloned()
             .collect();
         let remaining_keys: Vec<_> = (129..=200).map(|i| [i; 32]).collect();
-        assert_eq!(reconcile(&[], &still_present), Ok(Plan::Remove(remaining_keys)));
+        assert_eq!(
+            reconcile(&[], &still_present),
+            Ok(Plan::Remove(remaining_keys))
+        );
         assert_eq!(reconcile(&[], &[]), Ok(Plan::Converged));
     }
 }

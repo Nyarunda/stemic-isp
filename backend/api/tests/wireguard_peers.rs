@@ -207,12 +207,11 @@ async fn peer_lifecycle_is_atomic_and_isolated() {
     // Only this test allocates peer addresses in the dedicated CI database.
     // Restore the counter before asserting so a failed assertion cannot
     // leave the test database exhausted.
-    let saved: i32 = sqlx::query_scalar(
-        "SELECT next_offset FROM isp.wireguard_allocator WHERE singleton",
-    )
-    .fetch_one(&app.migrator_pool)
-    .await
-    .unwrap();
+    let saved: i32 =
+        sqlx::query_scalar("SELECT next_offset FROM isp.wireguard_allocator WHERE singleton")
+            .fetch_one(&app.migrator_pool)
+            .await
+            .unwrap();
     sqlx::query("UPDATE isp.wireguard_allocator SET next_offset=65535 WHERE singleton")
         .execute(&app.migrator_pool)
         .await
