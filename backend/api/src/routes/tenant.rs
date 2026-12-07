@@ -126,6 +126,17 @@ pub async fn create_user(
     let hash = state.hasher.hash(request.password).await?;
 
     let mut tx = db::begin_scoped(&state.pool, &ctx.tenant_scope(tenant)).await?;
+    let actor_rank = crate::auth::revalidate_tenant_mutation(
+        &mut tx,
+        &ctx,
+        tenant.tenant_id,
+        Permission::UsersManage,
+        true,
+    )
+    .await?;
+    if !may_assign_role(actor_rank, None, new_rank, false) {
+        return Err(ApiError::Forbidden);
+    }
     let user_id = Uuid::new_v4();
     let inserted = sqlx::query(
         "INSERT INTO isp.users (id, email, display_name, password_hash) VALUES ($1, $2, $3, $4)",
@@ -200,6 +211,14 @@ pub async fn update_user(
         }
     }
     let mut tx = db::begin_scoped(&state.pool, &ctx.tenant_scope(tenant)).await?;
+    let actor_rank = crate::auth::revalidate_tenant_mutation(
+        &mut tx,
+        &ctx,
+        tenant.tenant_id,
+        Permission::UsersManage,
+        true,
+    )
+    .await?;
     let current: Option<(String, i32, String)> = sqlx::query_as(
         "SELECT m.role_key, r.rank, m.status FROM isp.memberships m JOIN isp.roles r ON r.key = m.role_key \
          WHERE m.tenant_id = $1 AND m.user_id = $2 FOR UPDATE OF m",
@@ -218,7 +237,7 @@ pub async fn update_user(
     let new_rank = role_rank(&mut tx, &new_role).await?;
     let is_self = user_id == ctx.user_id;
 
-    if !may_assign_role(tenant.role_rank, Some(current_rank), new_rank, is_self) {
+    if !may_assign_role(actor_rank, Some(current_rank), new_rank, is_self) {
         audit::record(
             &mut tx,
             &AuditEvent::new("users.update", Outcome::Denied)

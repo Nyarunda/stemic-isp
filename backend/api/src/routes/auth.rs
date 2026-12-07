@@ -152,6 +152,7 @@ pub async fn login(
     meta: ClientMeta,
     Json(request): Json<LoginRequest>,
 ) -> ApiResult<Response> {
+    state.auth_limit.check(meta.ip.as_deref())?;
     let email = request.email.trim().to_lowercase();
     if email.is_empty() || email.len() > 254 || request.password.len() > MAX_PASSWORD_LEN {
         return Err(ApiError::InvalidCredentials);
@@ -397,6 +398,36 @@ async fn stored_mfa_secret(
     decrypt_mfa_secret(state, user_id, &stored)
 }
 
+async fn consume_mfa_code(
+    state: &AppState,
+    conn: &mut PgConnection,
+    user_id: Uuid,
+    code: &str,
+    enabling: bool,
+) -> ApiResult<String> {
+    let locked_row: bool = sqlx::query_scalar("SELECT isp.auth_lock_mfa_user($1)")
+        .bind(user_id)
+        .fetch_one(&mut *conn)
+        .await?;
+    if !locked_row {
+        return Err(ApiError::Unauthenticated);
+    }
+    let secret = stored_mfa_secret(state, conn, user_id).await?;
+    let step = totp::matching_step(&secret, code, auth::unix_now());
+    Ok(
+        sqlx::query_scalar(
+            "SELECT isp.auth_mfa_attempt($1, $2, $3, $4, make_interval(mins => $5))",
+        )
+        .bind(user_id)
+        .bind(step)
+        .bind(enabling)
+        .bind(state.config.max_failed_logins)
+        .bind(state.config.lockout_minutes)
+        .fetch_one(conn)
+        .await?,
+    )
+}
+
 #[derive(Serialize)]
 pub struct MfaSetupResponse {
     /// Shown once so the user can type it into an authenticator app.
@@ -409,6 +440,7 @@ pub async fn mfa_setup(
     meta: ClientMeta,
     ctx: AuthContext,
 ) -> ApiResult<Json<MfaSetupResponse>> {
+    state.auth_limit.check(meta.ip.as_deref())?;
     if ctx.mfa_enabled {
         return Err(ApiError::Conflict(
             "two-step sign-in is already enabled".into(),
@@ -417,11 +449,16 @@ pub async fn mfa_setup(
     let secret = totp::generate_secret();
     let stored = encrypt_mfa_secret(&state, ctx.user_id, &secret)?;
     let mut tx = db::begin_scoped(&state.pool, &ctx.user_scope()).await?;
-    sqlx::query("UPDATE isp.users SET mfa_secret = $1, updated_at = now() WHERE id = $2")
+    let updated = sqlx::query("UPDATE isp.users SET mfa_secret = $1, updated_at = now() WHERE id = $2 AND NOT mfa_enabled")
         .bind(&stored)
         .bind(ctx.user_id)
         .execute(&mut *tx)
         .await?;
+    if updated.rows_affected() != 1 {
+        return Err(ApiError::Conflict(
+            "two-step sign-in is already enabled".into(),
+        ));
+    }
     audit::record(
         &mut tx,
         &AuditEvent::new("auth.mfa_setup", Outcome::Success)
@@ -449,14 +486,15 @@ pub async fn mfa_enable(
     ctx: AuthContext,
     Json(request): Json<MfaCodeRequest>,
 ) -> ApiResult<Json<MeResponse>> {
+    state.auth_limit.check(meta.ip.as_deref())?;
     if ctx.mfa_enabled {
         return Err(ApiError::Conflict(
             "two-step sign-in is already enabled".into(),
         ));
     }
     let mut tx = db::begin_scoped(&state.pool, &ctx.user_scope()).await?;
-    let secret = stored_mfa_secret(&state, &mut tx, ctx.user_id).await?;
-    if !totp::verify(&secret, &request.code, auth::unix_now()) {
+    let result = consume_mfa_code(&state, &mut tx, ctx.user_id, &request.code, true).await?;
+    if result != "accepted" {
         audit::record(
             &mut tx,
             &AuditEvent::new("auth.mfa_enable", Outcome::Failure)
@@ -467,10 +505,6 @@ pub async fn mfa_enable(
         tx.commit().await?;
         return Err(ApiError::InvalidMfaCode);
     }
-    sqlx::query("UPDATE isp.users SET mfa_enabled = true, updated_at = now() WHERE id = $1")
-        .bind(ctx.user_id)
-        .execute(&mut *tx)
-        .await?;
     sqlx::query("UPDATE isp.sessions SET mfa_verified = true WHERE id = $1")
         .bind(ctx.session_id)
         .execute(&mut *tx)
@@ -498,21 +532,16 @@ pub async fn mfa_verify(
     ctx: AuthContext,
     Json(request): Json<MfaCodeRequest>,
 ) -> ApiResult<Json<MeResponse>> {
+    state.auth_limit.check(meta.ip.as_deref())?;
     if !ctx.mfa_enabled {
         return Err(ApiError::BadRequest(
             "two-step sign-in is not enabled".into(),
         ));
     }
     let mut tx = db::begin_scoped(&state.pool, &ctx.user_scope()).await?;
-    let secret = stored_mfa_secret(&state, &mut tx, ctx.user_id).await?;
-    if !totp::verify(&secret, &request.code, auth::unix_now()) {
-        record_login_result(&mut tx, &state, ctx.user_id, false).await?;
-        let locked: bool = sqlx::query_scalar(
-            "SELECT coalesce(locked_until > now(), false) FROM isp.users WHERE id = $1",
-        )
-        .bind(ctx.user_id)
-        .fetch_one(&mut *tx)
-        .await?;
+    let result = consume_mfa_code(&state, &mut tx, ctx.user_id, &request.code, false).await?;
+    if result != "accepted" {
+        let locked = result == "locked";
         if locked {
             sqlx::query("UPDATE isp.sessions SET revoked_at = now() WHERE id = $1")
                 .bind(ctx.session_id)
@@ -534,7 +563,6 @@ pub async fn mfa_verify(
             ApiError::InvalidMfaCode
         });
     }
-    record_login_result(&mut tx, &state, ctx.user_id, true).await?;
     sqlx::query("UPDATE isp.sessions SET mfa_verified = true WHERE id = $1")
         .bind(ctx.session_id)
         .execute(&mut *tx)

@@ -74,7 +74,8 @@ async fn sign_in_sessions_mfa_and_lockout() {
         )
         .await;
     assert_eq!(bad.status, StatusCode::UNAUTHORIZED);
-    let code = totp::code_for(&secret, isp_api::auth::unix_now()).unwrap();
+    let enrollment_time = isp_api::auth::unix_now();
+    let code = totp::code_for(&secret, enrollment_time).unwrap();
     let enabled = app
         .post(
             "/api/auth/mfa/enable",
@@ -115,7 +116,22 @@ async fn sign_in_sessions_mfa_and_lockout() {
         app.get("/api/platform/tenants", &cookie).await.error(),
         "mfa_required"
     );
-    let code = totp::code_for(&secret, isp_api::auth::unix_now()).unwrap();
+    let replay = totp::code_for(&secret, enrollment_time).unwrap();
+    assert_eq!(
+        app.post(
+            "/api/auth/mfa/verify",
+            Some(&cookie),
+            json!({"code":replay})
+        )
+        .await
+        .status,
+        StatusCode::UNAUTHORIZED
+    );
+    let code = totp::code_for(
+        &secret,
+        (enrollment_time + 30).max(isp_api::auth::unix_now()),
+    )
+    .unwrap();
     assert_eq!(
         app.post(
             "/api/auth/mfa/verify",
@@ -148,6 +164,28 @@ async fn sign_in_sessions_mfa_and_lockout() {
         )
         .await;
     assert_eq!(no_origin.error(), "bad_origin");
+
+    // Password successes must not reset MFA failures across new sessions.
+    for _ in 0..5 {
+        let pending = app.login(&admin, PASSWORD).await.cookie().unwrap();
+        assert_eq!(
+            app.post(
+                "/api/auth/mfa/verify",
+                Some(&pending),
+                json!({"code":"bad"})
+            )
+            .await
+            .status,
+            StatusCode::UNAUTHORIZED
+        );
+    }
+    let mfa_failures: i32 =
+        sqlx::query_scalar("SELECT mfa_failed_logins FROM isp.users WHERE email = $1")
+            .bind(&admin)
+            .fetch_one(&app.migrator_pool)
+            .await
+            .unwrap();
+    assert_eq!(mfa_failures, 5);
 
     // Lockout: after 5 failures the correct password is refused too.
     let (_, owner) = app.create_isp(&cookie).await;
@@ -183,6 +221,19 @@ async fn tenant_isolation_and_privilege_escalation() {
     assert_eq!(me.body["active_tenant"]["id"], tenant_a.to_string());
 
     // Owner A cannot select ISP B, whatever id the browser sends.
+    // An email that already has an account is not silently linked as owner.
+    let relink = app
+        .post(
+            "/api/platform/tenants",
+            Some(&platform),
+            json!({
+                "slug": unique("isp"), "display_name": "Relink attempt",
+                "owner_email": owner_b, "owner_name": "Owner", "owner_password": PASSWORD
+            }),
+        )
+        .await;
+    assert_eq!(relink.status, StatusCode::CONFLICT, "{:?}", relink.body);
+
     let switch = app
         .post(
             "/api/auth/tenant",
@@ -419,6 +470,57 @@ async fn journal_integrity_reversals_and_outbox_recovery() {
     assert_eq!(duplicate.status, StatusCode::OK);
     assert_eq!(duplicate.body["entry_id"], entry_id);
     assert_eq!(duplicate.body["created"], false);
+    let conflict = app
+        .post(
+            "/api/journal/entries",
+            Some(&cookie),
+            entry("mpesa:SKJ4H2X9QP", &cash, 150_001),
+        )
+        .await;
+    assert_eq!(conflict.status, StatusCode::CONFLICT);
+    let reserved = app
+        .post(
+            "/api/journal/entries",
+            Some(&cookie),
+            entry("reversal:reserved", &cash, 100),
+        )
+        .await;
+    assert_eq!(reserved.status, StatusCode::BAD_REQUEST);
+    let overflow = json!({"idempotency_key":"overflow", "lines":[
+        {"account_id":cash,"debit_minor":i64::MAX},
+        {"account_id":cash,"debit_minor":1},
+        {"account_id":income,"credit_minor":i64::MAX},
+        {"account_id":income,"credit_minor":1}
+    ]});
+    assert_eq!(
+        app.post("/api/journal/entries", Some(&cookie), overflow)
+            .await
+            .status,
+        StatusCode::BAD_REQUEST
+    );
+
+    // A later balanced pair must not change a committed journal entry.
+    let mut tx = begin_scoped(
+        &app.app_pool,
+        &Scope {
+            tenant_id: Some(tenant),
+            ..Scope::default()
+        },
+    )
+    .await
+    .unwrap();
+    let late = sqlx::query(
+        "INSERT INTO isp.journal_lines (tenant_id, entry_id, line_no, account_id, debit_minor, credit_minor) \
+         VALUES ($1, $2::uuid, 3, $3::uuid, 100, 0), ($1, $2::uuid, 4, $4::uuid, 0, 100)",
+    )
+    .bind(tenant)
+    .bind(&entry_id)
+    .bind(&cash)
+    .bind(&income)
+    .execute(&mut *tx)
+    .await;
+    assert!(late.is_err(), "posted entries must reject new lines");
+    tx.rollback().await.unwrap();
 
     // Unbalanced entries are rejected before and at the database.
     let unbalanced = json!({ "idempotency_key": "bad", "lines": [
@@ -514,6 +616,16 @@ async fn journal_integrity_reversals_and_outbox_recovery() {
         .await;
     assert_eq!(again.status, StatusCode::OK);
     assert_eq!(again.body["entry_id"], reversal_id);
+    // Retrying with a different memo returns the same reversal, not a conflict.
+    let retry = app
+        .post(
+            &format!("/api/journal/entries/{entry_id}/reverse"),
+            Some(&cookie),
+            json!({ "memo": "a different memo on retry" }),
+        )
+        .await;
+    assert_eq!(retry.status, StatusCode::OK, "{:?}", retry.body);
+    assert_eq!(retry.body["entry_id"], reversal_id);
     let nested = app
         .post(
             &format!("/api/journal/entries/{reversal_id}/reverse"),
@@ -641,4 +753,103 @@ async fn secrets_are_encrypted_and_survive_master_key_rotation() {
         .unwrap();
     assert_eq!(plain, value.as_bytes());
     tx.commit().await.unwrap();
+}
+
+#[tokio::test]
+async fn concurrent_owner_changes_keep_an_owner() {
+    let Some(app) = setup().await else { return };
+    let platform = app.platform_session().await;
+    let (tenant, owner_a) = app.create_isp(&platform).await;
+    let a = app.owner_session(&owner_a).await;
+    let owner_b = format!("{}@isp.test", unique("owner-b"));
+    let created = app
+        .post(
+            "/api/users",
+            Some(&a),
+            json!({"email":owner_b,"display_name":"Owner B","password":PASSWORD,"role":"owner"}),
+        )
+        .await;
+    assert_eq!(created.status, StatusCode::CREATED);
+    let b = app.owner_session(&owner_b).await;
+    let a_id = app.get("/api/auth/me", &a).await.body["user_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let b_id = app.get("/api/auth/me", &b).await.body["user_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let a_path = format!("/api/users/{a_id}");
+    let b_path = format!("/api/users/{b_id}");
+    let (ab, ba) = tokio::join!(
+        app.call(
+            Method::PATCH,
+            &b_path,
+            Some(&a),
+            Some(json!({"role":"viewer"}))
+        ),
+        app.call(
+            Method::PATCH,
+            &a_path,
+            Some(&b),
+            Some(json!({"role":"viewer"}))
+        )
+    );
+    assert!(!(ab.status.is_success() && ba.status.is_success()));
+    let mut tx = begin_scoped(
+        &app.app_pool,
+        &Scope {
+            tenant_id: Some(tenant),
+            ..Scope::default()
+        },
+    )
+    .await
+    .unwrap();
+    let owners: i64 = sqlx::query_scalar("SELECT count(*) FROM isp.memberships WHERE tenant_id=$1 AND role_key='owner' AND status='active'")
+        .bind(tenant).fetch_one(&mut *tx).await.unwrap();
+    assert!(owners >= 1);
+    let result =
+        sqlx::query("UPDATE isp.users SET password_hash = '$argon2id$invalid' WHERE id = $1::uuid")
+            .bind(&a_id)
+            .execute(&mut *tx)
+            .await;
+    assert!(
+        result.is_err(),
+        "runtime must not change global credential hashes"
+    );
+    tx.rollback().await.unwrap();
+}
+
+#[tokio::test]
+async fn concurrent_reuse_of_one_totp_code_succeeds_once() {
+    let Some(app) = setup().await else { return };
+    let email = app.create_platform_admin().await;
+    let (_, secret) = app.login_with_mfa(&email, None).await;
+    let enrolled_at = isp_api::auth::unix_now();
+
+    // Two fresh sign-ins race to use the same new code.
+    let first = app.login(&email, PASSWORD).await.cookie().unwrap();
+    let second = app.login(&email, PASSWORD).await.cookie().unwrap();
+    let code = totp::code_for(&secret, (enrolled_at + 30).max(isp_api::auth::unix_now())).unwrap();
+    let (a, b) = tokio::join!(
+        app.post(
+            "/api/auth/mfa/verify",
+            Some(&first),
+            json!({ "code": code })
+        ),
+        app.post(
+            "/api/auth/mfa/verify",
+            Some(&second),
+            json!({ "code": code })
+        )
+    );
+    let successes = [a.status, b.status]
+        .iter()
+        .filter(|s| s.is_success())
+        .count();
+    assert_eq!(
+        successes, 1,
+        "a TOTP code must be accepted once: {:?} / {:?}",
+        a.body, b.body
+    );
 }
