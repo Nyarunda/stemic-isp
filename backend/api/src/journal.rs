@@ -270,6 +270,21 @@ pub async fn reverse(
             "a reversal cannot itself be reversed; post a new entry".into(),
         ));
     }
+    // Idempotent by entry, not by request details: a retry with a different
+    // memo returns the reversal that already exists instead of a conflict.
+    let existing: Option<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM isp.journal_entries WHERE tenant_id = $1 AND reverses_entry_id = $2",
+    )
+    .bind(tenant_id)
+    .bind(entry_id)
+    .fetch_optional(&mut *conn)
+    .await?;
+    if let Some(reversal_id) = existing {
+        return Ok(Posted {
+            entry_id: reversal_id,
+            created: false,
+        });
+    }
     let lines: Vec<(Uuid, i64, i64)> = sqlx::query_as(
         "SELECT account_id, debit_minor, credit_minor FROM isp.journal_lines \
          WHERE tenant_id = $1 AND entry_id = $2 ORDER BY line_no",
