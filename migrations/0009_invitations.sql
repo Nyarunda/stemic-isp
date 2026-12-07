@@ -105,13 +105,17 @@ BEGIN
       AND revoked_at IS NULL AND accepted_at IS NULL AND expires_at > clock_timestamp()
     FOR UPDATE;
     IF NOT FOUND THEN RETURN 'invalid'; END IF;
+    -- Owner invitations serve new ISPs (pending_owner) and recovery of an
+    -- active ISP that has lost its last active owner.
     IF NOT EXISTS (SELECT 1 FROM isp.tenants WHERE id=v_inv.tenant_id
-                   AND status=CASE WHEN v_inv.issued_as_platform THEN 'pending_owner' ELSE 'active' END) THEN
+                   AND (status='active' OR (v_inv.issued_as_platform AND status='pending_owner'))) THEN
         RETURN 'invalid';
     END IF;
     IF v_inv.issued_as_platform THEN
         IF v_inv.role_key <> 'owner'
-           OR EXISTS (SELECT 1 FROM isp.memberships WHERE tenant_id=v_inv.tenant_id)
+           OR EXISTS (SELECT 1 FROM isp.memberships m JOIN isp.users u ON u.id=m.user_id
+                      WHERE m.tenant_id=v_inv.tenant_id AND m.role_key='owner'
+                        AND m.status='active' AND u.status='active')
            OR NOT EXISTS (SELECT 1 FROM isp.users WHERE id=v_inv.issued_by
                           AND status='active' AND is_platform_staff AND mfa_enabled) THEN
             RETURN 'invalid';
@@ -164,10 +168,8 @@ BEGIN
         RAISE EXCEPTION 'invitation expired during acceptance' USING ERRCODE='23514';
     END IF;
     IF v_inv.issued_as_platform THEN
+        -- No-op when recovering an ISP that is already active.
         UPDATE isp.tenants SET status='active' WHERE id=v_inv.tenant_id AND status='pending_owner';
-        IF NOT FOUND THEN
-            RAISE EXCEPTION 'tenant activation conflict' USING ERRCODE='23514';
-        END IF;
     END IF;
     RETURN 'accepted';
 END
@@ -195,7 +197,7 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, isp AS $$
     WHERE i.token_hash=p_hash AND i.tenant_id=isp.current_tenant_id()
       AND i.accepted_at IS NULL AND i.revoked_at IS NULL
       AND i.expires_at > statement_timestamp()
-      AND t.status=CASE WHEN i.issued_as_platform THEN 'pending_owner' ELSE 'active' END
+      AND (t.status='active' OR (i.issued_as_platform AND t.status='pending_owner'))
 $$;
 REVOKE ALL ON FUNCTION isp.invitation_preview(bytea) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION isp.invitation_preview(bytea) TO isp_app;
