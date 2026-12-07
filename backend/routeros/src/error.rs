@@ -28,6 +28,10 @@ pub enum CommandError {
     InvalidName(String),
     #[error("words starting with '.' are reserved for the connection")]
     ReservedWord,
+    #[error("request body exceeds the {limit}-byte limit")]
+    BodyTooLarge { limit: usize },
+    #[error("invalid REST request or configuration: {0}")]
+    InvalidRest(&'static str),
 }
 
 /// A `!trap` reply: the router refused or failed the command.
@@ -68,6 +72,8 @@ pub enum Error {
     Protocol(String),
     #[error("too many rows (limit {0})")]
     TooManyRows(usize),
+    #[error("response exceeds the {0}-byte limit")]
+    ResponseTooLarge(usize),
     #[error("reply consumer stalled; command cancelled to protect the connection")]
     ConsumerStalled,
     #[error("TLS: {0}")]

@@ -1,9 +1,14 @@
 -- Desired-state control plane only. No host networking side effects.
 -- A dedicated overlay /16 is reserved for this installation; validate it
 -- against the deployment routing table before enabling a future executor.
-CREATE SEQUENCE isp.wireguard_address_seq AS bigint
-    MINVALUE 2 MAXVALUE 65534 START WITH 2 NO CYCLE;
-GRANT USAGE ON SEQUENCE isp.wireguard_address_seq TO isp_app;
+-- A transactional counter, not a sequence: failed inserts and rolled-back
+-- rotations must never burn addresses. Only the trigger owner may use it.
+CREATE TABLE isp.wireguard_allocator (
+    singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton),
+    next_offset integer NOT NULL CHECK (next_offset BETWEEN 2 AND 65535)
+);
+INSERT INTO isp.wireguard_allocator (next_offset) VALUES (2);
+REVOKE ALL ON isp.wireguard_allocator FROM PUBLIC, isp_app;
 
 CREATE TABLE isp.wireguard_peers (
     tenant_id uuid NOT NULL,
@@ -12,7 +17,6 @@ CREATE TABLE isp.wireguard_peers (
     public_key bytea NOT NULL UNIQUE
         CHECK (octet_length(public_key) = 32 AND public_key <> decode(repeat('00',32),'hex')),
     tunnel_ip inet NOT NULL UNIQUE
-        DEFAULT (inet '100.96.0.0' + nextval('isp.wireguard_address_seq'))
         CHECK (family(tunnel_ip)=4 AND masklen(tunnel_ip)=32
                AND tunnel_ip <<= inet '100.96.0.0/16'
                AND tunnel_ip NOT IN (inet '100.96.0.0', inet '100.96.0.1', inet '100.96.255.255')),
@@ -22,6 +26,27 @@ CREATE TABLE isp.wireguard_peers (
     PRIMARY KEY (tenant_id,id),
     FOREIGN KEY (tenant_id,router_id) REFERENCES isp.routers(tenant_id,id)
 );
+-- This row lock is held through COMMIT. A duplicate key or other constraint
+-- failure rolls back the allocation along with the peer insert.
+CREATE FUNCTION isp.allocate_wireguard_address() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,isp AS $$
+DECLARE v_offset integer;
+BEGIN
+    UPDATE isp.wireguard_allocator SET next_offset=next_offset+1
+    WHERE singleton AND next_offset <= 65534
+    RETURNING next_offset-1 INTO v_offset;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'tunnel address pool exhausted' USING ERRCODE='2200H';
+    END IF;
+    NEW.tunnel_ip := inet '100.96.0.0' + v_offset::bigint;
+    RETURN NEW;
+END
+$$;
+REVOKE ALL ON FUNCTION isp.allocate_wireguard_address() FROM PUBLIC;
+CREATE TRIGGER wireguard_allocate_before_insert
+BEFORE INSERT ON isp.wireguard_peers
+FOR EACH ROW EXECUTE FUNCTION isp.allocate_wireguard_address();
+
 CREATE UNIQUE INDEX wireguard_one_current_peer ON isp.wireguard_peers(tenant_id,router_id)
     WHERE revoked_at IS NULL;
 CREATE INDEX wireguard_peer_history ON isp.wireguard_peers(tenant_id,router_id,created_at DESC);

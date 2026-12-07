@@ -21,13 +21,13 @@ in the same transaction; failure rolls back the previous revocation.
 ## Address allocation
 
 Provisional installation overlay 100.96.0.0/16, hub reserved at .0.1.
-A PostgreSQL sequence allocates unique /32s from .0.2 through .255.254.
+A locked transactional PostgreSQL counter allocates unique /32s from .0.2 through .255.254. Failed inserts and rolled-back transactions do not consume addresses.
 Public keys are globally unique and historical addresses are not recycled.
 A per-tenant lifetime budget of 1024 successful allocations is provisional.
-Sequence gaps from rolled-back transactions are expected; exhaustion needs
-operator intervention. This design does not yet protect against all
-deliberate allocation-exhaustion patterns; a deployment-grade allocator,
-rate limits and explicit operator pool configuration remain gates. Check
+Exhaustion needs operator intervention. The counter is inaccessible to the
+runtime directly. The provisional lifetime budget limits successful
+allocations; per-tenant rate limits and explicit operator pool configuration
+remain deployment gates. Check
 for collisions with all deployment networks before using the pool.
 Identical inventory management IPs in different ISPs are never dialed.
 

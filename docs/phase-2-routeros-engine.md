@@ -1,7 +1,7 @@
 # Phase 2 — native RouterOS engine (`backend/routeros`)
 
 A dependency-light, `unsafe`-free Rust client for the MikroTik RouterOS API.
-It uses only crates already in the workspace (Tokio, thiserror, tracing, md-5, and the same rustls/ring build that sqlx uses).
+It uses only crates already in the workspace (Tokio, thiserror, tracing, md-5, httparse, serde_json, base64, and the same rustls/ring build that sqlx uses).
 
 ## Status
 
@@ -13,7 +13,7 @@ It uses only crates already in the workspace (Tokio, thiserror, tracing, md-5, a
 | 2D | Commands and replies | Command builder (attributes, `.proplist`, queries, query operators), `!re`/`!done`/`!trap`/`!fatal`/`!empty`, non-UTF-8 values kept as bytes |
 | 2E | Connection reuse | One tagged, multiplexed session per router shared by all callers |
 | 2F | Timeouts, backpressure, reconnection | Per-command timeout with `/cancel`; bounded reply queues with stall cancellation; reconnect with exponential backoff (1 s to 60 s, 5 min after rejected credentials) |
-| 2G | REST adapter | Not started |
+| 2G | REST adapter | Done: HTTPS REST client for RouterOS 7.1+ (GET, POST, PUT, PATCH, DELETE), bounded and certificate-validated, plus a `Gateway` that prefers the binary API and falls back to REST (see below) |
 | 2H | Capability discovery | Done: model, RouterOS version and channel, architecture, CPU, memory, storage, enabled packages, Wi-Fi stack, interface counts; four read-only commands run concurrently, cached per router for an hour |
 | 2I | Mock router, randomised tests, benchmark | Done (see below) |
 | 2J | Laboratory MikroTik | Test kit ready: opt-in read-only tests and a `probe` tool; awaiting a lab router |
@@ -142,8 +142,86 @@ Other trust modes: `ROUTEROS_LAB_CA_PEM=/path/ca.pem` (with
 isolated lab network only. Without `ROUTEROS_LAB_ADDRESS`, the tests skip,
 so CI is unaffected.
 
+## REST adapter (2G)
+
+RouterOS 7.1 and later serve the whole configuration tree as JSON under
+`/rest` (service `www-ssl`, port 443 by default). `isp_routeros::rest` is the
+second way to reach such a router. The binary API stays primary.
+
+```rust
+let rest = RestClient::new(RestConfig::new(
+    "10.10.0.1:443", "stemic-api", Password::new(secret), TlsTrust::pinned_sha256(fp)?,
+))?;
+let rows = rest.print("/interface", &["name", "type"], &[("type", "ether")]).await?;
+let created = rest.put("/ip/address", &json!({"address": "10.0.0.1/24", "interface": "ether1"})).await?;
+rest.patch(&format!("/ip/address/{id}"), &json!({"comment": "customer 1"})).await?;
+rest.delete(&format!("/ip/address/{id}")).await?;
+rest.post("/ip/address/add", &json!({...})).await?;   // commands
+```
+
+| Operation | Method | Notes |
+|---|---|---|
+| Read | `get`, `print` | `print` asks only for the listed properties (`.proplist`) and filters on the router; a singleton menu such as `/system/resource` comes back as one row, a list as one row per item |
+| Run a command | `post` | `/ip/address/add`, `/system/script/run`, `/system/reboot` |
+| Create | `put` | returns the new item with its `.id` |
+| Change | `patch` | `/menu/*ID` |
+| Remove | `delete` | returns `Value::Null` |
+
+**Security and bounds**
+
+- Same trust modes as API-SSL (`TlsTrust`: public CA, own CA, pinned
+  fingerprint). The certificate is validated before the request, and so before
+  the `Authorization` header, leaves the machine. Plain HTTP exists only as
+  `RestConfig::insecure_plaintext` for the mock and isolated labs.
+- Credentials are only in the `Authorization: Basic` header: never in a URL,
+  never in `Debug`, errors or logs.
+- Paths are checked (`[A-Za-z0-9-_.*/]`, no `..`, no empty segment); query
+  names are checked and values percent-encoded; so a value cannot add a
+  parameter or a header.
+- One connection per request (`Connection: close`) and at most
+  `max_concurrent` (4) requests in flight per router.
+- Limits: response head 16 KiB, response body 4 MiB (checked against
+  `Content-Length`, and chunk by chunk when chunked, before the data is
+  buffered), request body 256 KiB, 30 s per request including waiting for a
+  slot. Compressed responses, unknown transfer encodings, conflicting length
+  headers and redirects are refused. Nothing is retried.
+
+**Errors** map onto the engine's `Error`:
+
+| Situation | Error |
+|---|---|
+| HTTP 401 | `AuthenticationFailed`; the client then refuses requests for 5 minutes (`Backoff`) so the router's login protection is not tripped |
+| HTTP 400 / 404 / other 4xx and 5xx | `Trap` with the router's own `detail` text; category 1 (argument failure), 0 (missing item), 4 (general) as in the binary API |
+| unreachable, TLS failure, timeout, broken framing | `Io`, `Tls`, `Timeout`, `Protocol`; backoff 1 s doubling to 60 s, like the binary client |
+| body or response over its limit | `CommandError::BodyTooLarge`, `ResponseTooLarge` |
+| invalid JSON | `Protocol` |
+
+**Protocol selection.** `Gateway::select()` returns the protocol to use and
+the router's capabilities. The binary API is used whenever its session can be
+established. REST is chosen only when the binary API cannot be reached
+(`Io`, `Tls`, `Timeout`, `Closed`, `Fatal`, `Backoff`), a REST client is
+configured, and the router reports RouterOS 7.1 or later
+(`Capabilities::has_rest_api`). Wrong credentials are never worked around by
+switching door. REST capabilities are reused for 60 seconds.
+
+**Router set-up** (RouterOS 7): enable `www-ssl` with a certificate, and give
+the API user the `rest-api` policy besides `read`/`api` (see the lab user
+above). Use `/ip/service set www-ssl address=<platform address>` to restrict
+who can connect.
+
+**Tests** (`tests/mock_rest.rs`, mock in `tests/mock/rest.rs`): create,
+change and remove with RouterOS-style errors; `.proplist` and filters;
+chunked, trailer, unframed, oversized (announced and chunked), compressed,
+redirecting, truncated, invalid-JSON and oversized-header responses; timeouts
+and backoff; bad credentials sent once; bounded concurrency; every TLS trust
+mode, wrong name, wrong CA and wrong pin without any request reaching the
+router; capability discovery; protocol selection; secrets absent from `Debug`.
+Unit tests cover target building and encoding, head parsing, the chunk
+decoder (every prefix of a valid body, hostile sizes, endless lines and
+trailers), error mapping and JSON-to-row conversion.
+
 ## Next
 
 1. Run the laboratory kit on real routers (hAP, CCR, CHR; RouterOS 6.49 and
-   7.x) and record the results here.
-2. REST adapter for RouterOS 7 where the binary API is unavailable.
+   7.x) and record the results here, including a REST read against `www-ssl`.
+2. Phase 3: WireGuard connectivity (`claude/phase-3-wireguard`).

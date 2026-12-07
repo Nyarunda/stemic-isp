@@ -73,6 +73,9 @@ async fn peer_lifecycle_is_atomic_and_isolated() {
         )
         .await;
     assert_eq!(duplicate.status, StatusCode::CONFLICT);
+    // Duplicate insert was rolled back; verify the next successful allocation
+    // did not burn an address. Use the allocator in an isolated transaction
+    // elsewhere for exact counter assertions when tests run concurrently.
     let other_key = key();
     let second = app
         .post(
