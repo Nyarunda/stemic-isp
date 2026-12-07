@@ -224,15 +224,23 @@ async fn tenant_isolation_and_privilege_escalation() {
     // An email that already has an account is not silently linked as owner.
     let relink = app
         .post(
-            "/api/platform/tenants",
+            "/api/platform/tenant-invitations",
             Some(&platform),
             json!({
                 "slug": unique("isp"), "display_name": "Relink attempt",
-                "owner_email": owner_b, "owner_name": "Owner", "owner_password": PASSWORD
+                "owner_email": owner_b, "owner_name": "Owner"
             }),
         )
         .await;
-    assert_eq!(relink.status, StatusCode::CONFLICT, "{:?}", relink.body);
+    assert_eq!(relink.status, StatusCode::CREATED, "{:?}", relink.body);
+    let relink_tenant = relink.body["invitation"]["tenant_id"].as_str().unwrap();
+    let relink_view = app.get("/api/platform/tenants", &platform).await;
+    assert!(relink_view
+        .body
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|r| { r["id"] == relink_tenant && r["members"] == 0 }));
 
     let switch = app
         .post(
@@ -247,14 +255,7 @@ async fn tenant_isolation_and_privilege_escalation() {
     let admin_email = format!("{}@isp.test", unique("admin"));
     let support_email = format!("{}@isp.test", unique("support"));
     for (email, role) in [(&admin_email, "admin"), (&support_email, "support")] {
-        let created = app
-            .post(
-                "/api/users",
-                Some(&owner_a_cookie),
-                json!({ "email": email, "display_name": role, "password": PASSWORD, "role": role }),
-            )
-            .await;
-        assert_eq!(created.status, StatusCode::CREATED, "{:?}", created.body);
+        app.invite_member(&owner_a_cookie, email, role).await;
     }
 
     // Users list shows only ISP A's people.
@@ -271,14 +272,18 @@ async fn tenant_isolation_and_privilege_escalation() {
 
     // An email that exists in another ISP is not revealed or linked.
     let clash = app
-        .post("/api/users", Some(&owner_a_cookie), json!({ "email": owner_b, "display_name": "x", "password": PASSWORD, "role": "viewer" }))
+        .post(
+            "/api/invitations",
+            Some(&owner_a_cookie),
+            json!({ "email": owner_b, "display_name": "x", "role": "viewer" }),
+        )
         .await;
-    assert_eq!(clash.status, StatusCode::CONFLICT);
+    assert_eq!(clash.status, StatusCode::CREATED);
 
     // Admin: may not create an owner, change their own role, or edit the owner.
     let admin_cookie = app.login(&admin_email, PASSWORD).await.cookie().unwrap();
     let make_owner = app
-        .post("/api/users", Some(&admin_cookie), json!({ "email": format!("{}@isp.test", unique("x")), "display_name": "x", "password": PASSWORD, "role": "owner" }))
+        .post("/api/invitations", Some(&admin_cookie), json!({ "email": format!("{}@isp.test", unique("x")), "display_name": "x", "role": "owner" }))
         .await;
     assert_eq!(make_owner.status, StatusCode::FORBIDDEN);
     let admin_id = app.get("/api/auth/me", &admin_cookie).await.body["user_id"]
@@ -315,7 +320,7 @@ async fn tenant_isolation_and_privilege_escalation() {
         StatusCode::OK
     );
     let support_create = app
-        .post("/api/users", Some(&support_cookie), json!({ "email": format!("{}@isp.test", unique("y")), "display_name": "y", "password": PASSWORD, "role": "viewer" }))
+        .post("/api/invitations", Some(&support_cookie), json!({ "email": format!("{}@isp.test", unique("y")), "display_name": "y", "role": "viewer" }))
         .await;
     assert_eq!(support_create.status, StatusCode::FORBIDDEN);
     assert_eq!(
@@ -328,7 +333,7 @@ async fn tenant_isolation_and_privilege_escalation() {
     let rows = audit.body.as_array().unwrap();
     assert!(rows
         .iter()
-        .any(|r| r["action"] == "users.create" && r["outcome"] == "denied"));
+        .any(|r| r["action"] == "invitations.issue" && r["outcome"] == "denied"));
     assert!(rows.iter().all(|r| r["target_id"] != tenant_b.to_string()));
 
     // Suspending a member ends their sessions immediately.
@@ -762,14 +767,7 @@ async fn concurrent_owner_changes_keep_an_owner() {
     let (tenant, owner_a) = app.create_isp(&platform).await;
     let a = app.owner_session(&owner_a).await;
     let owner_b = format!("{}@isp.test", unique("owner-b"));
-    let created = app
-        .post(
-            "/api/users",
-            Some(&a),
-            json!({"email":owner_b,"display_name":"Owner B","password":PASSWORD,"role":"owner"}),
-        )
-        .await;
-    assert_eq!(created.status, StatusCode::CREATED);
+    app.invite_member(&a, &owner_b, "owner").await;
     let b = app.owner_session(&owner_b).await;
     let a_id = app.get("/api/auth/me", &a).await.body["user_id"]
         .as_str()

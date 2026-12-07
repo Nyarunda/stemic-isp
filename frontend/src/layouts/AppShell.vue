@@ -92,6 +92,7 @@ async function signOut() {
       <header class="header">
         <span class="muted">{{ me?.email }}</span>
         <span class="spacer" />
+        <RouterLink class="btn btn-outline btn-sm" to="/invite">Accept invitation</RouterLink>
         <span v-if="me?.mfa_enabled" class="badge badge-success">Two-step on</span>
         <button class="btn btn-outline btn-sm" type="button" @click="signOut">Sign out</button>
       </header>

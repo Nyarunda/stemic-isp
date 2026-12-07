@@ -9,6 +9,7 @@ pub mod client_ip;
 pub mod config;
 pub mod db;
 pub mod error;
+pub mod invitation_mail;
 pub mod journal;
 pub mod middleware;
 pub mod outbox;
@@ -19,7 +20,9 @@ pub mod state;
 use axum::routing::{get, patch, post, put};
 use axum::{middleware as axum_middleware, Extension, Router};
 
-use crate::routes::{auth as auth_routes, health, journal as journal_routes, platform, tenant};
+use crate::routes::{
+    auth as auth_routes, health, invitations, journal as journal_routes, platform, tenant,
+};
 use crate::state::AppState;
 
 /// Embedded migrations (also used by `isp-migrate`).
@@ -29,17 +32,39 @@ pub fn app(state: AppState) -> Router {
     let api = Router::new()
         .route("/auth/login", post(auth_routes::login))
         .route("/auth/logout", post(auth_routes::logout))
+        .route("/invitations/register", post(invitations::register))
+        .route("/invitations/accept", post(invitations::accept))
+        .route("/invitations/preview", post(invitations::preview))
+        .route(
+            "/invitations",
+            get(invitations::list_staff).post(invitations::invite_staff),
+        )
+        .route("/invitations/{id}/revoke", post(invitations::revoke_staff))
+        .route("/invitations/{id}/resend", post(invitations::resend_staff))
+        .route(
+            "/platform/tenant-invitations",
+            get(invitations::list_platform).post(invitations::invite_owner),
+        )
+        .route(
+            "/platform/tenant-invitations/{id}/resend",
+            post(invitations::resend_platform),
+        )
+        .route(
+            "/platform/tenant-invitations/{id}/revoke",
+            post(invitations::revoke_platform),
+        )
+        .route(
+            "/platform/tenants/{id}/owner-invitation",
+            post(invitations::recover_owner),
+        )
         .route("/auth/me", get(auth_routes::me))
         .route("/auth/tenant", post(auth_routes::select_tenant))
         .route("/auth/mfa/setup", post(auth_routes::mfa_setup))
         .route("/auth/mfa/enable", post(auth_routes::mfa_enable))
         .route("/auth/mfa/verify", post(auth_routes::mfa_verify))
-        .route(
-            "/platform/tenants",
-            get(platform::list_tenants).post(platform::create_tenant),
-        )
+        .route("/platform/tenants", get(platform::list_tenants))
         .route("/org", get(tenant::org))
-        .route("/users", get(tenant::list_users).post(tenant::create_user))
+        .route("/users", get(tenant::list_users))
         .route("/users/{user_id}", patch(tenant::update_user))
         .route("/roles", get(tenant::list_roles))
         .route("/audit", get(tenant::list_audit))

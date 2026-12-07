@@ -1,10 +1,11 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import { useRouter } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { api, ApiError, type Me } from '../api'
 import { logout, nextStep, session } from '../session'
 
 const router = useRouter()
+const route = useRoute()
 const me = computed(() => session.me)
 const setup = ref<{ secret: string; otpauth_uri: string } | null>(null)
 const code = ref('')
@@ -29,7 +30,8 @@ async function submit() {
     const path = settingUp.value ? '/auth/mfa/enable' : '/auth/mfa/verify'
     session.me = await api<Me>('POST', path, { code: code.value })
     code.value = ''
-    await router.push(nextStep(session.me) ?? '/')
+    const step = nextStep(session.me)
+    await router.push(route.query.next === '/invite' && step !== '/mfa' ? '/invite' : (step ?? '/'))
   } catch (e) {
     error.value = e instanceof ApiError ? e.message : 'Could not verify the code.'
     if (e instanceof ApiError && e.status === 401 && e.code === 'unauthenticated') {

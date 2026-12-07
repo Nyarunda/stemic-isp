@@ -51,6 +51,7 @@ jobs:
       API_BIND: 127.0.0.1:8080
       APP_ORIGIN: http://127.0.0.1:5173
       COOKIE_SECURE: "false"
+      INVITATION_MANUAL_DELIVERY: "true"
       # CI-only throwaway master key (32 zero-free bytes, base64).
       ISP_MASTER_KEYS: "1:Q0ktb25seS1tYXN0ZXIta2V5LW5vdC1mb3ItcHJvZCE="
       ISP_ACTIVE_MASTER_KEY: "1"
@@ -185,13 +186,13 @@ jobs:
         run: |
           psql -v ON_ERROR_STOP=1 -v migrator_password=ci_migrator_only -v app_password=ci_app_only \
             -f infrastructure/postgres/bootstrap.sql
-      - name: Migrate (adopts versions 1-2, applies 3-8)
+      - name: Migrate (adopts versions 1-2, applies 3-9)
         run: |
           cargo run -q --bin isp-migrate | tee upgrade.log
           grep -q "baseline: recorded existing migration 1" upgrade.log
           grep -q "baseline: recorded existing migration 2" upgrade.log
           ! grep -q pending upgrade.log
-          test "$(psql -tAc 'SELECT max(version) FROM isp.schema_version')" = "8"
+          test "$(psql -tAc 'SELECT max(version) FROM isp.schema_version')" = "9"
           test "$(psql -tAc "SELECT count(*) FROM isp.tenants WHERE slug = 'existing-isp'")" = "1"
           psql -v ON_ERROR_STOP=1 -f tests/tenant_isolation.sql | grep -q PASS
 
@@ -299,6 +300,7 @@ jobs:
       API_BIND: 127.0.0.1:8080
       APP_ORIGIN: http://127.0.0.1:5173
       COOKIE_SECURE: "false"
+      INVITATION_MANUAL_DELIVERY: "true"
       ISP_MASTER_KEYS: "1:Q0ktb25seS1tYXN0ZXIta2V5LW5vdC1mb3ItcHJvZCE="
       ISP_ACTIVE_MASTER_KEY: "1"
       # The soak script acts as a local reverse proxy to simulate many clients.

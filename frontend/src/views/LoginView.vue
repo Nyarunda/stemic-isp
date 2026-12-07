@@ -45,6 +45,7 @@ async function submit() {
         </div>
         <p v-if="error" class="error-text" role="alert">{{ error }}</p>
         <button class="btn" type="submit" :disabled="busy">{{ busy ? 'Signing in…' : 'Sign in' }}</button>
+        <RouterLink class="btn btn-outline" to="/invite">I have an invitation</RouterLink>
       </div>
     </form>
   </div>

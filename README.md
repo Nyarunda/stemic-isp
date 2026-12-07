@@ -45,7 +45,7 @@ npm ci
 npm run dev                      # http://127.0.0.1:5173
 ```
 
-Sign in as the platform admin, set up two-step sign-in, then create an ISP under **ISP organisations**. Sign in as that ISP's owner to manage staff, the journal and credentials.
+Sign in as the platform admin and set up two-step sign-in. Create an ISP under **ISP organisations** to invite the first owner; staff also join by invitation. Configure email delivery or explicit loopback-only development delivery first (see [invitation configuration](docs/phase-1c-invitations.md)). The recipient chooses their own password and completes required MFA. Administrator-created initial passwords are no longer supported.
 
 ### Upgrading a Phase 1A development database
 

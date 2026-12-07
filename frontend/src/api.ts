@@ -64,3 +64,34 @@ export function formatMinor(minor: number, currency = 'KES'): string {
 export function formatTime(iso: string): string {
   return new Date(iso).toLocaleString('en-KE', { dateStyle: 'medium', timeStyle: 'short' })
 }
+
+export interface Invitation {
+  id: string
+  tenant_id: string
+  email: string
+  display_name: string
+  role_key: string
+  expires_at: string
+  accepted_at: string | null
+  revoked_at: string | null
+  delivery_status: 'pending' | 'development' | 'queued' | 'failed'
+}
+export interface IssuedInvitation {
+  invitation: Invitation
+  token?: string
+  delivery: Invitation['delivery_status']
+}
+export interface InvitationPreview {
+  tenant_name: string
+  email: string
+  role: string
+  expires_at: string
+}
+export interface AcceptedInvitation { tenant_id: string; role: string }
+
+export function invitationStatus(invitation: Invitation): string {
+  if (invitation.accepted_at) return 'Accepted'
+  if (invitation.revoked_at) return 'Revoked'
+  if (Date.parse(invitation.expires_at) <= Date.now()) return 'Expired'
+  return 'Pending'
+}
