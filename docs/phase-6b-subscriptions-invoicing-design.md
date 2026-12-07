@@ -78,6 +78,7 @@ function; that is the only mutation allowed and it is listed per table.
 - `isp.wallet_movements`: append-only, immutable. `kind` (`payment`, `invoice_settlement`, `adjustment`, `reversal`), signed `amount_minor`, `balance_after_minor`, links to the payment, settlement, adjustment or reversal, and `compensates_movement_id` (unique, set on a reversal movement).
 - `isp.payment_reversals` and `isp.settlement_reversals`: the compensating records (see Reversal). `payment_reversals` has its own `idempotency_key` and fingerprint and a unique `payment_id`.
 - `isp.wallet_adjustments`: staff credits and debits with mandatory reason, amount, approver.
+- `isp.period_refunds`: the unused-time refund records (see Refunds). Immutable; unique per period.
 - `isp.service_settings` gains: `invoice_lead_days` (default 5, 0 to 30), `max_prepaid_periods` (default 12, 1 to 24), `finance_adjust_limit_minor` (default 0, so finance cannot adjust until the ISP raises it), `auto_suspend_days` (default null, off), `time_zone` (default Africa/Nairobi), and the tax settings below.
 - Seeded accounts per ISP via `isp.ensure_billing_accounts(tenant)`, idempotent: `1010 Cash`, `1020 M-Pesa`, `1030 Bank`, `2100 Customer wallets`, `2200 Tax payable` (liability), `4100 Subscription revenue` (income), `4900 Adjustments` (expense). A migration backfills existing ISPs; tenant creation calls it.
 
@@ -158,23 +159,52 @@ Definitions: payment *P* of amount *A* is reversed. Wallet money is fungible, so
 2. **For each unwound settlement S** (newest first, so a later period is closed before an earlier one):
    - `settlement_reversals` row (`settlement_id`, `reversal_id`), which makes S no longer live;
    - journal: `journal::reverse(S.journal_entry_id)` (the existing once-only mirror entry, which also undoes the Tax payable line);
-   - wallet movement `reversal` (+ gross) with `compensates_movement_id` = S's movement;
-   - `period_adjustments` row for S's period: `voided` if it had not started yet; `truncated` at the reversal time if it is running (the customer keeps the time already used; access ends now, subject to grace). Periods that have already ended are not touched and the shortfall is shown to staff as a decision for an adjustment (the customer already had that service).
+   - wallet movement `reversal` of the settlement's **remaining** value, `gross - refunded` (see Refunds: a refunded period already returned part of its gross to the wallet, so unwinding must not credit it twice), with `compensates_movement_id` = S's movement;
+   - `period_adjustments` row for S's period: `voided` if it had not started yet; `truncated` at the reversal time if it is running (the customer keeps the time already used; access ends now, subject to grace). A period that a refund already voided or truncated gets no second adjustment. Periods that have already ended are not touched and the shortfall is shown to staff as a decision for an adjustment (the customer already had that service).
 3. **Reverse P itself:** `journal::reverse(P.journal_entry_id)`, wallet movement `reversal` (- A) compensating P's movement, `payment_reversals` row. The balance never goes negative at any step because settlements are unwound before the payment is debited.
 4. The invoices of the unwound settlements have no live settlement, so they are **open again**. They can be settled again from other money, now or later, by the normal settle loop. The reversal transaction runs the settle loop once at its end so leftover wallet money pays them immediately where it can.
 5. **Re-settlement uses a new settlement id.** Settlement identity is the settlement row's uuid, so the journal key `settle:{new_settlement_id}` can never collide with the reversed one (`settle:{old_id}` stays reserved forever by its reversed entry). The partial unique index permits a new live settlement only because the old one has a reversal. A period is created again from the settlement rules, so dates follow the period rule from the new settlement time; a voided or truncated period is never "revived".
 6. Suspension and access follow: if no effective period remains, access intent becomes grace or blocked and `billing.access_changed` is queued. Reversing a payment never lifts or imposes an administrative or security suspension.
 7. **Idempotent and auditable:** a retry returns the first result; the journal's once-only reversal rule and the unique `payment_id` on `payment_reversals` make a double reversal impossible even under concurrency. Audit carries ids, amount, reason and the list of unwound settlements, no personal data.
 
+**Separation of duties.** A payment can be reversed only by someone other than the person who recorded it. The one exception is the ISP **owner**, who may reverse a payment they recorded themselves. Every reversal, for everyone, needs a verified MFA session and a mandatory written reason (3 to 500 characters), stored on the reversal and in the audit row. A payment with no human recorder (the M-Pesa callback in 6C) can be reversed by anyone holding `payments.reverse`. The check is made inside the transaction after revalidating membership, from the stored `recorded_by`, never from the request.
+
 Preview: before confirming, `GET /api/payments/{id}/reversal-preview` returns exactly what step 1 to 4 would do (settlements to unwind, invoices reopened, periods voided or truncated, wallet before and after). The reverse call takes the preview's hash so staff cannot confirm a different outcome than the one they saw (409 and a fresh preview if anything changed).
+
+## Refunds of unused time (prorated wallet credit)
+
+A refund is **a credit to the customer's wallet, never money out**. Cash back, an M-Pesa payout or a bank transfer are not part of this phase and the platform never initiates them: if an ISP chooses to hand money back, it does so outside the platform and records that as a separate wallet debit under a later decision. There is no automatic refund of any kind; each one is a staff action.
+
+Eligibility and calculation:
+
+- Only the **last effective period** of a subscription can be refunded, so no gap can appear in the middle. To refund an earlier period, refund the later ones first. A period can be refunded once.
+- A period that has **not started** is refunded in full (`voided`). A **running** period is refunded for its whole unused days and `truncated` at the start of the next day in the ISP's time zone (the customer keeps the day in progress, never less than they have used). A period that has ended has nothing to refund.
+- `credit_minor = floor(settled_gross * remaining_days / period_days)`, computed in 128-bit integers, rounded down, so the ISP is never over-credited. `period_days` is the whole days between the period's own start and end. Credit is never more than `gross - already_refunded` and never negative.
+- The credit is split between revenue and tax in proportion to the settlement (`tax_part = floor(settlement_tax * credit / settled_gross)`, the rest is revenue), so the Tax payable account stays right.
+
+What one refund does, in one transaction under the wallet lock:
+
+1. `period_refunds` row: `period_id`, `settlement_id`, `effective_at`, `days_credited`, `credit_minor`, `reason`, `requested_by`, `approved_by` (null unless the owner approves), `idempotency_key`, fingerprint, journal entry, wallet movement.
+2. Journal (via `journal::post`, key `refund:{refund_id}`): **Dr** Subscription revenue (net part), **Dr** Tax payable (tax part), **Cr** Customer wallets.
+3. Wallet movement `refund` (+ credit).
+4. `period_adjustments` row (`voided` or `truncated`) at `effective_at`.
+5. Outbox `billing.refund_issued` and, if access changes, `billing.access_changed`. The settle loop then runs, so the credit may immediately pay an open invoice; the screen says so before confirming.
+
+Controls:
+
+- Needs the separate permission `payments.refund`, a verified MFA session, a mandatory reason, revalidation of membership, and a **preview** (days, amount, tax split, wallet before and after) whose hash the confirm call must carry.
+- A refund above `finance_adjust_limit_minor` (which also limits finance's wallet adjustments; default 0, so finance cannot refund until the ISP sets it) needs the owner. Owner and finance can refund; admin cannot.
+- Idempotent: a retry with the same key and the same `(period_id, effective_at, reason)` returns the first refund; the same key with different content, or a second refund of the same period, is 409.
+- A refund never reverses or edits the payment or the settlement; reversing the payment later unwinds only what is left (see Reversal).
+- Audit carries ids, days, amount, reason and approver, no personal data.
 
 ## Clock (expiry and invoices)
 
 A background tick (every minute, `system_worker` scope, never request input) (a) issues invoices that are due, (b) settles an issued invoice from the wallet when the balance covers it, (c) emits `billing.access_changed` when a period or its grace ends, (d) applies auto-suspend if on. It is idempotent and safe on two instances: rows are claimed with `FOR UPDATE SKIP LOCKED` and every transition is guarded by a unique key. Loss of the tick delays access changes; it can never charge or credit anyone beyond what the wallet already holds.
 
-## Permissions (three separate powers)
+## Permissions (four separate powers)
 
-Recording money, reversing money and creating money are different permissions.
+Recording money, reversing money, adjusting a wallet and refunding unused time are different permissions.
 
 | Permission | What it allows |
 |---|---|
@@ -182,19 +212,20 @@ Recording money, reversing money and creating money are different permissions.
 | `payments.record` | Record a payment, buy periods, void an unpaid invoice, change a subscription |
 | `payments.reverse` | Reverse a payment (with preview and a reason) |
 | `wallet.adjust` | Credit or debit a wallet by hand, always with a reason |
+| `payments.refund` | Issue a prorated unused-time wallet credit (preview, reason, MFA) |
 | (existing `tenant.manage`) | Billing settings: lead days, tax, limits, auto-suspend |
 
-`Permission::ALL` grows from 18 to 23 (the five new rows above and `invoices.read` folded into `billing.read`; the test that compares it with `isp.permissions` is updated).
+`Permission::ALL` grows from 18 to 23 (the five new permissions above: `billing.read`, `payments.record`, `payments.reverse`, `wallet.adjust`, `payments.refund`; the test that compares it with `isp.permissions` is updated).
 
-| Role | read | record | reverse | adjust |
-|---|---|---|---|---|
-| owner | yes | yes | yes | yes, any amount |
-| admin | yes | yes | no | no |
-| finance | yes | yes | yes | up to `finance_adjust_limit_minor` (default 0 = none) |
-| support | yes (balances, no payment details) | no | no | no |
-| technician, viewer | no | no | no | no |
+| Role | read | record | reverse | adjust | refund |
+|---|---|---|---|---|---|
+| owner | yes | yes | yes, own payments too | yes, any amount | yes, any amount |
+| admin | yes | yes | no | no | no |
+| finance | yes | yes | yes, not own payments | up to `finance_adjust_limit_minor` (default 0 = none) | same limit |
+| support | yes (balances, no payment details) | no | no | no | no |
+| technician, viewer | no | no | no | no | no |
 
-Extra controls: a payment cannot be reversed by the person who recorded it unless that person is the owner; an adjustment above the finance limit needs the owner; every one of these three needs an MFA session (owner and finance already require MFA) and `revalidate_tenant_mutation(... true)`; lifting a **security** suspension needs the owner.
+Extra controls: a payment cannot be reversed by the person who recorded it unless that person is the owner (with MFA and a mandatory reason, like every reversal); an adjustment or refund above the finance limit needs the owner; every reversal, adjustment and refund needs an MFA session (owner and finance already require MFA) and `revalidate_tenant_mutation(... true)`; lifting a **security** suspension needs the owner.
 
 ## API
 
@@ -205,6 +236,7 @@ Extra controls: a payment cannot be reversed by the person who recorded it unles
 - `POST /api/customers/{id}/payments` (needs `Idempotency-Key`), `GET /api/payments`
 - `GET /api/payments/{id}/reversal-preview`, `POST /api/payments/{id}/reverse`
 - `POST /api/customers/{id}/wallet/adjust`
+- `GET /api/periods/{id}/refund-preview`, `POST /api/periods/{id}/refund` (needs `Idempotency-Key` and the preview hash)
 - `GET/PUT /api/billing/settings`
 - `POST /api/customers/{id}/suspend` gains `kind` and `reason`; `/reactivate` is refused with 403 when the kind needs a higher role
 
@@ -227,7 +259,8 @@ converted on the server.
 - Payments: exact, partial then top-up, overpay, repeated key and same receipt with the same identity (no second entry, `created = false`), same key or receipt with a different amount, customer, method or time (409 and a `billing.payment_conflict` audit row, nothing written), key and receipt pointing at different payments (409), concurrent identical payments (one wins), concurrent different payments on one wallet.
 - Reversal: payment that settled one invoice; payment that settled several invoices and periods (all unwound newest first, periods voided or truncated, wallet never negative at any step); settlements before the payment untouched; refusal when an adjustment already spent the money; retry and concurrent double reversal give one result; different reason on retry is 409; periods, movements, settlements and journal rows are never updated; the preview hash must match.
 - Re-settlement: after a reversal the invoice is open and can be settled again with a new settlement id; the old `settle:` key is not reused; no overlap of effective periods (constraint trigger test with a hand-made violation).
-- Permissions: record, reverse and adjust are separate; the recorder cannot reverse their own payment unless owner; finance adjustment limit; adjustment above it needs the owner.
+- Permissions: record, reverse, adjust and refund are separate; the recorder (admin or finance) cannot reverse their own payment, the owner can (MFA and reason required, missing reason or MFA refused); a payment with no human recorder can be reversed by any holder; finance limit applies to adjustments and refunds, above it needs the owner.
+- Refunds: running period prorated by whole days and rounded down; unstarted period refunded in full; ended period has nothing; only the last effective period; cannot refund twice; revenue and tax split balances the journal; credit may settle an open invoice; retry returns the first refund, changed content with the same key is 409; reversing the payment afterwards credits only `gross - refunded` and never adjusts the period twice; no payout path exists (no code writes to Cash, M-Pesa or Bank on a refund).
 - Atomicity: failure after the journal post rolls back payment, movement and period together.
 - Reconciliation test: sum of all wallets equals the `Customer wallets` journal balance, and settled revenue plus tax equals the settlements, after a random sequence of payments, settlements, adjustments and reversals.
 - Suspension: payment lifts a payment suspension, not administrative or security; non-owner cannot lift security; suspended customer can pay.
@@ -248,8 +281,5 @@ converted on the server.
 3. Finance records and reverses payments; adjustment limits are per ISP; security suspensions are lifted by the owner only; hotspot purchases made while time remains extend the end time (6D).
 4. Reversal uses compensating records only; reversed invoices can be settled again under a new settlement id; a repeated payment reference must match the full original identity.
 5. All money movement is atomic through the existing journal and outbox.
-
-## Open items for the owner
-
-- **Unused time on a truncated period** is not refunded automatically; the customer keeps the time already used. Say if you want a refund tool (a wallet adjustment with a reason covers it for now).
-- **Recorder cannot reverse own payment** (except owner): confirm this separation of duties suits a small ISP, where one person often does everything.
+6. **Refund tool: yes.** Prorated wallet credits for unused subscription time, with authorization, journal postings, mandatory reasons and audit. No automatic refunds and no real M-Pesa or other payouts.
+7. **Separation of duties: yes.** Staff cannot reverse payments they recorded themselves; only the ISP owner may reverse their own payment, with MFA and a mandatory reason.
