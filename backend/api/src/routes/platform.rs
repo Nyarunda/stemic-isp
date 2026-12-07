@@ -12,7 +12,7 @@ use crate::audit::{self, AuditEvent, Outcome};
 use crate::auth::password::validate_new_password;
 use crate::auth::{AuthContext, ClientMeta};
 use crate::db;
-use crate::error::ApiResult;
+use crate::error::{ApiError, ApiResult};
 use crate::routes::validate::{normalise_email, validate_display_name, validate_slug};
 use crate::state::AppState;
 
@@ -66,6 +66,7 @@ pub async fn create_tenant(
     let owner_email = normalise_email(&request.owner_email)?;
     let owner_name = validate_display_name(&request.owner_name)?;
     validate_new_password(&request.owner_password)?;
+    let hash = state.hasher.hash(request.owner_password).await?;
 
     let mut tx = db::begin_scoped(&state.pool, &ctx.platform_scope()).await?;
     let existing_owner: Option<Uuid> =
@@ -74,6 +75,11 @@ pub async fn create_tenant(
             .fetch_optional(&mut *tx)
             .await?;
 
+    if existing_owner.is_some() {
+        return Err(ApiError::Conflict(
+            "owner must accept an invitation before account linking".into(),
+        ));
+    }
     let tenant_id = Uuid::new_v4();
     sqlx::query("INSERT INTO isp.tenants (id, slug, display_name) VALUES ($1, $2, $3)")
         .bind(tenant_id)
@@ -85,7 +91,6 @@ pub async fn create_tenant(
     let owner_id = match existing_owner {
         Some(id) => id,
         None => {
-            let hash = state.hasher.hash(request.owner_password).await?;
             let id = Uuid::new_v4();
             sqlx::query("INSERT INTO isp.users (id, email, display_name, password_hash) VALUES ($1, $2, $3, $4)")
                 .bind(id)
