@@ -855,7 +855,11 @@ name = "isp-wg-agent"
 version = "0.1.0"
 dependencies = [
  "isp-domain",
+ "percent-encoding",
  "rustix",
+ "sqlx",
+ "tokio",
+ "url",
 ]
 
 [[package]]
