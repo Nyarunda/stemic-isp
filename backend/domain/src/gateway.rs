@@ -171,7 +171,10 @@ pub fn build_gateway(
     // Reuse the planner's desired-state validation so pool boundaries and
     // duplicate checks agree with peer reconciliation.
     reconcile(desired, &[]).map_err(GatewayError::InvalidPeers)?;
-    if desired.iter().any(|peer| peer.public_key == input.public_key) {
+    if desired
+        .iter()
+        .any(|peer| peer.public_key == input.public_key)
+    {
         return Err(GatewayError::GatewayKeyUsedByRouter);
     }
     let mut ordered: Vec<_> = desired.iter().collect();
@@ -315,7 +318,9 @@ mod tests {
         );
         assert_eq!(
             build_gateway(input(), &[peer(2, 2), peer(3, 2)]),
-            Err(GatewayError::InvalidPeers(PlanError::DuplicateDesiredAddress))
+            Err(GatewayError::InvalidPeers(
+                PlanError::DuplicateDesiredAddress
+            ))
         );
     }
 }
