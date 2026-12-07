@@ -8,6 +8,7 @@
 pub mod host_lock;
 #[cfg(target_os = "linux")]
 pub mod postgres_lock;
+pub mod reconciliation;
 
 use std::time::Duration;
 
