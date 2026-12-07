@@ -47,6 +47,7 @@ pub fn app(state: AppState) -> Router {
         )
         .route("/platform/tenant-invitations/{id}/resend", post(invitations::resend_platform))
         .route("/platform/tenant-invitations/{id}/revoke", post(invitations::revoke_platform))
+        .route("/platform/tenants/{id}/owner-invitation", post(invitations::recover_owner))
         .route("/auth/me", get(auth_routes::me))
         .route("/auth/tenant", post(auth_routes::select_tenant))
         .route("/auth/mfa/setup", post(auth_routes::mfa_setup))

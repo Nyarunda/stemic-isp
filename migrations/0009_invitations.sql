@@ -67,29 +67,102 @@ LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, isp AS $$
     FOR UPDATE OF i
 $$;
 
--- No raw invitation digest is returned by either function. Consumption is
--- bound to the authenticated or newly registered user and the invited email.
--- Membership insertion and consumption must commit in the same transaction.
-CREATE FUNCTION isp.invitation_consume(p_hash bytea, p_user uuid) RETURNS boolean
+-- Runtime identity and membership INSERT now require a valid invitation.
+-- The migration owner bypasses users RLS but not forced membership RLS.
+REVOKE INSERT (id, email, display_name, password_hash) ON isp.users FROM isp_app;
+REVOKE INSERT ON isp.memberships FROM isp_app;
+CREATE POLICY invitation_membership_select ON isp.memberships
+    FOR SELECT TO isp_migrator USING (tenant_id = isp.current_tenant_id());
+CREATE POLICY invitation_membership_insert ON isp.memberships
+    FOR INSERT TO isp_migrator WITH CHECK (tenant_id = isp.current_tenant_id());
+
+-- Caller uses the same tenant advisory lock as membership administration.
+-- The database independently verifies the invitation, issuer and recipient.
+-- No user or membership is left behind on an exception.
+CREATE FUNCTION isp.invitation_finish(
+    p_hash bytea, p_user uuid, p_session uuid, p_password_hash text
+) RETURNS text
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, isp AS $$
+DECLARE
+    v_inv isp.invitations%ROWTYPE;
+    v_inserted uuid;
 BEGIN
-    IF p_user IS DISTINCT FROM isp.current_user_id() THEN RETURN false; END IF;
-    UPDATE isp.invitations i SET accepted_at = clock_timestamp(), accepted_by = p_user
-    FROM isp.users u
-    WHERE i.token_hash = p_hash AND i.tenant_id = isp.current_tenant_id()
-      AND i.accepted_at IS NULL AND i.revoked_at IS NULL
-      AND i.expires_at > clock_timestamp()
-      AND u.id = p_user AND u.email = i.email AND u.status = 'active';
-    RETURN FOUND;
+    IF p_user IS DISTINCT FROM isp.current_user_id() OR isp.current_tenant_id() IS NULL THEN
+        RETURN 'invalid';
+    END IF;
+    PERFORM pg_advisory_xact_lock(hashtextextended(isp.current_tenant_id()::text, 1937011369));
+    SELECT * INTO v_inv FROM isp.invitations
+    WHERE token_hash=p_hash AND tenant_id=isp.current_tenant_id()
+      AND revoked_at IS NULL AND accepted_at IS NULL AND expires_at > clock_timestamp()
+    FOR UPDATE;
+    IF NOT FOUND THEN RETURN 'invalid'; END IF;
+    IF NOT EXISTS (SELECT 1 FROM isp.tenants WHERE id=v_inv.tenant_id AND status='active') THEN
+        RETURN 'invalid';
+    END IF;
+    IF v_inv.issued_as_platform THEN
+        IF v_inv.role_key <> 'owner'
+           OR EXISTS (SELECT 1 FROM isp.memberships WHERE tenant_id=v_inv.tenant_id)
+           OR NOT EXISTS (SELECT 1 FROM isp.users WHERE id=v_inv.issued_by
+                          AND status='active' AND is_platform_staff AND mfa_enabled) THEN
+            RETURN 'invalid';
+        END IF;
+    ELSE
+        IF NOT EXISTS (
+            SELECT 1 FROM isp.memberships m
+            JOIN isp.users u ON u.id=m.user_id
+            JOIN isp.roles actor ON actor.key=m.role_key
+            JOIN isp.roles target ON target.key=v_inv.role_key
+            JOIN isp.role_permissions p ON p.role_key=actor.key
+            WHERE m.tenant_id=v_inv.tenant_id AND m.user_id=v_inv.issued_by
+              AND m.status='active' AND u.status='active'
+              AND (NOT actor.requires_mfa OR u.mfa_enabled)
+              AND actor.rank >= target.rank AND p.permission_key='users.manage'
+        ) THEN RETURN 'invalid'; END IF;
+    END IF;
+
+    IF p_password_hash IS NOT NULL THEN
+        IF p_session IS NOT NULL OR p_password_hash NOT LIKE '$argon2id$v=19$%' THEN
+            RETURN 'invalid';
+        END IF;
+        INSERT INTO isp.users(id,email,display_name,password_hash)
+        VALUES (p_user,v_inv.email,v_inv.display_name,p_password_hash)
+        ON CONFLICT DO NOTHING RETURNING id INTO v_inserted;
+        IF v_inserted IS NULL THEN RETURN 'existing_account'; END IF;
+    ELSE
+        IF NOT EXISTS (
+            SELECT 1 FROM isp.users u JOIN isp.sessions s ON s.user_id=u.id
+            WHERE u.id=p_user AND u.email=v_inv.email AND u.status='active'
+              AND s.id=p_session AND s.revoked_at IS NULL
+              AND s.idle_expires_at > clock_timestamp()
+              AND s.absolute_expires_at > clock_timestamp()
+              AND (NOT u.mfa_enabled OR s.mfa_verified)
+        ) THEN RETURN 'invalid'; END IF;
+    END IF;
+
+    INSERT INTO isp.memberships(tenant_id,user_id,role_key,created_by)
+    VALUES (v_inv.tenant_id,p_user,v_inv.role_key,v_inv.issued_by)
+    ON CONFLICT DO NOTHING RETURNING user_id INTO v_inserted;
+    IF v_inserted IS NULL THEN
+        IF p_password_hash IS NOT NULL THEN
+            RAISE EXCEPTION 'invitation membership conflict' USING ERRCODE='23505';
+        END IF;
+        RETURN 'membership_exists';
+    END IF;
+    UPDATE isp.invitations SET accepted_at=clock_timestamp(), accepted_by=p_user
+    WHERE id=v_inv.id AND expires_at > clock_timestamp();
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'invitation expired during acceptance' USING ERRCODE='23514';
+    END IF;
+    RETURN 'accepted';
 END
 $$;
 
 REVOKE ALL ON FUNCTION isp.invitation_tenant(bytea) FROM PUBLIC;
 REVOKE ALL ON FUNCTION isp.invitation_lock(bytea) FROM PUBLIC;
-REVOKE ALL ON FUNCTION isp.invitation_consume(bytea, uuid) FROM PUBLIC;
+REVOKE ALL ON FUNCTION isp.invitation_finish(bytea,uuid,uuid,text) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION isp.invitation_tenant(bytea) TO isp_app;
 GRANT EXECUTE ON FUNCTION isp.invitation_lock(bytea) TO isp_app;
-GRANT EXECUTE ON FUNCTION isp.invitation_consume(bytea, uuid) TO isp_app;
+GRANT EXECUTE ON FUNCTION isp.invitation_finish(bytea,uuid,uuid,text) TO isp_app;
 
 CREATE POLICY invitation_tenant_migrator_select ON isp.tenants
     FOR SELECT TO isp_migrator USING (id = isp.current_tenant_id());

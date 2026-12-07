@@ -61,10 +61,7 @@ struct LockedInvitation {
     id: Uuid,
     tenant_id: Uuid,
     email: String,
-    display_name: String,
     role_key: String,
-    issued_by: Uuid,
-    issued_as_platform: bool,
 }
 
 const VIEW_COLUMNS: &str =
@@ -357,45 +354,6 @@ async fn lock_for_acceptance(
         .fetch_optional(&mut *tx)
         .await?
         .ok_or_else(invalid_invitation)?;
-    let active: bool = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM isp.tenants WHERE id=$1 AND status='active')",
-    )
-    .bind(tenant_id)
-    .fetch_one(&mut *tx)
-    .await?;
-    if !active {
-        return Err(invalid_invitation());
-    }
-    if invitation.issued_as_platform {
-        // Only the pending first owner, not an arbitrary owner promotion.
-        let members: bool =
-            sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM isp.memberships WHERE tenant_id=$1)")
-                .bind(tenant_id)
-                .fetch_one(&mut *tx)
-                .await?;
-        if members || invitation.role_key != "owner" {
-            return Err(invalid_invitation());
-        }
-    } else {
-        // Revoking/suspending/demoting the issuer also removes their ability
-        // to grant the old role. Membership writes share this tenant lock.
-        let allowed: bool = sqlx::query_scalar(
-            "SELECT EXISTS (SELECT 1 FROM isp.memberships m \
-             JOIN isp.roles actor ON actor.key=m.role_key \
-             JOIN isp.roles target ON target.key=$3 \
-             JOIN isp.role_permissions p ON p.role_key=actor.key \
-             WHERE m.tenant_id=$1 AND m.user_id=$2 AND m.status='active' \
-               AND actor.rank >= target.rank AND p.permission_key='users.manage')",
-        )
-        .bind(tenant_id)
-        .bind(invitation.issued_by)
-        .bind(&invitation.role_key)
-        .fetch_one(&mut *tx)
-        .await?;
-        if !allowed {
-            return Err(invalid_invitation());
-        }
-    }
     Ok((tx, invitation))
 }
 
@@ -416,42 +374,41 @@ pub struct Accepted {
     pub role: String,
 }
 
+struct Acceptance<'a> {
+    user_id: Uuid,
+    session_id: Option<Uuid>,
+    password_hash: Option<&'a str>,
+    ip: Option<&'a str>,
+}
+
 async fn finish_acceptance(
     conn: &mut PgConnection,
     invitation: &LockedInvitation,
     hash: &[u8],
-    user_id: Uuid,
-    ip: Option<&str>,
+    params: Acceptance<'_>,
 ) -> ApiResult<Accepted> {
-    // Existing active/suspended memberships are never silently changed.
-    let inserted = sqlx::query(
-        "INSERT INTO isp.memberships (tenant_id,user_id,role_key,created_by) \
-         VALUES ($1,$2,$3,$4) ON CONFLICT DO NOTHING",
-    )
-    .bind(invitation.tenant_id)
-    .bind(user_id)
-    .bind(&invitation.role_key)
-    .bind(invitation.issued_by)
-    .execute(&mut *conn)
-    .await?;
-    if inserted.rows_affected() != 1 {
-        return Err(ApiError::Conflict("membership already exists".into()));
-    }
-    let consumed: bool = sqlx::query_scalar("SELECT isp.invitation_consume($1,$2)")
+    let result: String = sqlx::query_scalar("SELECT isp.invitation_finish($1,$2,$3,$4)")
         .bind(hash)
-        .bind(user_id)
+        .bind(params.user_id)
+        .bind(params.session_id)
+        .bind(params.password_hash)
         .fetch_one(&mut *conn)
         .await?;
-    if !consumed {
-        return Err(invalid_invitation());
+    match result.as_str() {
+        "accepted" => {}
+        "existing_account" => return Err(ApiError::Conflict(
+            "sign in to accept an invitation for an existing account".into(),
+        )),
+        "membership_exists" => return Err(ApiError::Conflict("membership already exists".into())),
+        _ => return Err(invalid_invitation()),
     }
     audit::record(
         conn,
         &AuditEvent::new("invitations.accept", Outcome::Success)
             .tenant(invitation.tenant_id)
-            .actor(user_id)
+            .actor(params.user_id)
             .target("invitation", invitation.id)
-            .ip(ip)
+            .ip(params.ip)
             .details(json!({"role": invitation.role_key})),
     )
     .await?;
@@ -481,23 +438,12 @@ pub async fn register(
     let password_hash = state.hasher.hash(request.password).await?;
     let user_id = Uuid::new_v4();
     let (mut tx, invitation) = lock_for_acceptance(&state, &hash, user_id).await?;
-    let inserted = sqlx::query(
-        "INSERT INTO isp.users (id,email,display_name,password_hash) \
-         VALUES ($1,$2,$3,$4) ON CONFLICT DO NOTHING",
-    )
-    .bind(user_id)
-    .bind(&invitation.email)
-    .bind(&invitation.display_name)
-    .bind(password_hash)
-    .execute(&mut *tx)
-    .await?;
-    if inserted.rows_affected() != 1 {
-        return Err(ApiError::Conflict(
-            "sign in to accept an invitation for an existing account".into(),
-        ));
-    }
-    let accepted =
-        finish_acceptance(&mut tx, &invitation, &hash, user_id, meta.ip.as_deref()).await?;
+    let accepted = finish_acceptance(
+        &mut tx, &invitation, &hash, Acceptance {
+            user_id, session_id: None, password_hash: Some(&password_hash),
+            ip: meta.ip.as_deref(),
+        },
+    ).await?;
     tx.commit().await?;
     // Deliberately no session. Normal login enforces mandatory owner MFA.
     Ok((StatusCode::CREATED, Json(accepted)))
@@ -517,8 +463,12 @@ pub async fn accept(
     if ctx.email != invitation.email {
         return Err(invalid_invitation());
     }
-    let accepted =
-        finish_acceptance(&mut tx, &invitation, &hash, ctx.user_id, meta.ip.as_deref()).await?;
+    let accepted = finish_acceptance(
+        &mut tx, &invitation, &hash, Acceptance {
+            user_id: ctx.user_id, session_id: Some(ctx.session_id), password_hash: None,
+            ip: meta.ip.as_deref(),
+        },
+    ).await?;
     tx.commit().await?;
     Ok(Json(accepted))
 }
@@ -673,4 +623,41 @@ pub async fn preview(
         .bind(&hash).fetch_optional(&mut *tx).await?.ok_or_else(invalid_invitation)?;
     tx.commit().await?;
     Ok(Json(row))
+}
+
+#[derive(Deserialize)]
+pub struct RecoverOwnerRequest {
+    pub email: String,
+    pub display_name: String,
+}
+
+pub async fn recover_owner(
+    State(state): State<AppState>,
+    meta: ClientMeta,
+    ctx: AuthContext,
+    Path(tenant_id): Path<Uuid>,
+    Json(request): Json<RecoverOwnerRequest>,
+) -> ApiResult<(StatusCode, Json<Issued>)> {
+    delivery_configured(&state)?;
+    ctx.require_platform()?;
+    let email = recipient_email(&request.email)?;
+    let name = validate_display_name(&request.display_name)?;
+    let mut tx = db::begin_scoped(&state.pool, &ctx.platform_scope()).await?;
+    tenant_lock(&mut tx, tenant_id).await?;
+    session_valid(&mut tx, &ctx, true).await?;
+    let ownerless: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM isp.tenants t WHERE t.id=$1 AND t.status='active' \
+         AND NOT EXISTS (SELECT 1 FROM isp.memberships m WHERE m.tenant_id=t.id) \
+         AND NOT EXISTS (SELECT 1 FROM isp.invitations i WHERE i.tenant_id=t.id \
+             AND i.issued_as_platform AND i.revoked_at IS NULL AND i.accepted_at IS NULL))",
+    ).bind(tenant_id).fetch_one(&mut *tx).await?;
+    if !ownerless {
+        return Err(ApiError::Conflict("ISP is not awaiting a new owner invitation".into()));
+    }
+    let pending = issue(&mut tx, &state, IssueParams {
+        tenant_id, actor: &ctx, email: &email, name: &name,
+        role: "owner", platform: true, ip: meta.ip.as_deref(),
+    }).await?;
+    tx.commit().await?;
+    Ok((StatusCode::CREATED, Json(deliver(&state, pending).await)))
 }
