@@ -250,6 +250,27 @@ jobs:
           PGPASSWORD: ci_owner_only
         run: psql -v ON_ERROR_STOP=1 -v expect=fixed -f tests/phase1c_negative_control.sql | tee after.log && grep -q "PASS" after.log
 
+  pg-lock-lab:
+    # Disposable PostgreSQL and TLS lab for the WireGuard agent's database
+    # lock. Starts its own throw-away servers inside the container; touches
+    # no other database, router or network.
+    name: PostgreSQL lock lab (${{ matrix.version }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        version: ["16", "17"]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run the lab in a ${{ matrix.version }} container
+        run: |
+          docker run --rm -v "$PWD":/work:ro "postgres:${{ matrix.version }}" bash -ec '
+            apt-get update -qq >/dev/null 2>&1 || true
+            command -v openssl >/dev/null || apt-get install -y -qq --no-install-recommends openssl >/dev/null
+            su postgres -c "bash /work/scripts/lab/pg-lock-lab.sh"
+          '
+
   frontend:
     name: Vue type-check and build
     runs-on: ubuntu-latest
