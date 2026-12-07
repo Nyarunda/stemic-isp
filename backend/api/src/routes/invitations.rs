@@ -81,7 +81,9 @@ fn delivery_configured(state: &AppState) -> ApiResult<()> {
 fn recipient_email(value: &str) -> ApiResult<String> {
     let email = normalise_email(value)?;
     if !crate::invitation_mail::valid_mailbox(&email) {
-        return Err(ApiError::BadRequest("enter a supported email address".into()));
+        return Err(ApiError::BadRequest(
+            "enter a supported email address".into(),
+        ));
     }
     Ok(email)
 }
@@ -97,9 +99,9 @@ async fn deliver(state: &AppState, mut pending: PendingDelivery) -> Issued {
     let manual = state.config.invitation_manual_delivery && !state.config.cookie_secure;
     let status = if manual {
         "development"
-    } else if crate::invitation_mail::deliver(
-        state, &pending.invitation.email, &pending.token,
-    ).await {
+    } else if crate::invitation_mail::deliver(state, &pending.invitation.email, &pending.token)
+        .await
+    {
         "queued"
     } else {
         "failed"
@@ -120,23 +122,44 @@ async fn deliver(state: &AppState, mut pending: PendingDelivery) -> Issued {
 }
 
 async fn record_delivery(
-    state: &AppState, pending: &PendingDelivery, status: &str,
+    state: &AppState,
+    pending: &PendingDelivery,
+    status: &str,
 ) -> ApiResult<()> {
-    let mut tx = db::begin_scoped(&state.pool, &Scope {
-        user_id: Some(pending.actor_id), tenant_id: Some(pending.invitation.tenant_id),
-        platform_staff: pending.platform, ..Scope::default()
-    }).await?;
+    let mut tx = db::begin_scoped(
+        &state.pool,
+        &Scope {
+            user_id: Some(pending.actor_id),
+            tenant_id: Some(pending.invitation.tenant_id),
+            platform_staff: pending.platform,
+            ..Scope::default()
+        },
+    )
+    .await?;
     let updated = sqlx::query(
         "UPDATE isp.invitations SET delivery_status=$2, delivery_attempted_at=clock_timestamp() \
          WHERE id=$1 AND delivery_status='pending' AND accepted_at IS NULL AND revoked_at IS NULL",
-    ).bind(pending.invitation.id).bind(status).execute(&mut *tx).await?;
+    )
+    .bind(pending.invitation.id)
+    .bind(status)
+    .execute(&mut *tx)
+    .await?;
     if updated.rows_affected() == 1 {
-        let outcome = if status == "failed" { Outcome::Failure } else { Outcome::Success };
+        let outcome = if status == "failed" {
+            Outcome::Failure
+        } else {
+            Outcome::Success
+        };
         let event = AuditEvent::new("invitations.delivery", outcome)
-            .tenant(pending.invitation.tenant_id).actor(pending.actor_id)
+            .tenant(pending.invitation.tenant_id)
+            .actor(pending.actor_id)
             .target("invitation", pending.invitation.id)
             .details(json!({"status":status}));
-        let event = if pending.platform { event.platform() } else { event };
+        let event = if pending.platform {
+            event.platform()
+        } else {
+            event
+        };
         audit::record(&mut tx, &event).await?;
     }
     tx.commit().await?;
@@ -145,7 +168,8 @@ async fn record_delivery(
 
 pub async fn audit_expiry(pool: &sqlx::PgPool) -> Result<i64, sqlx::Error> {
     sqlx::query_scalar("SELECT isp.audit_expired_invitations()")
-        .fetch_one(pool).await
+        .fetch_one(pool)
+        .await
 }
 
 fn invalid_invitation() -> ApiError {
@@ -278,9 +302,12 @@ pub async fn invite_staff(
         audit::record(
             &mut tx,
             &AuditEvent::new("invitations.issue", Outcome::Denied)
-                .tenant(tenant.tenant_id).actor(ctx.user_id)
-                .ip(meta.ip.as_deref()).details(json!({"role": request.role})),
-        ).await?;
+                .tenant(tenant.tenant_id)
+                .actor(ctx.user_id)
+                .ip(meta.ip.as_deref())
+                .details(json!({"role": request.role})),
+        )
+        .await?;
         tx.commit().await?;
         return Err(ApiError::Forbidden);
     }
@@ -438,9 +465,11 @@ async fn finish_acceptance(
         .await?;
     match result.as_str() {
         "accepted" => {}
-        "existing_account" => return Err(ApiError::Conflict(
-            "sign in to accept an invitation for an existing account".into(),
-        )),
+        "existing_account" => {
+            return Err(ApiError::Conflict(
+                "sign in to accept an invitation for an existing account".into(),
+            ))
+        }
         "membership_exists" => return Err(ApiError::Conflict("membership already exists".into())),
         _ => return Err(invalid_invitation()),
     }
@@ -481,11 +510,17 @@ pub async fn register(
     let user_id = Uuid::new_v4();
     let (mut tx, invitation) = lock_for_acceptance(&state, &hash, user_id).await?;
     let accepted = finish_acceptance(
-        &mut tx, &invitation, &hash, Acceptance {
-            user_id, session_id: None, password_hash: Some(&password_hash),
+        &mut tx,
+        &invitation,
+        &hash,
+        Acceptance {
+            user_id,
+            session_id: None,
+            password_hash: Some(&password_hash),
             ip: meta.ip.as_deref(),
         },
-    ).await?;
+    )
+    .await?;
     tx.commit().await?;
     // Deliberately no session. Normal login enforces mandatory owner MFA.
     Ok((StatusCode::CREATED, Json(accepted)))
@@ -506,11 +541,17 @@ pub async fn accept(
         return Err(invalid_invitation());
     }
     let accepted = finish_acceptance(
-        &mut tx, &invitation, &hash, Acceptance {
-            user_id: ctx.user_id, session_id: Some(ctx.session_id), password_hash: None,
+        &mut tx,
+        &invitation,
+        &hash,
+        Acceptance {
+            user_id: ctx.user_id,
+            session_id: Some(ctx.session_id),
+            password_hash: None,
             ip: meta.ip.as_deref(),
         },
-    ).await?;
+    )
+    .await?;
     tx.commit().await?;
     Ok(Json(accepted))
 }
@@ -543,13 +584,20 @@ async fn manage_invitation(
     if platform {
         ctx.require_platform()?;
         tx = db::begin_scoped(&state.pool, &ctx.platform_scope()).await?;
-        tenant_id = sqlx::query_scalar("SELECT tenant_id FROM isp.invitations WHERE id=$1 AND issued_as_platform")
-            .bind(id).fetch_optional(&mut *tx).await?.ok_or(ApiError::NotFound)?;
+        tenant_id = sqlx::query_scalar(
+            "SELECT tenant_id FROM isp.invitations WHERE id=$1 AND issued_as_platform",
+        )
+        .bind(id)
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or(ApiError::NotFound)?;
         tenant_lock(&mut tx, tenant_id).await?;
         session_valid(&mut tx, ctx, true).await?;
-        let has_member: bool = sqlx::query_scalar(
-            "SELECT EXISTS (SELECT 1 FROM isp.memberships WHERE tenant_id=$1)"
-        ).bind(tenant_id).fetch_one(&mut *tx).await?;
+        let has_member: bool =
+            sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM isp.memberships WHERE tenant_id=$1)")
+                .bind(tenant_id)
+                .fetch_one(&mut *tx)
+                .await?;
         if has_member {
             return Err(ApiError::Conflict("ISP already has a member".into()));
         }
@@ -559,15 +607,24 @@ async fn manage_invitation(
         tenant_id = tenant.tenant_id;
         tx = db::begin_scoped(&state.pool, &ctx.tenant_scope(tenant)).await?;
         rank = auth::revalidate_tenant_mutation(
-            &mut tx, ctx, tenant_id, Permission::UsersManage, true,
-        ).await?;
+            &mut tx,
+            ctx,
+            tenant_id,
+            Permission::UsersManage,
+            true,
+        )
+        .await?;
     }
     let row = sqlx::query_as::<_, InvitationView>(&format!(
         "SELECT {VIEW_COLUMNS} FROM isp.invitations WHERE id=$1 AND tenant_id=$2 \
          AND issued_as_platform=$3 AND accepted_at IS NULL AND revoked_at IS NULL"
     ))
-    .bind(id).bind(tenant_id).bind(platform)
-    .fetch_optional(&mut *tx).await?.ok_or(ApiError::NotFound)?;
+    .bind(id)
+    .bind(tenant_id)
+    .bind(platform)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or(ApiError::NotFound)?;
     if role_rank(&mut tx, &row.role_key).await? > rank {
         return Err(ApiError::Forbidden);
     }
@@ -583,13 +640,20 @@ async fn revoke_pending(
 ) -> ApiResult<()> {
     let updated = sqlx::query(
         "UPDATE isp.invitations SET revoked_at=clock_timestamp() \
-         WHERE id=$1 AND tenant_id=$2 AND accepted_at IS NULL AND revoked_at IS NULL"
-    ).bind(row.id).bind(row.tenant_id).execute(&mut *conn).await?;
+         WHERE id=$1 AND tenant_id=$2 AND accepted_at IS NULL AND revoked_at IS NULL",
+    )
+    .bind(row.id)
+    .bind(row.tenant_id)
+    .execute(&mut *conn)
+    .await?;
     if updated.rows_affected() != 1 {
         return Err(ApiError::NotFound);
     }
     let event = AuditEvent::new("invitations.revoke", Outcome::Success)
-        .tenant(row.tenant_id).actor(ctx.user_id).target("invitation", row.id).ip(ip);
+        .tenant(row.tenant_id)
+        .actor(ctx.user_id)
+        .target("invitation", row.id)
+        .ip(ip);
     let event = if platform { event.platform() } else { event };
     audit::record(conn, &event).await?;
     Ok(())
@@ -605,13 +669,26 @@ async fn resend(
     delivery_configured(state)?;
     let (mut tx, row) = manage_invitation(state, ctx, id, platform).await?;
     revoke_pending(&mut tx, ctx, &row, platform, ip).await?;
-    let pending = issue(&mut tx, state, IssueParams {
-        tenant_id: row.tenant_id, actor: ctx, email: &row.email,
-        name: &row.display_name, role: &row.role_key, platform, ip,
-    }).await?;
+    let pending = issue(
+        &mut tx,
+        state,
+        IssueParams {
+            tenant_id: row.tenant_id,
+            actor: ctx,
+            email: &row.email,
+            name: &row.display_name,
+            role: &row.role_key,
+            platform,
+            ip,
+        },
+    )
+    .await?;
     let event = AuditEvent::new("invitations.resend", Outcome::Success)
-        .tenant(row.tenant_id).actor(ctx.user_id).target("invitation", pending.invitation.id)
-        .ip(ip).details(json!({"replaces": row.id}));
+        .tenant(row.tenant_id)
+        .actor(ctx.user_id)
+        .target("invitation", pending.invitation.id)
+        .ip(ip)
+        .details(json!({"replaces": row.id}));
     let event = if platform { event.platform() } else { event };
     audit::record(&mut tx, &event).await?;
     tx.commit().await?;
@@ -619,19 +696,28 @@ async fn resend(
 }
 
 pub async fn resend_staff(
-    State(state): State<AppState>, meta: ClientMeta, ctx: AuthContext, Path(id): Path<Uuid>,
+    State(state): State<AppState>,
+    meta: ClientMeta,
+    ctx: AuthContext,
+    Path(id): Path<Uuid>,
 ) -> ApiResult<Json<Issued>> {
     resend(&state, &ctx, id, false, meta.ip.as_deref()).await
 }
 
 pub async fn resend_platform(
-    State(state): State<AppState>, meta: ClientMeta, ctx: AuthContext, Path(id): Path<Uuid>,
+    State(state): State<AppState>,
+    meta: ClientMeta,
+    ctx: AuthContext,
+    Path(id): Path<Uuid>,
 ) -> ApiResult<Json<Issued>> {
     resend(&state, &ctx, id, true, meta.ip.as_deref()).await
 }
 
 pub async fn revoke_platform(
-    State(state): State<AppState>, meta: ClientMeta, ctx: AuthContext, Path(id): Path<Uuid>,
+    State(state): State<AppState>,
+    meta: ClientMeta,
+    ctx: AuthContext,
+    Path(id): Path<Uuid>,
 ) -> ApiResult<StatusCode> {
     let (mut tx, row) = manage_invitation(&state, &ctx, id, true).await?;
     revoke_pending(&mut tx, &ctx, &row, true, meta.ip.as_deref()).await?;
@@ -657,12 +743,24 @@ pub async fn preview(
     let hash = hash_token(&request.token)?;
     let mut tx = state.pool.begin().await?;
     let tenant_id: Option<Uuid> = sqlx::query_scalar("SELECT isp.invitation_tenant($1)")
-        .bind(&hash).fetch_one(&mut *tx).await?;
+        .bind(&hash)
+        .fetch_one(&mut *tx)
+        .await?;
     let tenant_id = tenant_id.ok_or_else(invalid_invitation)?;
-    db::apply_scope(&mut tx, &Scope { tenant_id: Some(tenant_id), ..Scope::default() }).await?;
+    db::apply_scope(
+        &mut tx,
+        &Scope {
+            tenant_id: Some(tenant_id),
+            ..Scope::default()
+        },
+    )
+    .await?;
     // A possession check is required before reading the invitation details.
     let row = sqlx::query_as::<_, Preview>("SELECT * FROM isp.invitation_preview($1)")
-        .bind(&hash).fetch_optional(&mut *tx).await?.ok_or_else(invalid_invitation)?;
+        .bind(&hash)
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or_else(invalid_invitation)?;
     tx.commit().await?;
     Ok(Json(row))
 }
@@ -692,14 +790,29 @@ pub async fn recover_owner(
          AND NOT EXISTS (SELECT 1 FROM isp.memberships m WHERE m.tenant_id=t.id) \
          AND NOT EXISTS (SELECT 1 FROM isp.invitations i WHERE i.tenant_id=t.id \
              AND i.issued_as_platform AND i.revoked_at IS NULL AND i.accepted_at IS NULL))",
-    ).bind(tenant_id).fetch_one(&mut *tx).await?;
+    )
+    .bind(tenant_id)
+    .fetch_one(&mut *tx)
+    .await?;
     if !ownerless {
-        return Err(ApiError::Conflict("ISP is not awaiting a new owner invitation".into()));
+        return Err(ApiError::Conflict(
+            "ISP is not awaiting a new owner invitation".into(),
+        ));
     }
-    let pending = issue(&mut tx, &state, IssueParams {
-        tenant_id, actor: &ctx, email: &email, name: &name,
-        role: "owner", platform: true, ip: meta.ip.as_deref(),
-    }).await?;
+    let pending = issue(
+        &mut tx,
+        &state,
+        IssueParams {
+            tenant_id,
+            actor: &ctx,
+            email: &email,
+            name: &name,
+            role: "owner",
+            platform: true,
+            ip: meta.ip.as_deref(),
+        },
+    )
+    .await?;
     tx.commit().await?;
     Ok((StatusCode::CREATED, Json(deliver(&state, pending).await)))
 }

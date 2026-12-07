@@ -45,18 +45,24 @@ pub fn app(state: AppState) -> Router {
             "/platform/tenant-invitations",
             get(invitations::list_platform).post(invitations::invite_owner),
         )
-        .route("/platform/tenant-invitations/{id}/resend", post(invitations::resend_platform))
-        .route("/platform/tenant-invitations/{id}/revoke", post(invitations::revoke_platform))
-        .route("/platform/tenants/{id}/owner-invitation", post(invitations::recover_owner))
+        .route(
+            "/platform/tenant-invitations/{id}/resend",
+            post(invitations::resend_platform),
+        )
+        .route(
+            "/platform/tenant-invitations/{id}/revoke",
+            post(invitations::revoke_platform),
+        )
+        .route(
+            "/platform/tenants/{id}/owner-invitation",
+            post(invitations::recover_owner),
+        )
         .route("/auth/me", get(auth_routes::me))
         .route("/auth/tenant", post(auth_routes::select_tenant))
         .route("/auth/mfa/setup", post(auth_routes::mfa_setup))
         .route("/auth/mfa/enable", post(auth_routes::mfa_enable))
         .route("/auth/mfa/verify", post(auth_routes::mfa_verify))
-        .route(
-            "/platform/tenants",
-            get(platform::list_tenants),
-        )
+        .route("/platform/tenants", get(platform::list_tenants))
         .route("/org", get(tenant::org))
         .route("/users", get(tenant::list_users))
         .route("/users/{user_id}", patch(tenant::update_user))

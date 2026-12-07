@@ -173,13 +173,13 @@ CREATE POLICY invitation_tenant_migrator_select ON isp.tenants
 
 CREATE FUNCTION isp.invitation_preview(p_hash bytea)
 RETURNS TABLE (tenant_name text, email text, role text, expires_at timestamptz)
-LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, isp AS $
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, isp AS $$
     SELECT t.display_name, i.email, i.role_key, i.expires_at
     FROM isp.invitations i JOIN isp.tenants t ON t.id=i.tenant_id
     WHERE i.token_hash=p_hash AND i.tenant_id=isp.current_tenant_id()
       AND i.accepted_at IS NULL AND i.revoked_at IS NULL
       AND i.expires_at > statement_timestamp() AND t.status='active'
-$;
+$$;
 REVOKE ALL ON FUNCTION isp.invitation_preview(bytea) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION isp.invitation_preview(bytea) TO isp_app;
 
@@ -189,7 +189,7 @@ CREATE INDEX invitations_expiry_idx ON isp.invitations(expires_at)
     WHERE accepted_at IS NULL AND expiry_audited_at IS NULL;
 
 CREATE FUNCTION isp.audit_expired_invitations() RETURNS bigint
-LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, isp AS $
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, isp AS $$
 DECLARE n bigint;
 BEGIN
     WITH due AS (
@@ -207,7 +207,7 @@ BEGIN
     GET DIAGNOSTICS n = ROW_COUNT;
     RETURN n;
 END
-$;
+$$;
 REVOKE ALL ON FUNCTION isp.audit_expired_invitations() FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION isp.audit_expired_invitations() TO isp_app;
 

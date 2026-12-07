@@ -83,18 +83,20 @@ impl Config {
         let cookie_secure = env::var("COOKIE_SECURE")
             .map(|v| v != "false")
             .unwrap_or(true);
-        let app_origin =
-            env::var("APP_ORIGIN").unwrap_or_else(|_| "http://127.0.0.1:5173".into());
+        let app_origin = env::var("APP_ORIGIN").unwrap_or_else(|_| "http://127.0.0.1:5173".into());
         let invitation_mail_from = env::var("INVITATION_MAIL_FROM")
             .ok()
             .filter(|value| !value.is_empty());
-        let invitation_sendmail_path = env::var("INVITATION_SENDMAIL_PATH")
-            .unwrap_or_else(|_| "/usr/sbin/sendmail".into());
+        let invitation_sendmail_path =
+            env::var("INVITATION_SENDMAIL_PATH").unwrap_or_else(|_| "/usr/sbin/sendmail".into());
         let bind = env::var("API_BIND").unwrap_or_else(|_| "127.0.0.1:8080".into());
-        let loopback_bind = bind.parse::<std::net::SocketAddr>()
+        let loopback_bind = bind
+            .parse::<std::net::SocketAddr>()
             .is_ok_and(|address| address.ip().is_loopback());
         if invitation_manual_delivery
-            && (cookie_secure || invitation_mail_from.is_some() || !loopback_bind
+            && (cookie_secure
+                || invitation_mail_from.is_some()
+                || !loopback_bind
                 || !crate::invitation_mail::valid_local_origin(&app_origin))
         {
             return Err(ConfigError::Invalid("INVITATION_MANUAL_DELIVERY"));

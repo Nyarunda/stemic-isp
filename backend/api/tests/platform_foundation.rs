@@ -235,9 +235,12 @@ async fn tenant_isolation_and_privilege_escalation() {
     assert_eq!(relink.status, StatusCode::CREATED, "{:?}", relink.body);
     let relink_tenant = relink.body["invitation"]["tenant_id"].as_str().unwrap();
     let relink_view = app.get("/api/platform/tenants", &platform).await;
-    assert!(relink_view.body.as_array().unwrap().iter().any(|r| {
-        r["id"] == relink_tenant && r["members"] == 0
-    }));
+    assert!(relink_view
+        .body
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|r| { r["id"] == relink_tenant && r["members"] == 0 }));
 
     let switch = app
         .post(
@@ -269,7 +272,11 @@ async fn tenant_isolation_and_privilege_escalation() {
 
     // An email that exists in another ISP is not revealed or linked.
     let clash = app
-        .post("/api/invitations", Some(&owner_a_cookie), json!({ "email": owner_b, "display_name": "x", "role": "viewer" }))
+        .post(
+            "/api/invitations",
+            Some(&owner_a_cookie),
+            json!({ "email": owner_b, "display_name": "x", "role": "viewer" }),
+        )
         .await;
     assert_eq!(clash.status, StatusCode::CREATED);
 

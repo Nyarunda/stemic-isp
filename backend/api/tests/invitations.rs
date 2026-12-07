@@ -168,58 +168,157 @@ async fn rotation_expiry_and_owner_recovery() {
     let Some(app) = setup().await else { return };
     let platform = app.platform_session().await;
     let email = format!("{}@isp.test", unique("recover"));
-    let original = app.post(
-        "/api/platform/tenant-invitations", Some(&platform),
-        json!({"slug":unique("recover-isp"),"display_name":"Recovery ISP",
+    let original = app
+        .post(
+            "/api/platform/tenant-invitations",
+            Some(&platform),
+            json!({"slug":unique("recover-isp"),"display_name":"Recovery ISP",
                "owner_email":email,"owner_name":"First Owner"}),
-    ).await;
-    assert_eq!(original.status, StatusCode::CREATED, "{:?}",original.body);
-    let id: Uuid = original.body["invitation"]["id"].as_str().unwrap().parse().unwrap();
+        )
+        .await;
+    assert_eq!(original.status, StatusCode::CREATED, "{:?}", original.body);
+    let id: Uuid = original.body["invitation"]["id"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
     let tenant = original.body["invitation"]["tenant_id"].as_str().unwrap();
     let token = original.body["token"].as_str().unwrap();
-    let preview = app.post("/api/invitations/preview",None,json!({"token":token})).await;
-    assert_eq!(preview.status,StatusCode::OK,"{:?}",preview.body);
-    assert_eq!(preview.body["tenant_name"],"Recovery ISP");
-    assert_eq!(preview.body["email"],email);
+    let preview = app
+        .post("/api/invitations/preview", None, json!({"token":token}))
+        .await;
+    assert_eq!(preview.status, StatusCode::OK, "{:?}", preview.body);
+    assert_eq!(preview.body["tenant_name"], "Recovery ISP");
+    assert_eq!(preview.body["email"], email);
 
     // Simulate a historical expiry without sleeps, as the migration owner.
     sqlx::query("UPDATE isp.invitations SET created_at=now()-interval '2 days', expires_at=now()-interval '1 day' WHERE id=$1")
         .bind(id).execute(&app.migrator_pool).await.unwrap();
-    assert_eq!(app.post("/api/invitations/register",None,
-        json!({"token":token,"password":PASSWORD})).await.status,StatusCode::BAD_REQUEST);
-    assert_eq!(app.post("/api/invitations/preview",None,
-        json!({"token":token})).await.status,StatusCode::BAD_REQUEST);
-    isp_api::routes::invitations::audit_expiry(&app.app_pool).await.unwrap();
-    isp_api::routes::invitations::audit_expiry(&app.app_pool).await.unwrap();
-    let mut tx = begin_scoped(&app.app_pool,&Scope {
-        tenant_id:Some(tenant.parse().unwrap()),..Scope::default()
-    }).await.unwrap();
-    let events:i64 = sqlx::query_scalar(
+    assert_eq!(
+        app.post(
+            "/api/invitations/register",
+            None,
+            json!({"token":token,"password":PASSWORD})
+        )
+        .await
+        .status,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        app.post("/api/invitations/preview", None, json!({"token":token}))
+            .await
+            .status,
+        StatusCode::BAD_REQUEST
+    );
+    isp_api::routes::invitations::audit_expiry(&app.app_pool)
+        .await
+        .unwrap();
+    isp_api::routes::invitations::audit_expiry(&app.app_pool)
+        .await
+        .unwrap();
+    let mut tx = begin_scoped(
+        &app.app_pool,
+        &Scope {
+            tenant_id: Some(tenant.parse().unwrap()),
+            ..Scope::default()
+        },
+    )
+    .await
+    .unwrap();
+    let events: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM isp.audit_log WHERE action='invitations.expire' AND target_id=$1",
-    ).bind(id.to_string()).fetch_one(&mut *tx).await.unwrap();
-    assert_eq!(events,1);
+    )
+    .bind(id.to_string())
+    .fetch_one(&mut *tx)
+    .await
+    .unwrap();
+    assert_eq!(events, 1);
     tx.commit().await.unwrap();
 
     let path = format!("/api/platform/tenant-invitations/{id}/resend");
-    let (first,second) = tokio::join!(
-        app.post(&path,Some(&platform),json!({})),
-        app.post(&path,Some(&platform),json!({}))
+    let (first, second) = tokio::join!(
+        app.post(&path, Some(&platform), json!({})),
+        app.post(&path, Some(&platform), json!({}))
     );
-    let rotated = if first.status==StatusCode::OK { &first } else { &second };
-    assert_eq!(rotated.status,StatusCode::OK,"{:?} {:?}",first.body,second.body);
-    assert_eq!([first.status,second.status].iter().filter(|s|**s==StatusCode::OK).count(),1);
-    let rotated_token=rotated.body["token"].as_str().unwrap();
-    assert_ne!(rotated_token,token);
-    assert_eq!(app.post("/api/invitations/preview",None,json!({"token":rotated_token})).await.status,StatusCode::OK);
-    let rotate_id=rotated.body["invitation"]["id"].as_str().unwrap();
-    assert_eq!(app.post(&format!("/api/platform/tenant-invitations/{rotate_id}/revoke"),Some(&platform),json!({})).await.status,StatusCode::NO_CONTENT);
-    let new_email = format!("{}@isp.test",unique("recovery-owner"));
-    let recovery_path=format!("/api/platform/tenants/{tenant}/owner-invitation");
-    let recovered=app.post(&recovery_path,Some(&platform),json!({"email":new_email,"display_name":"New Owner"})).await;
-    assert_eq!(recovered.status,StatusCode::CREATED,"{:?}",recovered.body);
-    assert_eq!(app.post("/api/invitations/register",None,json!({"token":rotated_token,"password":PASSWORD})).await.status,StatusCode::BAD_REQUEST);
-    app.register_invitation(recovered.body["token"].as_str().unwrap()).await;
-    assert_eq!(app.post(&recovery_path,Some(&platform),json!({"email":new_email,"display_name":"New Owner"})).await.status,StatusCode::CONFLICT);
+    let rotated = if first.status == StatusCode::OK {
+        &first
+    } else {
+        &second
+    };
+    assert_eq!(
+        rotated.status,
+        StatusCode::OK,
+        "{:?} {:?}",
+        first.body,
+        second.body
+    );
+    assert_eq!(
+        [first.status, second.status]
+            .iter()
+            .filter(|s| **s == StatusCode::OK)
+            .count(),
+        1
+    );
+    let rotated_token = rotated.body["token"].as_str().unwrap();
+    assert_ne!(rotated_token, token);
+    assert_eq!(
+        app.post(
+            "/api/invitations/preview",
+            None,
+            json!({"token":rotated_token})
+        )
+        .await
+        .status,
+        StatusCode::OK
+    );
+    let rotate_id = rotated.body["invitation"]["id"].as_str().unwrap();
+    assert_eq!(
+        app.post(
+            &format!("/api/platform/tenant-invitations/{rotate_id}/revoke"),
+            Some(&platform),
+            json!({})
+        )
+        .await
+        .status,
+        StatusCode::NO_CONTENT
+    );
+    let new_email = format!("{}@isp.test", unique("recovery-owner"));
+    let recovery_path = format!("/api/platform/tenants/{tenant}/owner-invitation");
+    let recovered = app
+        .post(
+            &recovery_path,
+            Some(&platform),
+            json!({"email":new_email,"display_name":"New Owner"}),
+        )
+        .await;
+    assert_eq!(
+        recovered.status,
+        StatusCode::CREATED,
+        "{:?}",
+        recovered.body
+    );
+    assert_eq!(
+        app.post(
+            "/api/invitations/register",
+            None,
+            json!({"token":rotated_token,"password":PASSWORD})
+        )
+        .await
+        .status,
+        StatusCode::BAD_REQUEST
+    );
+    app.register_invitation(recovered.body["token"].as_str().unwrap())
+        .await;
+    assert_eq!(
+        app.post(
+            &recovery_path,
+            Some(&platform),
+            json!({"email":new_email,"display_name":"New Owner"})
+        )
+        .await
+        .status,
+        StatusCode::CONFLICT
+    );
 }
 
 #[tokio::test]
@@ -227,32 +326,114 @@ async fn revoked_issuer_and_legacy_creation_paths_cannot_grant_access() {
     let Some(app) = setup().await else { return };
     let platform = app.platform_session().await;
     let (tenant, owner) = app.create_isp(&platform).await;
-    let owner_cookie=app.owner_session(&owner).await;
-    let admin=format!("{}@isp.test",unique("issuer"));
-    app.invite_member(&owner_cookie,&admin,"admin").await;
-    let admin_cookie=app.login(&admin,PASSWORD).await.cookie().unwrap();
-    let recipient=format!("{}@isp.test",unique("recipient"));
-    let invitation=app.post("/api/invitations",Some(&admin_cookie),json!({"email":recipient,"display_name":"Recipient","role":"viewer"})).await;
-    assert_eq!(invitation.status,StatusCode::CREATED,"{:?}",invitation.body);
-    let token=invitation.body["token"].as_str().unwrap();
-    let admin_id=app.get("/api/auth/me",&admin_cookie).await.body["user_id"].as_str().unwrap().to_owned();
-    let suspended=app.call(axum::http::Method::PATCH,&format!("/api/users/{admin_id}"),Some(&owner_cookie),Some(json!({"status":"suspended"}))).await;
-    assert_eq!(suspended.status,StatusCode::OK);
-    assert_eq!(app.post("/api/invitations/register",None,json!({"token":token,"password":PASSWORD})).await.status,StatusCode::BAD_REQUEST);
-    assert_eq!(app.login(&recipient,PASSWORD).await.status,StatusCode::UNAUTHORIZED);
+    let owner_cookie = app.owner_session(&owner).await;
+    let admin = format!("{}@isp.test", unique("issuer"));
+    app.invite_member(&owner_cookie, &admin, "admin").await;
+    let admin_cookie = app.login(&admin, PASSWORD).await.cookie().unwrap();
+    let recipient = format!("{}@isp.test", unique("recipient"));
+    let invitation = app
+        .post(
+            "/api/invitations",
+            Some(&admin_cookie),
+            json!({"email":recipient,"display_name":"Recipient","role":"viewer"}),
+        )
+        .await;
+    assert_eq!(
+        invitation.status,
+        StatusCode::CREATED,
+        "{:?}",
+        invitation.body
+    );
+    let token = invitation.body["token"].as_str().unwrap();
+    let admin_id = app.get("/api/auth/me", &admin_cookie).await.body["user_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let suspended = app
+        .call(
+            axum::http::Method::PATCH,
+            &format!("/api/users/{admin_id}"),
+            Some(&owner_cookie),
+            Some(json!({"status":"suspended"})),
+        )
+        .await;
+    assert_eq!(suspended.status, StatusCode::OK);
+    assert_eq!(
+        app.post(
+            "/api/invitations/register",
+            None,
+            json!({"token":token,"password":PASSWORD})
+        )
+        .await
+        .status,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        app.login(&recipient, PASSWORD).await.status,
+        StatusCode::UNAUTHORIZED
+    );
 
-    for (path,cookie) in [("/api/users",&owner_cookie),("/api/platform/tenants",&platform)] {
-        assert_eq!(app.post(path,Some(cookie),json!({"password":PASSWORD})).await.status,StatusCode::METHOD_NOT_ALLOWED);
+    for (path, cookie) in [
+        ("/api/users", &owner_cookie),
+        ("/api/platform/tenants", &platform),
+    ] {
+        assert_eq!(
+            app.post(path, Some(cookie), json!({"password":PASSWORD}))
+                .await
+                .status,
+            StatusCode::METHOD_NOT_ALLOWED
+        );
     }
-    let mut tx=begin_scoped(&app.app_pool,&Scope{tenant_id:Some(tenant),..Scope::default()}).await.unwrap();
-    let direct=sqlx::query("INSERT INTO isp.users (email,display_name,password_hash) VALUES ($1,'Forged','forged')")
-        .bind(format!("{}@isp.test",unique("forged"))).execute(&mut *tx).await;
-    assert_eq!(direct.unwrap_err().as_database_error().unwrap().code().as_deref(),Some("42501"));
+    let mut tx = begin_scoped(
+        &app.app_pool,
+        &Scope {
+            tenant_id: Some(tenant),
+            ..Scope::default()
+        },
+    )
+    .await
+    .unwrap();
+    let direct = sqlx::query(
+        "INSERT INTO isp.users (email,display_name,password_hash) VALUES ($1,'Forged','forged')",
+    )
+    .bind(format!("{}@isp.test", unique("forged")))
+    .execute(&mut *tx)
+    .await;
+    assert_eq!(
+        direct
+            .unwrap_err()
+            .as_database_error()
+            .unwrap()
+            .code()
+            .as_deref(),
+        Some("42501")
+    );
     tx.rollback().await.unwrap();
-    let mut tx=begin_scoped(&app.app_pool,&Scope{tenant_id:Some(tenant),..Scope::default()}).await.unwrap();
-    let direct=sqlx::query("INSERT INTO isp.memberships (tenant_id,user_id,role_key) VALUES ($1,$2,'owner')")
-        .bind(tenant).bind(Uuid::new_v4()).execute(&mut *tx).await;
-    assert_eq!(direct.unwrap_err().as_database_error().unwrap().code().as_deref(),Some("42501"));
+    let mut tx = begin_scoped(
+        &app.app_pool,
+        &Scope {
+            tenant_id: Some(tenant),
+            ..Scope::default()
+        },
+    )
+    .await
+    .unwrap();
+    let direct = sqlx::query(
+        "INSERT INTO isp.memberships (tenant_id,user_id,role_key) VALUES ($1,$2,'owner')",
+    )
+    .bind(tenant)
+    .bind(Uuid::new_v4())
+    .execute(&mut *tx)
+    .await;
+    assert_eq!(
+        direct
+            .unwrap_err()
+            .as_database_error()
+            .unwrap()
+            .code()
+            .as_deref(),
+        Some("42501")
+    );
     tx.rollback().await.unwrap();
 }
 
@@ -263,31 +444,38 @@ async fn production_mail_submission_never_returns_the_token() {
     // Test executable is a controlled local stand-in for the MTA, not an
     // external email service. It captures the message from stdin only.
     use std::os::unix::fs::PermissionsExt;
-    let dir=std::env::temp_dir().join(format!("isp-mail-{}",Uuid::new_v4()));
+    let dir = std::env::temp_dir().join(format!("isp-mail-{}", Uuid::new_v4()));
     std::fs::create_dir(&dir).unwrap();
-    let relay=dir.join("relay");
-    let capture=dir.join("message");
-    std::fs::write(&relay,format!("#!/bin/sh\ncat > '{}'\n",capture.display())).unwrap();
-    std::fs::set_permissions(&relay,std::fs::Permissions::from_mode(0o700)).unwrap();
-    let mut config=(*app.state.config).clone();
-    config.cookie_secure=true;
-    config.invitation_manual_delivery=false;
-    config.invitation_mail_from=Some("no-reply@example.com".into());
-    config.invitation_sendmail_path=relay.to_string_lossy().into_owned();
-    app.state=isp_api::state::AppState::new(app.app_pool.clone(),config);
-    app.router=isp_api::app(app.state.clone());
-    let platform=app.platform_session().await;
-    let email=format!("{}@isp.test",unique("email"));
+    let relay = dir.join("relay");
+    let capture = dir.join("message");
+    std::fs::write(
+        &relay,
+        format!("#!/bin/sh\ncat > '{}'\n", capture.display()),
+    )
+    .unwrap();
+    std::fs::set_permissions(&relay, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let mut config = (*app.state.config).clone();
+    config.cookie_secure = true;
+    config.invitation_manual_delivery = false;
+    config.invitation_mail_from = Some("no-reply@example.com".into());
+    config.invitation_sendmail_path = relay.to_string_lossy().into_owned();
+    app.state = isp_api::state::AppState::new(app.app_pool.clone(), config);
+    app.router = isp_api::app(app.state.clone());
+    let platform = app.platform_session().await;
+    let email = format!("{}@isp.test", unique("email"));
     let response=app.post("/api/platform/tenant-invitations",Some(&platform),json!({
         "slug":unique("mail-isp"),"display_name":"Mail ISP","owner_email":email,"owner_name":"Mail Owner"
     })).await;
-    assert_eq!(response.status,StatusCode::CREATED,"{:?}",response.body);
-    assert_eq!(response.body["delivery"],"queued");
+    assert_eq!(response.status, StatusCode::CREATED, "{:?}", response.body);
+    assert_eq!(response.body["delivery"], "queued");
     assert!(response.body.get("token").is_none());
-    let message=std::fs::read_to_string(&capture).unwrap();
+    let message = std::fs::read_to_string(&capture).unwrap();
     assert!(message.contains(&format!("To: {email}\r\n")));
-    let token=message.lines().find_map(|line|line.strip_prefix("https://app.test/invite#")).unwrap();
-    assert_eq!(token.len(),43);
+    let token = message
+        .lines()
+        .find_map(|line| line.strip_prefix("https://app.test/invite#"))
+        .unwrap();
+    assert_eq!(token.len(), 43);
     assert!(!response.body.to_string().contains(token));
     app.register_invitation(token).await;
     std::fs::remove_dir_all(&dir).unwrap();

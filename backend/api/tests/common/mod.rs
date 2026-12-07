@@ -297,28 +297,37 @@ impl TestApp {
         self.register_invitation(reply.body["token"].as_str().unwrap())
             .await;
         (
-            reply.body["invitation"]["tenant_id"].as_str().unwrap().parse().unwrap(),
+            reply.body["invitation"]["tenant_id"]
+                .as_str()
+                .unwrap()
+                .parse()
+                .unwrap(),
             owner_email,
         )
     }
 
     pub async fn register_invitation(&self, token: &str) {
-        let reply = self.post(
-            "/api/invitations/register",
-            None,
-            json!({"token": token, "password": PASSWORD}),
-        ).await;
+        let reply = self
+            .post(
+                "/api/invitations/register",
+                None,
+                json!({"token": token, "password": PASSWORD}),
+            )
+            .await;
         assert_eq!(reply.status, StatusCode::CREATED, "{:?}", reply.body);
     }
 
     pub async fn invite_member(&self, cookie: &str, email: &str, role: &str) {
-        let reply = self.post(
-            "/api/invitations",
-            Some(cookie),
-            json!({"email": email, "display_name": role, "role": role}),
-        ).await;
+        let reply = self
+            .post(
+                "/api/invitations",
+                Some(cookie),
+                json!({"email": email, "display_name": role, "role": role}),
+            )
+            .await;
         assert_eq!(reply.status, StatusCode::CREATED, "{:?}", reply.body);
-        self.register_invitation(reply.body["token"].as_str().unwrap()).await;
+        self.register_invitation(reply.body["token"].as_str().unwrap())
+            .await;
     }
 
     /// An owner session (single ISP, so it is selected automatically) with MFA done.

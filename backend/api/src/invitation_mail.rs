@@ -19,14 +19,18 @@ pub fn valid_mailbox(value: &str) -> bool {
         && !local.starts_with('.')
         && !local.ends_with('.')
         && !local.contains("..")
-        && local.bytes().all(|b| b.is_ascii_alphanumeric() || b"._+-".contains(&b))
+        && local
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._+-".contains(&b))
         && domain.contains('.')
         && domain.split('.').all(|label| {
             !label.is_empty()
                 && label.len() <= 63
                 && !label.starts_with('-')
                 && !label.ends_with('-')
-                && label.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+                && label
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-')
         })
 }
 
@@ -36,14 +40,18 @@ pub fn valid_https_origin(value: &str) -> bool {
     };
     !host.is_empty()
         && host.len() <= 253
-        && host.bytes().all(|b| b.is_ascii_alphanumeric() || b".-".contains(&b))
+        && host
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b".-".contains(&b))
         && !host.starts_with('.')
         && !host.ends_with('.')
         && !host.contains("..")
 }
 
 pub fn valid_local_origin(value: &str) -> bool {
-    let Some(host) = value.strip_prefix("http://") else { return false };
+    let Some(host) = value.strip_prefix("http://") else {
+        return false;
+    };
     let (host, port) = if let Some((host, port)) = host.rsplit_once(':') {
         (host, Some(port))
     } else {
@@ -54,9 +62,13 @@ pub fn valid_local_origin(value: &str) -> bool {
 }
 
 fn message(from: &str, to: &str, origin: &str, token: &str) -> Option<String> {
-    if !valid_mailbox(from) || !valid_mailbox(to) || !valid_https_origin(origin)
+    if !valid_mailbox(from)
+        || !valid_mailbox(to)
+        || !valid_https_origin(origin)
         || token.len() != 43
-        || !token.bytes().all(|b| b.is_ascii_alphanumeric() || b"_-".contains(&b))
+        || !token
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"_-".contains(&b))
     {
         return None;
     }
@@ -84,9 +96,10 @@ fn submit(path: &str, from: &str, body: String) -> bool {
     else {
         return false;
     };
-    let written = child.stdin.take().is_some_and(|mut input| {
-        input.write_all(body.as_bytes()).is_ok()
-    });
+    let written = child
+        .stdin
+        .take()
+        .is_some_and(|mut input| input.write_all(body.as_bytes()).is_ok());
     if written {
         let deadline = Instant::now() + Duration::from_secs(10);
         while Instant::now() < deadline {
@@ -119,7 +132,9 @@ pub async fn deliver(state: &AppState, email: &str, token: &str) -> bool {
     tokio::task::spawn_blocking(move || {
         let _permit = permit;
         submit(&path, &from, body)
-    }).await.unwrap_or(false)
+    })
+    .await
+    .unwrap_or(false)
 }
 
 #[cfg(test)]
@@ -135,7 +150,9 @@ mod tests {
         assert!(valid_mailbox("owner+isp@example.co.ke"));
         assert!(!valid_https_origin("http://isp.example.com"));
         assert!(!valid_https_origin("https://isp.example.com/path"));
-        assert!(!valid_https_origin("https://isp.example.com@attacker.example"));
+        assert!(!valid_https_origin(
+            "https://isp.example.com@attacker.example"
+        ));
         assert!(valid_https_origin("https://isp.example.com"));
         assert!(valid_local_origin("http://127.0.0.1:5173"));
         assert!(!valid_local_origin("http://localhost.evil.example:5173"));
@@ -144,8 +161,13 @@ mod tests {
 
     #[test]
     fn message_uses_fragment_not_query_and_one_recipient() {
-        let body = message("no-reply@example.com", "owner@example.com",
-            "https://isp.example.com", &"a".repeat(43)).unwrap();
+        let body = message(
+            "no-reply@example.com",
+            "owner@example.com",
+            "https://isp.example.com",
+            &"a".repeat(43),
+        )
+        .unwrap();
         assert!(body.contains("To: owner@example.com\r\n"));
         assert!(body.contains("https://isp.example.com/invite#"));
         assert!(!body.contains("Bcc:"));
@@ -157,6 +179,10 @@ mod tests {
     fn relay_exit_status_is_respected() {
         assert!(submit("/bin/true", "no-reply@example.com", String::new()));
         assert!(!submit("/bin/false", "no-reply@example.com", String::new()));
-        assert!(!submit("/missing/sendmail", "no-reply@example.com", String::new()));
+        assert!(!submit(
+            "/missing/sendmail",
+            "no-reply@example.com",
+            String::new()
+        ));
     }
 }
