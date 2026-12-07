@@ -486,7 +486,7 @@ mod tests {
         assert_eq!(tracker.apply(&reached(Depth::Tls), later), None);
         assert_eq!(tracker.next_depth(), Depth::Tls);
         let snapshot = tracker.snapshot(later);
-        assert_eq!(snapshot.latency, Some(Duration::from_millis(15)));
+        assert_eq!(snapshot.latency, Some(Duration::from_millis(10)));
         assert_eq!(snapshot.next_check_in, Some(Duration::from_secs(60)));
         assert_eq!(snapshot.last_success_ago, Some(Duration::ZERO));
     }
