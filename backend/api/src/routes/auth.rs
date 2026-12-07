@@ -691,15 +691,22 @@ pub async fn change_password(
         .ok_or(ApiError::Unauthenticated)?;
     let current_ok = state
         .hasher
-        .verify(Some(credentials.password_hash.clone()), request.current_password)
+        .verify(
+            Some(credentials.password_hash.clone()),
+            request.current_password,
+        )
         .await?;
     if !current_ok {
         let mut tx = db::begin_scoped(&state.pool, &ctx.user_scope()).await?;
         if let Some(current) = recheck_credentials(&mut tx, &identifier, &credentials).await? {
             if current.status == "active"
-                && current.locked_until.is_none_or(|until| until <= OffsetDateTime::now_utc())
+                && current
+                    .locked_until
+                    .is_none_or(|until| until <= OffsetDateTime::now_utc())
                 && (!current.must_change_password
-                    || current.password_expires_at.is_some_and(|until| until > OffsetDateTime::now_utc()))
+                    || current
+                        .password_expires_at
+                        .is_some_and(|until| until > OffsetDateTime::now_utc()))
             {
                 record_login_result(&mut tx, &state, ctx.user_id, false).await?;
             }

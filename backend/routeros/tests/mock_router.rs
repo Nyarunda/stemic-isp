@@ -10,7 +10,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 fn config(router: &MockRouter) -> RouterConfig {
-    RouterConfig::new(router.addr(), USER, Password::new(PASSWORD))
+    RouterConfig::insecure_plaintext(router.addr(), USER, Password::new(PASSWORD))
 }
 
 #[tokio::test]
@@ -218,7 +218,11 @@ async fn unreachable_router_backs_off_exponentially() {
         .local_addr()
         .unwrap()
         .port();
-    let mut cfg = RouterConfig::new(format!("127.0.0.1:{port}"), USER, Password::new(PASSWORD));
+    let mut cfg = RouterConfig::insecure_plaintext(
+        format!("127.0.0.1:{port}"),
+        USER,
+        Password::new(PASSWORD),
+    );
     cfg.connect_timeout = Duration::from_millis(500);
     let router = Router::new(cfg);
     let cmd = Command::new("/system/resource/print").unwrap();
@@ -246,4 +250,30 @@ async fn row_limit_protects_memory() {
         .execute(&Command::new("/system/resource/print").unwrap())
         .await
         .is_ok());
+}
+
+#[tokio::test]
+async fn capabilities_are_discovered_once_and_cached() {
+    let mock = MockRouter::start(MockOptions {
+        interfaces: 12,
+        ..MockOptions::default()
+    })
+    .await;
+    let router = Router::new(config(&mock));
+    let caps = router.capabilities().await.unwrap();
+    assert_eq!(caps.board_name, "hAP ax^2");
+    assert_eq!(caps.model.as_deref(), Some("C52iG-5HaxD2HaxD"));
+    assert_eq!(caps.version, isp_routeros::Version::new(7, 16, 2));
+    assert_eq!(caps.wifi, isp_routeros::WifiStack::Wifi);
+    assert!(caps.has_rest_api());
+    assert!(!caps.has_containers());
+    assert_eq!(caps.interfaces.get("ether"), Some(&9));
+    assert_eq!(caps.interfaces.get("wlan"), Some(&3));
+    let commands = mock.stats.commands.load(Ordering::SeqCst);
+    // Served from cache: no further commands reach the router.
+    router.capabilities().await.unwrap();
+    assert_eq!(mock.stats.commands.load(Ordering::SeqCst), commands);
+    router.refresh_capabilities().await;
+    router.capabilities().await.unwrap();
+    assert!(mock.stats.commands.load(Ordering::SeqCst) > commands);
 }

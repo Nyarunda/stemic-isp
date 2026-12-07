@@ -12,8 +12,8 @@ use std::net::SocketAddr;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::io::{AsyncReadExt, AsyncWriteExt, WriteHalf};
-use tokio::net::{TcpListener, TcpStream};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::net::TcpListener;
 use tokio::sync::{oneshot, Mutex};
 
 pub const USER: &str = "api-user";
@@ -24,6 +24,8 @@ const CHALLENGE: &str = "0f1e2d3c4b5a69788796a5b4c3d2e1f0";
 pub struct MockOptions {
     pub legacy_login: bool,
     pub interfaces: usize,
+    /// Serve API-SSL with this configuration instead of the plain API.
+    pub tls: Option<Arc<rustls::ServerConfig>>,
 }
 
 impl Default for MockOptions {
@@ -31,8 +33,30 @@ impl Default for MockOptions {
         Self {
             legacy_login: false,
             interfaces: 8,
+            tls: None,
         }
     }
+}
+
+/// The test router certificate (`tests/tls/router.pem`, for `localhost` and
+/// `127.0.0.1`, signed by `tests/tls/ca.pem`). Test-only key material.
+#[allow(deprecated)] // ring provider; see `isp_routeros::tls`
+pub fn test_tls_config() -> Arc<rustls::ServerConfig> {
+    use rustls::pki_types::pem::PemObject;
+    use rustls::pki_types::{CertificateDer, PrivateKeyDer};
+    let certs = CertificateDer::pem_slice_iter(include_bytes!("../tls/router.pem"))
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
+    let key = PrivateKeyDer::from_pem_slice(include_bytes!("../tls/router.key")).unwrap();
+    let config = rustls::ServerConfig::builder_with_provider(Arc::new(
+        rustls::crypto::ring::default_provider(),
+    ))
+    .with_safe_default_protocol_versions()
+    .unwrap()
+    .with_no_client_auth()
+    .with_single_cert(certs, key)
+    .unwrap();
+    Arc::new(config)
 }
 
 #[derive(Default)]
@@ -43,6 +67,8 @@ pub struct Stats {
     pub in_flight: AtomicUsize,
     pub max_in_flight: AtomicUsize,
     pub cancels: AtomicUsize,
+    pub tls_handshakes: AtomicUsize,
+    pub tls_failures: AtomicUsize,
 }
 
 pub struct MockRouter {
@@ -59,7 +85,23 @@ impl MockRouter {
         tokio::spawn(async move {
             while let Ok((socket, _)) = listener.accept().await {
                 shared.connections.fetch_add(1, Ordering::SeqCst);
-                tokio::spawn(session(socket, options.clone(), shared.clone()));
+                let options = options.clone();
+                let stats = shared.clone();
+                tokio::spawn(async move {
+                    match options.tls.clone() {
+                        None => session(socket, options, stats).await,
+                        Some(config) => {
+                            let conn = rustls::ServerConnection::new(config).unwrap();
+                            let mut tls = isp_routeros::tls::TlsStream::new(socket, conn);
+                            if tls.handshake().await.is_ok() {
+                                stats.tls_handshakes.fetch_add(1, Ordering::SeqCst);
+                                session(tls, options, stats).await;
+                            } else {
+                                stats.tls_failures.fetch_add(1, Ordering::SeqCst);
+                            }
+                        }
+                    }
+                });
             }
         });
         Self { address, stats }
@@ -70,12 +112,14 @@ impl MockRouter {
     }
 }
 
-type Writer = Arc<Mutex<WriteHalf<TcpStream>>>;
+type Writer = Arc<Mutex<Box<dyn AsyncWrite + Send + Unpin>>>;
 
 async fn reply(writer: &Writer, words: &[String]) {
     let mut wire = Vec::new();
     encode_sentence(words, &mut wire);
-    let _ = writer.lock().await.write_all(&wire).await;
+    let mut writer = writer.lock().await;
+    let _ = writer.write_all(&wire).await;
+    let _ = writer.flush().await;
 }
 
 fn s(text: &str) -> String {
@@ -101,9 +145,12 @@ fn word_with(words: &Words, prefix: &[u8]) -> Option<String> {
         .map(|v| String::from_utf8_lossy(v).into_owned())
 }
 
-async fn session(socket: TcpStream, options: MockOptions, stats: Arc<Stats>) {
+async fn session<S>(socket: S, options: MockOptions, stats: Arc<Stats>)
+where
+    S: AsyncRead + AsyncWrite + Send + Unpin + 'static,
+{
     let (mut reader, writer) = tokio::io::split(socket);
-    let writer: Writer = Arc::new(Mutex::new(writer));
+    let writer: Writer = Arc::new(Mutex::new(Box::new(writer)));
     let mut decoder = Decoder::default();
     let mut buf = vec![0_u8; 8192];
     let mut logged_in = false;
@@ -194,7 +241,11 @@ async fn session(socket: TcpStream, options: MockOptions, stats: Arc<Stats>) {
                         s("=board-name=hAP ax^2"),
                         s("=version=7.16.2 (stable)"),
                         s("=architecture-name=arm64"),
+                        s("=cpu=ARM64"),
                         s("=cpu-count=4"),
+                        s("=cpu-frequency=864"),
+                        s("=total-hdd-space=134217728"),
+                        s("=free-hdd-space=100000000"),
                         s("=cpu-load=3"),
                         s("=free-memory=850000000"),
                         s("=total-memory=1073741824"),
@@ -202,6 +253,39 @@ async fn session(socket: TcpStream, options: MockOptions, stats: Arc<Stats>) {
                     ]),
                 )
                 .await;
+                reply(&writer, &tagged(vec![s("!done")])).await;
+            }
+            "/system/routerboard/print" => {
+                reply(
+                    &writer,
+                    &tagged(vec![
+                        s("!re"),
+                        s("=routerboard=true"),
+                        s("=model=C52iG-5HaxD2HaxD"),
+                        s("=serial-number=HE0123ABC"),
+                        s("=current-firmware=7.16.2"),
+                    ]),
+                )
+                .await;
+                reply(&writer, &tagged(vec![s("!done")])).await;
+            }
+            "/system/package/print" => {
+                for (name, disabled) in [
+                    ("routeros", "false"),
+                    ("wifi-qcom", "false"),
+                    ("container", "true"),
+                ] {
+                    reply(
+                        &writer,
+                        &tagged(vec![
+                            s("!re"),
+                            format!("=name={name}"),
+                            s("=version=7.16.2"),
+                            format!("=disabled={disabled}"),
+                        ]),
+                    )
+                    .await;
+                }
                 reply(&writer, &tagged(vec![s("!done")])).await;
             }
             "/interface/print" => {

@@ -425,15 +425,13 @@ async fn isp_staff_sign_in_with_their_mobile_number() {
     );
 }
 
-
 #[tokio::test]
 async fn stale_password_snapshot_cannot_survive_a_reset() {
     let Some(app) = common::setup().await else {
         return;
     };
     let admin = app.platform_session().await;
-    let (id, username, old_cookie) =
-        onboard_staff(&app, &admin, &["platform.tenants.read"]).await;
+    let (id, username, old_cookie) = onboard_staff(&app, &admin, &["platform.tenants.read"]).await;
     let user_id: uuid::Uuid = id.parse().unwrap();
 
     // Capture the credential which a login or password-change request might
@@ -473,17 +471,21 @@ async fn stale_password_snapshot_cannot_survive_a_reset() {
     let (status, cookie, _) = sign_in(&app, &username, temporary).await;
     assert_eq!(status, StatusCode::OK);
     let cookie = cookie.unwrap();
-    let session_id: uuid::Uuid = sqlx::query_scalar(
-        "SELECT id FROM isp.sessions WHERE user_id=$1 AND revoked_at IS NULL",
-    )
-    .bind(user_id)
-    .fetch_one(&app.app_pool)
-    .await
-    .unwrap();
+    let session_id: uuid::Uuid =
+        sqlx::query_scalar("SELECT id FROM isp.sessions WHERE user_id=$1 AND revoked_at IS NULL")
+            .bind(user_id)
+            .fetch_one(&app.app_pool)
+            .await
+            .unwrap();
 
     // Even with a valid current session, the old observed hash cannot
     // overwrite the new password. No new hash or session is created.
-    let replacement = app.state.hasher.hash("another long password".into()).await.unwrap();
+    let replacement = app
+        .state
+        .hasher
+        .hash("another long password".into())
+        .await
+        .unwrap();
     let mut tx = isp_api::db::begin_scoped(&app.app_pool, &isp_api::db::Scope::user(user_id))
         .await
         .unwrap();
@@ -504,7 +506,10 @@ async fn stale_password_snapshot_cannot_survive_a_reset() {
         .execute(&app.migrator_pool)
         .await
         .unwrap();
-    assert_eq!(app.get("/api/auth/me", &cookie).await.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        app.get("/api/auth/me", &cookie).await.status,
+        StatusCode::UNAUTHORIZED
+    );
     let change = app
         .post(
             "/api/auth/password",
@@ -565,7 +570,16 @@ async fn concurrent_first_password_changes_have_one_winner() {
         (&b, &a, password_b)
     };
     assert_eq!(app.get("/api/auth/me", winner).await.status, StatusCode::OK);
-    assert_eq!(app.get("/api/auth/me", loser).await.status, StatusCode::UNAUTHORIZED);
-    assert_eq!(sign_in(&app, &username, temp).await.0, StatusCode::UNAUTHORIZED);
-    assert_eq!(sign_in(&app, &username, winner_password).await.0, StatusCode::OK);
+    assert_eq!(
+        app.get("/api/auth/me", loser).await.status,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        sign_in(&app, &username, temp).await.0,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        sign_in(&app, &username, winner_password).await.0,
+        StatusCode::OK
+    );
 }
