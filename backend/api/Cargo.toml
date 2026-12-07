@@ -12,3 +12,6 @@ sqlx = { version = "0.8.6", default-features = false, features = ["postgres", "r
 dotenvy = "0.15"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+[lints]
+workspace = true

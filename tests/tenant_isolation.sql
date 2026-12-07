@@ -31,5 +31,31 @@ DO $$ BEGIN
         RAISE EXCEPTION 'Tenant B isolation failed';
     END IF;
 END $$;
+-- A malformed or empty tenant id must match nothing, not raise an error.
+SELECT set_config('app.tenant_id', 'not-a-uuid', true);
+DO $$ BEGIN
+    IF (SELECT count(*) FROM isp.tenants) <> 0 THEN
+        RAISE EXCEPTION 'Malformed tenant id returned tenants';
+    END IF;
+END $$;
+SELECT set_config('app.tenant_id', '', true);
+DO $$ BEGIN
+    IF (SELECT count(*) FROM isp.tenants) <> 0 THEN
+        RAISE EXCEPTION 'Empty tenant id returned tenants';
+    END IF;
+END $$;
 ROLLBACK;
+
+-- Transaction-local tenant context must not survive COMMIT (pooled
+-- connections would otherwise carry one tenant's context into the next request).
+BEGIN;
+SET LOCAL ROLE isp_app;
+SELECT set_config('app.tenant_id', 'e8c0c3b0-c789-4a44-a4d9-9fa7ae529a01', true);
+COMMIT;
+DO $$ BEGIN
+    IF coalesce(current_setting('app.tenant_id', true), '') <> '' THEN
+        RAISE EXCEPTION 'Transaction-local tenant context leaked past COMMIT';
+    END IF;
+END $$;
+
 SELECT 'PASS: initial tenant RLS smoke test' AS result;

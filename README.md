@@ -75,6 +75,15 @@ Inspect the staged files to ensure `.env` is not included. Choose a private remo
 
 The initial SQL is applied by the PostgreSQL image on creation of an empty data volume. It is not an upgrade runner for an existing database. `docker compose down` preserves data; do not use `down -v` unless you explicitly intend to delete this disposable development database. An authenticated tenant transaction helper, migration runner, database audit and posting engine, identity, role/permission tables, and login/MFA are the next Phase 1 increment. No public endpoint currently reads tenant records or accepts payments. A compromised application DB session could set its own tenant context; RLS is defense in depth, not authentication. The current schema must evolve via reviewed migrations before production.
 
+## Continuous integration
+
+`.github/workflows/ci.yml` runs on every push to `main` and every pull request:
+
+- **backend:** `cargo fmt --check`, `cargo clippy -D warnings`, `cargo test`, then applies all migrations to a PostgreSQL 17 service as `isp_owner`, runs `tests/tenant_isolation.sql`, and starts the API to check `/health/live`, `/health/ready` and a clean SIGTERM shutdown.
+- **frontend:** `npm install` and `npm run build` (vue-tsc type-check plus Vite build).
+
+The Rust toolchain is pinned in `rust-toolchain.toml`; rustup installs it automatically. Workspace lints forbid `unsafe` code in every crate.
+
 ## Verification status
 
 The source archive was generated and statically inspected. Rust, PostgreSQL server, Docker and frontend dependencies were not available in the generation environment, so compilation, integration tests and browser runtime behavior must be verified locally. No benchmark or production security claims are made.
