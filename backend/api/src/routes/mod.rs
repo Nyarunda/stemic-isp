@@ -2,6 +2,7 @@ pub mod auth;
 pub mod health;
 pub mod invitations;
 pub mod journal;
+pub mod phone;
 pub mod platform;
 pub mod platform_staff;
 pub mod platform_support;

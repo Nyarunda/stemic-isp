@@ -15,14 +15,15 @@ pub mod middleware;
 pub mod outbox;
 pub mod routes;
 pub mod secrets_store;
+pub mod sms;
 pub mod state;
 
 use axum::routing::{get, patch, post, put};
 use axum::{middleware as axum_middleware, Extension, Router};
 
 use crate::routes::{
-    auth as auth_routes, health, invitations, journal as journal_routes, platform, platform_staff,
-    platform_support, routers, tenant, wireguard,
+    auth as auth_routes, health, invitations, journal as journal_routes, phone, platform,
+    platform_staff, platform_support, routers, tenant, wireguard,
 };
 use crate::state::AppState;
 
@@ -65,6 +66,8 @@ pub fn app(state: AppState) -> Router {
         .route("/auth/mfa/verify", post(auth_routes::mfa_verify))
         .route("/auth/password", post(auth_routes::change_password))
         .route("/auth/profile", patch(auth_routes::update_profile))
+        .route("/auth/phone/code", post(phone::send_code))
+        .route("/auth/phone/verify", post(phone::verify_code))
         .route("/platform/tenants", get(platform::list_tenants))
         .route(
             "/platform/tenants/{id}/members",

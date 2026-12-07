@@ -29,6 +29,8 @@ pub struct Config {
     pub invitation_manual_delivery: bool,
     pub invitation_mail_from: Option<String>,
     pub invitation_sendmail_path: String,
+    /// SMS sending; off unless `SMS_ENABLED=true`.
+    pub sms: crate::sms::SmsConfig,
 }
 
 impl fmt::Debug for Config {
@@ -89,6 +91,7 @@ impl Config {
             .filter(|value| !value.is_empty());
         let invitation_sendmail_path =
             env::var("INVITATION_SENDMAIL_PATH").unwrap_or_else(|_| "/usr/sbin/sendmail".into());
+        let sms = crate::sms::SmsConfig::from_env().map_err(ConfigError::Invalid)?;
         let bind = env::var("API_BIND").unwrap_or_else(|_| "127.0.0.1:8080".into());
         let loopback_bind = bind
             .parse::<std::net::SocketAddr>()
@@ -119,6 +122,7 @@ impl Config {
             invitation_manual_delivery,
             invitation_mail_from,
             invitation_sendmail_path,
+            sms,
             session_idle: Duration::minutes(optional_number("SESSION_IDLE_MINUTES", 30_i64)?),
             session_absolute: Duration::hours(optional_number("SESSION_ABSOLUTE_HOURS", 12_i64)?),
             max_failed_logins: optional_number("MAX_FAILED_LOGINS", 5)?,
