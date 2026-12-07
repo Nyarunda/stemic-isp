@@ -3,6 +3,7 @@
 #![forbid(unsafe_code)]
 
 pub mod gateway;
+pub mod provisioning;
 pub mod wireguard;
 
 /// Every permission the platform checks. Must match `isp.permissions`
