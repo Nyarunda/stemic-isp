@@ -4,6 +4,11 @@ on:
   push:
     branches: [main, "phase-*/**"]
   pull_request:
+  workflow_dispatch:
+    inputs:
+      soak_minutes:
+        description: Steady-load minutes for the soak job (30-60 for a full run)
+        default: "30"
 
 permissions:
   contents: read
@@ -264,3 +269,88 @@ jobs:
         run: npm run build
       - name: Dependency vulnerability scan
         run: npm audit --audit-level=high
+
+  soak:
+    name: Sustained load, abuse and recovery
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    services:
+      db:
+        image: postgres:17
+        env:
+          POSTGRES_DB: isp
+          POSTGRES_USER: isp_owner
+          POSTGRES_PASSWORD: ci_owner_only
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U isp_owner -d isp"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 12
+    env:
+      PGHOST: localhost
+      PGPORT: "5432"
+      PGPASSWORD: ci_owner_only
+      PGUSER: isp_owner
+      PGDATABASE: isp
+      DATABASE_URL: postgres://isp_app:ci_app_only@localhost:5432/isp
+      MIGRATION_DATABASE_URL: postgres://isp_migrator:ci_migrator_only@localhost:5432/isp
+      API_BIND: 127.0.0.1:8080
+      APP_ORIGIN: http://127.0.0.1:5173
+      COOKIE_SECURE: "false"
+      ISP_MASTER_KEYS: "1:Q0ktb25seS1tYXN0ZXIta2V5LW5vdC1mb3ItcHJvZCE="
+      ISP_ACTIVE_MASTER_KEY: "1"
+      # The soak script acts as a local reverse proxy to simulate many clients.
+      TRUSTED_PROXIES: 127.0.0.1
+      DB_MAX_CONNECTIONS: "16"
+      PASSWORD_HASH_CONCURRENCY: "4"
+      RUST_LOG: warn
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install pinned Rust toolchain (from rust-toolchain.toml)
+        run: rustup show active-toolchain || rustup toolchain install
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build release binaries
+        run: cargo build --release --locked -p isp-api
+
+      - name: Bootstrap and migrate
+        run: |
+          psql -v ON_ERROR_STOP=1 -v migrator_password=ci_migrator_only -v app_password=ci_app_only \
+            -f infrastructure/postgres/bootstrap.sql
+          ./target/release/isp-migrate
+          ISP_ADMIN_PASSWORD='soak admin password 1' ./target/release/isp-migrate \
+            create-platform-admin --email soak@stemic.test --name Soak
+
+      - name: Soak test
+        env:
+          SOAK_MINUTES: ${{ inputs.soak_minutes || '3' }}
+        run: |
+          ./target/release/isp-api > api.log 2>&1 &
+          api=$!
+          for _ in $(seq 1 30); do curl -fsS http://127.0.0.1:8080/health/live >/dev/null && break; sleep 1; done
+          status=0
+          python3 scripts/soak.py --pid "$api" --email soak@stemic.test --password 'soak admin password 1' \
+            --minutes "$SOAK_MINUTES" --json soak.json || status=$?
+          kill -TERM "$api"
+          wait "$api" || { echo "::error::API did not shut down cleanly"; status=1; }
+          echo "::group::API warnings and errors"
+          grep -c "pool exhausted" api.log || true
+          grep -v "pool exhausted" api.log | tail -50
+          echo "::endgroup::"
+          if grep -qi "panicked" api.log; then echo "::error::API panicked"; status=1; fi
+          python3 -c "import json; s=json.load(open('soak.json')); [s['phases'].get(p,{}).pop('samples',None) for p in s['phases']]; print(json.dumps(s, indent=1))"
+          exit $status
+
+      - name: Keep soak results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: soak-results
+          path: |
+            soak.json
+            api.log
+          if-no-files-found: ignore
