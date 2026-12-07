@@ -147,8 +147,14 @@ mod tests {
         assert_eq!(settings.gateway_endpoint(), gateway.endpoint());
         assert_eq!(settings.gateway_allowed_address().address(), GATEWAY_IP);
         assert_eq!(settings.gateway_allowed_address().prefix_len(), 32);
-        assert_eq!(settings.route_destination(), settings.gateway_allowed_address());
-        assert_eq!(settings.management_source(), settings.gateway_allowed_address());
+        assert_eq!(
+            settings.route_destination(),
+            settings.gateway_allowed_address()
+        );
+        assert_eq!(
+            settings.management_source(),
+            settings.gateway_allowed_address()
+        );
         assert_eq!(settings.api_ssl_port(), 8729);
         assert_eq!(settings.persistent_keepalive_seconds(), 25);
     }
