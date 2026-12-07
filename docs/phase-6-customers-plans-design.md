@@ -1,7 +1,7 @@
 # Phase 6A: customers and service plans (design for approval)
 
-Status: **design only. No code or migration in this PR.** It asks for the
-decisions in "Decisions needed" before anything is built. It follows the
+Status: **design only. No code or migration in this PR.** The six open
+questions were answered on 7 December 2026 (see "Decisions"). It follows the
 billing rules already recorded in `docs/decisions.md` and does not change them.
 
 ## Purpose and scope
@@ -10,7 +10,8 @@ The platform can register routers and manage staff, but an ISP cannot yet
 record who its customers are or what it sells. This increment adds exactly
 that, and nothing that touches money or routers:
 
-- **Included (6A):** customer records, service plans, staff screens and API,
+- **Included (6A):** customer records, service plans (PPPoE and hotspot), a
+  per-ISP setup choosing which services it sells, staff screens and API,
   customer account numbers, audit.
 - **Not included:** subscriptions and invoices (6B), M-Pesa payments (6C),
   hotspot vouchers and the customer portal (6D), RADIUS or router
@@ -25,6 +26,16 @@ All tables are tenant-owned: `tenant_id` first in every key, composite
 foreign keys, RLS enabled and forced, policies on `isp.current_tenant_id()`,
 column-level `UPDATE` grants, no `DELETE` grant. Same pattern as `routers`.
 
+### `isp.service_settings` (setup-based)
+
+One row per ISP, written by owner or admin. `pppoe_enabled` and
+`hotspot_enabled` start **off**; the ISP turns on what it sells in a setup
+screen. Plans of a disabled kind cannot be created, and existing ones stay
+stored but are hidden in the UI and refuse new customers or sales in later
+phases. Switching a service off never deletes anything. Later phases add
+their own switches here (for example, customer SMS notices, which also stay
+off until the ISP enables them and the platform has SMS turned on).
+
 ### `isp.service_plans`
 
 | Column | Rule |
@@ -33,7 +44,7 @@ column-level `UPDATE` grants, no `DELETE` grant. Same pattern as `routers`.
 | `name` | 1–100 chars, unique per ISP among live plans (case-insensitive) |
 | `kind` | `pppoe` or `hotspot` |
 | `price_minor` | bigint ≥ 0, KES minor units (cents). Never a float |
-| `period_days` | pppoe only: billing period length in days (see decision 1) |
+| `period_months` | pppoe only: billing period in calendar months, 1–12 (see Decisions) |
 | `duration_minutes` | hotspot only: purchased access time |
 | `down_kbps`, `up_kbps` | integers 64 to 10,000,000 |
 | `data_cap_mb` | optional; the Fair Use Policy (FUP) threshold per period |
@@ -42,7 +53,7 @@ column-level `UPDATE` grants, no `DELETE` grant. Same pattern as `routers`.
 | `grace_down_kbps`, `grace_up_kbps` | optional reduced speed during grace; empty means full speed |
 | `revision`, `retired_at`, `created_by`, `created_at`, `updated_at` | as `routers` |
 
-`CHECK` constraints enforce that pppoe plans have `period_days` and no
+`CHECK` constraints enforce that pppoe plans have `period_months` and no
 `duration_minutes`, hotspot plans the reverse, and that FUP and grace speeds
 are lower than the plan speed. Grace is per plan, as decided; the ISP-wide
 default is a setting that pre-fills new plans, not a runtime fallback.
@@ -91,14 +102,19 @@ safe against typos and guessing:
 ## Permissions
 
 New: `customers.read`, `customers.manage`, `plans.read`, `plans.manage`.
+Service setup uses the existing `tenant.manage`.
 
-| Role | Customers | Plans |
-| --- | --- | --- |
-| owner, admin | read, manage | read, manage |
-| finance | read | read |
-| support | read, manage | read |
-| technician | read | read |
-| viewer | read | read |
+| Role | Customers | Plans | Service setup |
+| --- | --- | --- | --- |
+| owner, admin | read, write | read, write | change |
+| finance | read | read | view |
+| support | read | read | view |
+| technician | read | read | view |
+| viewer | read | read | view |
+
+Only owner and admin write. Support, finance, technician and viewer are
+read-only (decided 7 December 2026). Per-role changes later are a data change
+to `role_permissions`, not a code change.
 
 Customer names and phone numbers are personal data (Kenya Data Protection Act,
 2019). Reads are tenant-scoped; list and detail views are audited only on
@@ -152,21 +168,22 @@ grace per plan, hotspot time starting at payment, and every invoice posting to
 the journal. 6C M-Pesa Paybill (mock only until you approve real payments).
 6D vouchers and the customer portal.
 
-## Decisions needed
+## Decisions (answered 7 December 2026)
 
-1. **PPPoE period length:** calendar month (renews on the same day each month,
-   short months handled) or a fixed number of days (30)? The design allows
-   `period_days` either way; calendar month needs a different column. Which
-   do your customers expect?
-2. **Customer identity:** is a phone number required and unique per ISP
-   enough, or does OxyWiFi need a national ID number or a second contact?
-   The design stores no ID number (data minimisation); say if you need one.
-3. **Account number format:** 7 digits with check digit as above, or do you
-   want a prefix per ISP, or a format the ISP chooses?
-4. **Customer deletion:** the design never deletes, only closes. If a person
-   asks for erasure, we anonymise name, phone, email, notes and site on the
-   closed record and keep the account number and financial links. Acceptable?
-5. **Roles:** support can create and edit customers but not plans, finance can
-   read but not edit customers. Right for OxyWiFi?
-6. **Hotspot plans in 6A:** include now (they are only definitions) or only
-   PPPoE first? Including them costs nothing and avoids a later migration.
+1. **PPPoE period: calendar month.** A period renews on the same day of the
+   next month; a start on the 31st renews on the last day of shorter months
+   and returns to the 31st afterwards (the anchor day is kept, not drifted).
+   Plans store `period_months`. Rules for when a period starts are 6B.
+2. **Customer identity: mobile number is enough.** No national ID or second
+   contact is stored. The phone is required, in international form, and
+   unique per ISP among live customers.
+3. **Account number: 7 digits with a check digit**, as above.
+4. **Erasure:** close the customer and blank name, phone, email, notes and
+   site; keep the account number and financial links.
+5. **Roles: only owner and admin write.** Everyone else reads.
+6. **Hotspot plans are included now, and services are setup-based:** each ISP
+   turns PPPoE and hotspot on or off in setup, as in `isp.service_settings`.
+
+Still open for 6B (not needed to build 6A): what a customer pays when a
+plan's price changes mid-period (the design keeps the old price until the
+period ends), and whether suspended customers can still pay and renew.
