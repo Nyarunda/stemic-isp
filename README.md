@@ -1,89 +1,85 @@
-# ISP Platform — Phase 1A
+# Stemic ISP
 
-First development increment based on the 6 December 2026 Feature Specification (3) and the updated Billing System design. Temporary repository name: `isp-platform`. This is a local development scaffold, not a production system or a complete Phase 1.
+ISP billing and network management platform: Rust backend, Vue 3 frontend, PostgreSQL. This repository is at **Phase 1B: secure platform foundation**. It has no billing integrations, router connections or C agents yet; those start in Phase 2.
 
 ## What is included
 
-- Rust workspace (`isp-api`, `isp-domain`), Axum API with liveness/readiness probes and bounded PostgreSQL pool.
-- PostgreSQL 17 local container, separate restricted application role, schema version 1 and tenant registry with forced row-level security (RLS).
-- SQL smoke test for no tenant context, tenant A/B isolation and lack of write privileges; test fixtures are rolled back.
-- Preliminary journal validation in integer minor units with six Rust unit tests.
-- Vue 3 + TypeScript/Vite local dashboard displaying actual health endpoint results, no continuous polling.
-- Design decisions and outstanding billing clarifications in `docs/decisions.md`.
+| Area | Implementation |
+|---|---|
+| Database roles | `isp_owner` (admin, bootstrap only), `isp_migrator` (owns the schema, runs migrations), `isp_app` (runtime; never superuser, never `BYPASSRLS`) |
+| Migrations | SQLx migrations (`migrations/`), applied by `isp-migrate`; existing Phase 1A databases are adopted automatically |
+| Tenant isolation | Row-level security on every tenant table, driven by transaction-local settings set only after the server validates the session and membership; tenant-aware composite foreign keys |
+| Identity | Users, fixed roles (owner, admin, finance, support, technician, viewer), granular permissions, memberships |
+| Authentication | Argon2id passwords (bounded concurrency), lockout, 256-bit session tokens in HttpOnly SameSite=Strict cookies with only their hash stored, idle and absolute expiry, logout and revocation |
+| MFA | TOTP (RFC 6238) with encrypted secrets; required for owner and finance roles and for platform staff |
+| Authorization | Server-side permission checks per route; privilege-escalation guards; last-owner protection |
+| Audit | Append-only audit log (UPDATE, DELETE and TRUNCATE rejected in the database) |
+| Financial journal | Integer minor units; balanced at COMMIT; immutable; idempotency key per ISP; single reversal per entry |
+| Outbox | Transactional outbox with an idempotent relay (`FOR UPDATE SKIP LOCKED`, `processed_events`) |
+| Secrets | Envelope encryption (AES-256-GCM): per-ISP data keys wrapped by versioned master keys; master-key rotation |
+| Frontend | Studio Admin design system, app shell, sign-in, two-step sign-in, staff and roles, audit log, journal, credentials, platform ISP list |
+| CI | fmt, clippy, unit and integration tests on PostgreSQL 17, fresh install and Phase 1A upgrade tests, SQL isolation test, API smoke test with baseline measurements, cargo-audit and npm audit, locked installs |
 
-## Windows PowerShell — run from the extracted repository root
+## Run locally (Windows PowerShell, from the repository root)
 
-Prerequisites: Git, current stable Rust (rustup), Node 22.12+ or 24 LTS, Docker Desktop running Linux containers. Rust on Windows may require Visual Studio Build Tools with the Desktop development with C++ workload. Use your existing tooling if installed. No real router or M-Pesa credentials are needed.
+Prerequisites: Git, Rust via rustup (the pinned toolchain installs automatically), Node 22.12+ or 24, Docker Desktop with Linux containers.
 
 ```powershell
-rustc --version
-cargo --version
-node --version
-npm --version
-docker compose version
 Copy-Item .env.example .env
-docker compose up -d db
-docker compose ps
+docker compose up -d db          # creates roles and the isp schema on first start
+cargo run --bin isp-migrate      # applies migrations as isp_migrator
+
+# First platform admin (password from the environment, never the command line)
+$env:ISP_ADMIN_PASSWORD = 'choose a long password'
+cargo run --bin isp-migrate -- create-platform-admin --email you@stemic.co.ke --name "Your Name"
+Remove-Item Env:ISP_ADMIN_PASSWORD
+
+cargo run --bin isp-api          # http://127.0.0.1:8080
 ```
 
-Wait for `db` to be healthy. The local database uses port 55432 (not the default 5432). If you change the development password or port in `.env`, update `DATABASE_URL` consistently. The passwords in `.env.example` are intentionally local-only. The database owner is a local container administrator; the API must always use `isp_app`.
-
-Terminal 1, repository root:
-
-```powershell
-cargo fmt --all
-cargo test --workspace
-cargo clippy --workspace --all-targets -- -D warnings
-cargo run -p isp-api
-```
-
-Terminal 2, repository root:
-
-```powershell
-Invoke-RestMethod http://127.0.0.1:8080/health/live
-Invoke-RestMethod http://127.0.0.1:8080/health/ready
-Get-Content tests/tenant_isolation.sql -Raw | docker compose exec -T db psql -U isp_owner -d isp -v ON_ERROR_STOP=1
-```
-
-Expected: `status: ok`, `status: ready`, and `PASS: initial tenant RLS smoke test`. These are expected outputs, not results already observed. If readiness returns HTTP 503, inspect `docker compose logs db`, check `.env`, and verify the database is healthy. Test degraded mode by stopping only this project's database: liveness should remain 200; readiness should return 503; `docker compose start db` should restore readiness.
-
-Terminal 3, repository root:
+In a second terminal:
 
 ```powershell
 cd frontend
-npm install
-npm run build
-npm run dev
+npm ci
+npm run dev                      # http://127.0.0.1:5173
 ```
 
-Open http://127.0.0.1:5173. The dashboard calls the Rust API through the Vite development proxy. Both services should show Healthy. No production SPA reverse proxy or authentication is included yet.
+Sign in as the platform admin, set up two-step sign-in, then create an ISP under **ISP organisations**. Sign in as that ISP's owner to manage staff, the journal and credentials.
 
-## Initial commit
+### Upgrading a Phase 1A development database
 
-After local tests pass, commit `Cargo.lock` and `frontend/package-lock.json` generated by the first installs (not included in this initial archive). From repository root:
+A database created by the Phase 1A Docker init script keeps its data. Run the bootstrap once as the admin, then migrate:
 
 ```powershell
-git init -b main
-git add .
-git status --short
-git commit -m "chore: initialize Rust Vue ISP platform foundation"
+Get-Content infrastructure/postgres/bootstrap.sql -Raw |
+  docker compose exec -T db psql -U isp_owner -d isp -v ON_ERROR_STOP=1 `
+    -v migrator_password=local_migrator_only_change_me -v app_password=local_app_only_change_me
+cargo run --bin isp-migrate
 ```
 
-Inspect the staged files to ensure `.env` is not included. Choose a private remote repository before pushing. No remote has been created or changed by this starter.
+`isp-migrate` records the versions the database already has (`baseline: recorded existing migration 1`, `2`) and applies the rest.
 
-## Boundaries and next gate
+## Tests
 
-The initial SQL is applied by the PostgreSQL image on creation of an empty data volume. It is not an upgrade runner for an existing database. `docker compose down` preserves data; do not use `down -v` unless you explicitly intend to delete this disposable development database. An authenticated tenant transaction helper, migration runner, database audit and posting engine, identity, role/permission tables, and login/MFA are the next Phase 1 increment. No public endpoint currently reads tenant records or accepts payments. A compromised application DB session could set its own tenant context; RLS is defense in depth, not authentication. The current schema must evolve via reviewed migrations before production.
+```powershell
+cargo fmt --all --check
+cargo clippy --workspace --all-targets --locked -- -D warnings
+cargo test --workspace --locked
+```
 
-## Continuous integration
+Integration tests run against a migrated database when `TEST_DATABASE_URL` (as `isp_app`) and `TEST_MIGRATION_URL` (as `isp_migrator`) are set; otherwise they print `skipping` and pass. CI always sets them. The SQL isolation test:
 
-`.github/workflows/ci.yml` runs on every push to `main` and every pull request:
+```powershell
+Get-Content tests/tenant_isolation.sql -Raw | docker compose exec -T db psql -U isp_owner -d isp -v ON_ERROR_STOP=1
+```
 
-- **backend:** `cargo fmt --check`, `cargo clippy -D warnings`, `cargo test`, then applies all migrations to a PostgreSQL 17 service as `isp_owner`, runs `tests/tenant_isolation.sql`, and starts the API to check `/health/live`, `/health/ready` and a clean SIGTERM shutdown.
-- **frontend:** `npm install` and `npm run build` (vue-tsc type-check plus Vite build).
+## Security model in brief
 
-The Rust toolchain is pinned in `rust-toolchain.toml`; rustup installs it automatically. Workspace lints forbid `unsafe` code in every crate.
+- The browser never chooses the tenant. The active ISP is stored on the server-side session and is set only after membership is verified; every request reloads it from the database.
+- Each request sets `app.user_id`, `app.tenant_id` and `app.platform_staff` transaction-locally in one round trip. Row-level security policies read only these settings, so a pooled connection never carries one request's identity into the next.
+- RLS is defence in depth, not authentication: route handlers check permissions first.
+- Password hashes and MFA secrets cannot be read by the runtime role; narrow `SECURITY DEFINER` functions return one account at a time for sign-in.
+- Logs and audit records never contain passwords, tokens, MFA codes or secret values.
 
-## Verification status
-
-The source archive was generated and statically inspected. Rust, PostgreSQL server, Docker and frontend dependencies were not available in the generation environment, so compilation, integration tests and browser runtime behavior must be verified locally. No benchmark or production security claims are made.
+See `docs/decisions.md` for decisions and known limitations.
