@@ -30,7 +30,7 @@ across tenants require isolated routing; no direct host dialing.
 Username and password are encrypted together using the existing per-ISP
 envelope encryption and associated data, in a reserved router.<UUID>
 secret. The FK prevents a router referencing another tenant's credential.
-Generic credential APIs cannot overwrite these names or list them.
+Generic credential APIs cannot overwrite or list canonical router.<UUID> names. Existing generic names such as router.main continue to work; any pre-existing canonical UUID names need operator review before migration.
 Concurrent first-key creation is serialized. No API returns the username,
 password, ciphertext or secret reference. Endpoint/pin changes require
 fresh credentials; metadata edits cannot redirect a stored password.
