@@ -330,7 +330,7 @@ mod tests {
 
     #[test]
     fn tax_modes_split_exactly() {
-        let a = tax_none(1_000_00).unwrap();
+        let a = tax_none(100_000).unwrap();
         assert_eq!(
             (a.net_minor, a.tax_minor, a.gross_minor),
             (100_000, 0, 100_000)
