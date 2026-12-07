@@ -341,7 +341,7 @@ pub async fn put_secret(
     Json(request): Json<PutSecretRequest>,
 ) -> ApiResult<StatusCode> {
     let tenant = ctx.require_tenant(Permission::SecretsManage)?;
-    if name.starts_with("router.") {
+    if secrets_store::is_router_secret(&name) {
         return Err(ApiError::Forbidden);
     }
     let mut tx = db::begin_scoped(&state.pool, &ctx.tenant_scope(tenant)).await?;
