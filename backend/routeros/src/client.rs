@@ -122,7 +122,7 @@ const BASE_BACKOFF: Duration = Duration::from_secs(1);
 const MAX_BACKOFF: Duration = Duration::from_secs(60);
 const AUTH_BACKOFF: Duration = Duration::from_secs(300);
 
-fn backoff_for(failures: u32, error: &Error) -> Duration {
+pub(crate) fn backoff_for(failures: u32, error: &Error) -> Duration {
     if matches!(
         error,
         Error::AuthenticationFailed | Error::LegacyLoginRefused

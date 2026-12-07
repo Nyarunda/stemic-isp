@@ -828,8 +828,11 @@ version = "0.1.0"
 name = "isp-routeros"
 version = "0.1.0"
 dependencies = [
+ "base64",
+ "httparse",
  "md-5",
  "rustls",
+ "serde_json",
  "sha2",
  "thiserror",
  "tokio",

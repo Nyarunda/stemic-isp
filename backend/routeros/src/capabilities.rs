@@ -199,30 +199,32 @@ pub fn from_rows(
     })
 }
 
+/// Properties requested by discovery, shared by the binary and REST paths.
+pub(crate) const RESOURCE_PROPERTIES: &[&str] = &[
+    "board-name",
+    "version",
+    "architecture-name",
+    "cpu",
+    "cpu-count",
+    "cpu-frequency",
+    "total-memory",
+    "free-memory",
+    "total-hdd-space",
+    "free-hdd-space",
+    "uptime",
+];
+pub(crate) const ROUTERBOARD_PROPERTIES: &[&str] =
+    &["routerboard", "model", "serial-number", "current-firmware"];
+pub(crate) const PACKAGE_PROPERTIES: &[&str] = &["name", "version", "disabled"];
+pub(crate) const INTERFACE_PROPERTIES: &[&str] = &["type"];
+
 /// Runs the four read-only discovery commands on `connection`.
 pub async fn discover(connection: &Connection) -> Result<Capabilities> {
-    let resource_cmd = Command::new("/system/resource/print")?.proplist(&[
-        "board-name",
-        "version",
-        "architecture-name",
-        "cpu",
-        "cpu-count",
-        "cpu-frequency",
-        "total-memory",
-        "free-memory",
-        "total-hdd-space",
-        "free-hdd-space",
-        "uptime",
-    ])?;
-    let routerboard_cmd = Command::new("/system/routerboard/print")?.proplist(&[
-        "routerboard",
-        "model",
-        "serial-number",
-        "current-firmware",
-    ])?;
-    let packages_cmd =
-        Command::new("/system/package/print")?.proplist(&["name", "version", "disabled"])?;
-    let interfaces_cmd = Command::new("/interface/print")?.proplist(&["type"])?;
+    let resource_cmd = Command::new("/system/resource/print")?.proplist(RESOURCE_PROPERTIES)?;
+    let routerboard_cmd =
+        Command::new("/system/routerboard/print")?.proplist(ROUTERBOARD_PROPERTIES)?;
+    let packages_cmd = Command::new("/system/package/print")?.proplist(PACKAGE_PROPERTIES)?;
+    let interfaces_cmd = Command::new("/interface/print")?.proplist(INTERFACE_PROPERTIES)?;
 
     // Independent read-only commands run concurrently over the one session.
     let (resource, routerboard, packages, interfaces) = tokio::join!(
