@@ -64,6 +64,14 @@ pub async fn create_account(
         ));
     }
     let mut tx = db::begin_scoped(&state.pool, &ctx.tenant_scope(tenant)).await?;
+    crate::auth::revalidate_tenant_mutation(
+        &mut tx,
+        &ctx,
+        tenant.tenant_id,
+        Permission::AccountsManage,
+        false,
+    )
+    .await?;
     let id = Uuid::new_v4();
     sqlx::query(
         "INSERT INTO isp.accounts (tenant_id, id, code, name, kind) VALUES ($1, $2, $3, $4, $5)",
@@ -234,6 +242,14 @@ pub async fn post_entry(
 ) -> ApiResult<(StatusCode, Json<PostResponse>)> {
     let tenant = ctx.require_tenant(Permission::JournalPost)?;
     let mut tx = db::begin_scoped(&state.pool, &ctx.tenant_scope(tenant)).await?;
+    crate::auth::revalidate_tenant_mutation(
+        &mut tx,
+        &ctx,
+        tenant.tenant_id,
+        Permission::JournalPost,
+        false,
+    )
+    .await?;
     let posted = journal::post(&mut tx, tenant.tenant_id, Some(ctx.user_id), &entry, None).await?;
     if posted.created {
         audit::record(
@@ -268,6 +284,14 @@ pub async fn reverse_entry(
 ) -> ApiResult<(StatusCode, Json<PostResponse>)> {
     let tenant = ctx.require_tenant(Permission::JournalReverse)?;
     let mut tx = db::begin_scoped(&state.pool, &ctx.tenant_scope(tenant)).await?;
+    crate::auth::revalidate_tenant_mutation(
+        &mut tx,
+        &ctx,
+        tenant.tenant_id,
+        Permission::JournalReverse,
+        false,
+    )
+    .await?;
     let posted = journal::reverse(
         &mut tx,
         tenant.tenant_id,
@@ -318,6 +342,14 @@ pub async fn put_secret(
 ) -> ApiResult<StatusCode> {
     let tenant = ctx.require_tenant(Permission::SecretsManage)?;
     let mut tx = db::begin_scoped(&state.pool, &ctx.tenant_scope(tenant)).await?;
+    crate::auth::revalidate_tenant_mutation(
+        &mut tx,
+        &ctx,
+        tenant.tenant_id,
+        Permission::SecretsManage,
+        false,
+    )
+    .await?;
     secrets_store::put(
         &mut tx,
         &state.config.keyring,
