@@ -11,7 +11,8 @@ use time::OffsetDateTime;
 use uuid::Uuid;
 
 use crate::audit::{self, AuditEvent, Outcome};
-use crate::auth::password::MAX_PASSWORD_LEN;
+use crate::auth::identifier::{normalise_phone, Identifier};
+use crate::auth::password::{validate_new_password, MAX_PASSWORD_LEN};
 use crate::auth::{self, token, totp, AuthContext, ClientMeta};
 use crate::db::{self, Scope};
 use crate::error::{ApiError, ApiResult};
@@ -21,7 +22,10 @@ const MFA_ISSUER: &str = "Stemic ISP";
 
 #[derive(Deserialize)]
 pub struct LoginRequest {
-    pub email: String,
+    /// Email address, mobile number or username. `email` is accepted for
+    /// older clients.
+    #[serde(alias = "email")]
+    pub login: String,
     pub password: String,
 }
 
@@ -45,9 +49,15 @@ pub struct ActiveTenantView {
 #[derive(Serialize)]
 pub struct MeResponse {
     pub user_id: Uuid,
-    pub email: String,
+    pub email: Option<String>,
+    pub phone: Option<String>,
+    pub username: Option<String>,
     pub display_name: String,
     pub platform_staff: bool,
+    /// Platform permissions granted to this staff member (empty otherwise).
+    pub platform_permissions: Vec<&'static str>,
+    /// Signed in with a temporary password that must be replaced first.
+    pub password_change_required: bool,
     pub mfa_enabled: bool,
     /// The user has MFA and has not completed the second step in this session.
     pub mfa_required: bool,
@@ -91,8 +101,12 @@ async fn me_response(
     Ok(MeResponse {
         user_id: ctx.user_id,
         email: ctx.email.clone(),
+        phone: ctx.phone.clone(),
+        username: ctx.username.clone(),
         display_name: ctx.display_name.clone(),
         platform_staff: ctx.platform_staff,
+        platform_permissions: ctx.platform_permissions.iter().map(|p| p.key()).collect(),
+        password_change_required: ctx.must_change_password,
         mfa_enabled: ctx.mfa_enabled,
         mfa_required: ctx.mfa_enabled && !ctx.mfa_verified,
         mfa_setup_required: !ctx.mfa_enabled && (role_needs_mfa || ctx.platform_staff),
@@ -129,6 +143,22 @@ struct Credentials {
     password_hash: String,
     status: String,
     locked_until: Option<OffsetDateTime>,
+    must_change_password: bool,
+    password_expires_at: Option<OffsetDateTime>,
+}
+
+async fn credentials_for(
+    state: &AppState,
+    identifier: &Identifier,
+) -> Result<Option<Credentials>, sqlx::Error> {
+    sqlx::query_as(
+        "SELECT user_id, password_hash, status, locked_until, must_change_password, password_expires_at \
+         FROM isp.auth_credentials_by($1, $2)",
+    )
+    .bind(identifier.kind())
+    .bind(identifier.value())
+    .fetch_optional(&state.pool)
+    .await
 }
 
 async fn record_login_result(
@@ -153,18 +183,15 @@ pub async fn login(
     Json(request): Json<LoginRequest>,
 ) -> ApiResult<Response> {
     state.auth_limit.check(meta.ip.as_deref())?;
-    let email = request.email.trim().to_lowercase();
-    if email.is_empty() || email.len() > 254 || request.password.len() > MAX_PASSWORD_LEN {
+    if request.password.len() > MAX_PASSWORD_LEN {
         return Err(ApiError::InvalidCredentials);
     }
+    // Malformed input is refused before any hashing: it reveals nothing
+    // about accounts, so it needs no timing equalisation.
+    let identifier = Identifier::parse(&request.login).ok_or(ApiError::InvalidCredentials)?;
 
     // Read credentials, then release the connection before the slow hash.
-    let credentials: Option<Credentials> = sqlx::query_as(
-        "SELECT user_id, password_hash, status, locked_until FROM isp.auth_credentials($1)",
-    )
-    .bind(&email)
-    .fetch_optional(&state.pool)
-    .await?;
+    let credentials = credentials_for(&state, &identifier).await?;
 
     let password_ok = state
         .hasher
@@ -181,7 +208,11 @@ pub async fn login(
             &mut tx,
             &AuditEvent::new("auth.login", Outcome::Failure)
                 .ip(ip)
-                .details(json!({ "email": email, "reason": "unknown_account" })),
+                .details(json!({
+                    "login_kind": identifier.kind(),
+                    "login": identifier.value(),
+                    "reason": "unknown_account",
+                })),
         )
         .await?;
         tx.commit().await?;
@@ -198,6 +229,12 @@ pub async fn login(
         Some("bad_password")
     } else if credentials.status != "active" {
         Some("disabled")
+    } else if credentials.must_change_password
+        && credentials
+            .password_expires_at
+            .is_none_or(|expires| expires <= OffsetDateTime::now_utc())
+    {
+        Some("temporary_password_expired")
     } else {
         None
     };
@@ -215,6 +252,12 @@ pub async fn login(
         )
         .await?;
         tx.commit().await?;
+        if reason == "temporary_password_expired" {
+            // Only reachable with the correct password, so it reveals nothing.
+            return Err(ApiError::BadRequest(
+                "this temporary password has expired; ask your administrator for a new one".into(),
+            ));
+        }
         // Same response for every failure: no account or lock-state enumeration.
         return Err(ApiError::InvalidCredentials);
     }
@@ -441,6 +484,9 @@ pub async fn mfa_setup(
     ctx: AuthContext,
 ) -> ApiResult<Json<MfaSetupResponse>> {
     state.auth_limit.check(meta.ip.as_deref())?;
+    if ctx.must_change_password {
+        return Err(ApiError::PasswordChangeRequired);
+    }
     if ctx.mfa_enabled {
         return Err(ApiError::Conflict(
             "two-step sign-in is already enabled".into(),
@@ -469,7 +515,7 @@ pub async fn mfa_setup(
     tx.commit().await?;
     Ok(Json(MfaSetupResponse {
         secret: totp::base32(&secret),
-        otpauth_uri: totp::otpauth_uri(MFA_ISSUER, &ctx.email, &secret),
+        otpauth_uri: totp::otpauth_uri(MFA_ISSUER, ctx.login_label(), &secret),
     }))
 }
 
@@ -579,4 +625,140 @@ pub async fn mfa_verify(
         .and_then(token::hash_cookie_value)
         .ok_or(ApiError::Unauthenticated)?;
     Ok(Json(reload_me(&state, &hash).await?))
+}
+
+#[derive(Deserialize)]
+pub struct ChangePasswordRequest {
+    pub current_password: String,
+    pub new_password: String,
+}
+
+/// Replaces the signed-in user's password (required after a temporary
+/// password). Ends the user's other sessions; this one stays signed in.
+pub async fn change_password(
+    State(state): State<AppState>,
+    meta: ClientMeta,
+    ctx: AuthContext,
+    Json(request): Json<ChangePasswordRequest>,
+) -> ApiResult<StatusCode> {
+    state.auth_limit.check(meta.ip.as_deref())?;
+    if ctx.mfa_enabled && !ctx.mfa_verified {
+        return Err(ApiError::MfaRequired);
+    }
+    validate_new_password(&request.new_password)?;
+    if request.new_password == request.current_password {
+        return Err(ApiError::BadRequest(
+            "choose a password different from the current one".into(),
+        ));
+    }
+    if request.current_password.len() > MAX_PASSWORD_LEN {
+        return Err(ApiError::InvalidCredentials);
+    }
+    let identifier = [
+        ctx.email.clone().map(Identifier::Email),
+        ctx.username.clone().map(Identifier::Username),
+        ctx.phone.clone().map(Identifier::Phone),
+    ]
+    .into_iter()
+    .flatten()
+    .next()
+    .ok_or(ApiError::Unauthenticated)?;
+    let credentials = credentials_for(&state, &identifier)
+        .await?
+        .filter(|c| c.user_id == ctx.user_id)
+        .ok_or(ApiError::Unauthenticated)?;
+    let current_ok = state
+        .hasher
+        .verify(Some(credentials.password_hash), request.current_password)
+        .await?;
+    if !current_ok {
+        let mut tx = db::begin_scoped(&state.pool, &ctx.user_scope()).await?;
+        record_login_result(&mut tx, &state, ctx.user_id, false).await?;
+        audit::record(
+            &mut tx,
+            &AuditEvent::new("auth.password_change", Outcome::Denied)
+                .actor(ctx.user_id)
+                .ip(meta.ip.as_deref()),
+        )
+        .await?;
+        tx.commit().await?;
+        return Err(ApiError::InvalidCredentials);
+    }
+    let hash = state.hasher.hash(request.new_password).await?;
+    let mut tx = db::begin_scoped(&state.pool, &ctx.user_scope()).await?;
+    let changed: bool = sqlx::query_scalar("SELECT isp.change_own_password($1, $2, $3)")
+        .bind(ctx.user_id)
+        .bind(ctx.session_id)
+        .bind(&hash)
+        .fetch_one(&mut *tx)
+        .await?;
+    if !changed {
+        return Err(ApiError::Unauthenticated);
+    }
+    audit::record(
+        &mut tx,
+        &AuditEvent::new("auth.password_change", Outcome::Success)
+            .actor(ctx.user_id)
+            .ip(meta.ip.as_deref())
+            .details(json!({ "was_temporary": ctx.must_change_password })),
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize)]
+pub struct ProfileRequest {
+    /// Mobile number to sign in with (any common Kenyan or international
+    /// form), or `null` to remove it.
+    pub phone: Option<String>,
+}
+
+/// Updates the signed-in user's own sign-in mobile number.
+pub async fn update_profile(
+    State(state): State<AppState>,
+    meta: ClientMeta,
+    ctx: AuthContext,
+    Json(request): Json<ProfileRequest>,
+) -> ApiResult<Json<MeResponse>> {
+    ctx.require_signed_in()?;
+    let phone = match request.phone.as_deref().map(str::trim) {
+        None | Some("") => None,
+        Some(value) => Some(normalise_phone(value).ok_or_else(|| {
+            ApiError::BadRequest("enter a valid mobile number, e.g. 0712 345 678".into())
+        })?),
+    };
+    let mut tx = db::begin_scoped(&state.pool, &ctx.user_scope()).await?;
+    let result: String = sqlx::query_scalar("SELECT isp.set_own_phone($1, $2, $3)")
+        .bind(ctx.user_id)
+        .bind(ctx.session_id)
+        .bind(&phone)
+        .fetch_one(&mut *tx)
+        .await?;
+    match result.as_str() {
+        "ok" => {}
+        "taken" if phone.is_none() => {
+            return Err(ApiError::BadRequest(
+                "keep at least one way to sign in (email, mobile or username)".into(),
+            ))
+        }
+        "taken" => {
+            return Err(ApiError::Conflict(
+                "that mobile number is already used by another account".into(),
+            ))
+        }
+        _ => return Err(ApiError::Unauthenticated),
+    }
+    audit::record(
+        &mut tx,
+        &AuditEvent::new("auth.profile_update", Outcome::Success)
+            .actor(ctx.user_id)
+            .ip(meta.ip.as_deref())
+            .details(json!({ "phone_set": phone.is_some() })),
+    )
+    .await?;
+    let mut me = me_response(&mut tx, &ctx).await?;
+    tx.commit().await?;
+    me.phone = phone;
+    Ok(Json(me))
 }

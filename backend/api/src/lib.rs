@@ -21,7 +21,8 @@ use axum::routing::{get, patch, post, put};
 use axum::{middleware as axum_middleware, Extension, Router};
 
 use crate::routes::{
-    auth as auth_routes, health, invitations, journal as journal_routes, platform, tenant,
+    auth as auth_routes, health, invitations, journal as journal_routes, platform, platform_staff,
+    platform_support, tenant,
 };
 use crate::state::AppState;
 
@@ -62,7 +63,39 @@ pub fn app(state: AppState) -> Router {
         .route("/auth/mfa/setup", post(auth_routes::mfa_setup))
         .route("/auth/mfa/enable", post(auth_routes::mfa_enable))
         .route("/auth/mfa/verify", post(auth_routes::mfa_verify))
+        .route("/auth/password", post(auth_routes::change_password))
+        .route("/auth/profile", patch(auth_routes::update_profile))
         .route("/platform/tenants", get(platform::list_tenants))
+        .route(
+            "/platform/tenants/{id}/members",
+            get(platform_support::tenant_members),
+        )
+        .route(
+            "/platform/tenants/{id}/audit",
+            get(platform_support::tenant_audit),
+        )
+        .route(
+            "/platform/tenants/{id}/accounts",
+            get(platform_support::tenant_accounts),
+        )
+        .route(
+            "/platform/tenants/{id}/journal/entries",
+            get(platform_support::tenant_entries),
+        )
+        .route("/platform/audit", get(platform_support::platform_audit))
+        .route(
+            "/platform/permissions",
+            get(platform_staff::list_permissions),
+        )
+        .route(
+            "/platform/staff",
+            get(platform_staff::list_staff).post(platform_staff::create_staff),
+        )
+        .route("/platform/staff/{id}", patch(platform_staff::update_staff))
+        .route(
+            "/platform/staff/{id}/reset-password",
+            post(platform_staff::reset_staff_password),
+        )
         .route("/org", get(tenant::org))
         .route("/users", get(tenant::list_users))
         .route("/users/{user_id}", patch(tenant::update_user))

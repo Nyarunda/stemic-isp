@@ -44,7 +44,8 @@ pub async fn org(State(state): State<AppState>, ctx: AuthContext) -> ApiResult<J
 #[derive(Serialize, sqlx::FromRow)]
 pub struct MemberView {
     pub user_id: Uuid,
-    pub email: String,
+    pub email: Option<String>,
+    pub phone: Option<String>,
     pub display_name: String,
     pub account_status: String,
     pub mfa_enabled: bool,
@@ -54,8 +55,8 @@ pub struct MemberView {
     pub joined_at: OffsetDateTime,
 }
 
-const MEMBER_SELECT: &str =
-    "SELECT u.id AS user_id, u.email, u.display_name, u.status AS account_status, u.mfa_enabled, \
+pub const MEMBER_SELECT: &str =
+    "SELECT u.id AS user_id, u.email, u.phone, u.display_name, u.status AS account_status, u.mfa_enabled, \
         m.role_key AS role, m.status AS membership_status, m.created_at AS joined_at \
  FROM isp.memberships m JOIN isp.users u ON u.id = m.user_id";
 
@@ -262,8 +263,8 @@ pub async fn list_audit(
     let limit = query.limit.unwrap_or(100).clamp(1, 500);
     let mut tx = db::begin_scoped(&state.pool, &ctx.tenant_scope(tenant)).await?;
     let rows = sqlx::query_as::<_, AuditView>(
-        "SELECT a.id, a.occurred_at, u.email AS actor_email, a.acting_as_platform, a.action, a.outcome, \
-                a.target_type, a.target_id, a.details \
+        "SELECT a.id, a.occurred_at, coalesce(u.email, u.username, u.phone) AS actor_email, \
+                a.acting_as_platform, a.action, a.outcome, a.target_type, a.target_id, a.details \
          FROM isp.audit_log a LEFT JOIN isp.users u ON u.id = a.actor_user_id \
          WHERE a.tenant_id = $1 ORDER BY a.occurred_at DESC LIMIT $2",
     )

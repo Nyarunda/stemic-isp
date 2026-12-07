@@ -160,6 +160,15 @@ async fn create_platform_admin(pool: &PgPool, args: &[String]) -> AnyResult<()> 
     if inserted == 0 {
         return Err(format!("an account for {email} already exists").into());
     }
+    // The first administrator holds every platform permission, including
+    // managing the rest of the team.
+    sqlx::query(
+        "INSERT INTO isp.platform_staff_permissions (user_id, permission_key) \
+         SELECT $1, key FROM isp.platform_permissions",
+    )
+    .bind(id)
+    .execute(&mut *tx)
+    .await?;
     sqlx::query(
         "INSERT INTO isp.audit_log (actor_user_id, acting_as_platform, action, outcome, target_type, target_id, details) \
          VALUES (NULL, true, 'platform.admin_create', 'success', 'user', $1, jsonb_build_object('email', $2::text, 'via', 'isp-migrate'))",

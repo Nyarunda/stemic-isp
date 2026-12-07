@@ -6,7 +6,7 @@ use serde::Serialize;
 use time::OffsetDateTime;
 use uuid::Uuid;
 
-use crate::auth::AuthContext;
+use crate::auth::{AuthContext, PlatformPermission};
 use crate::db;
 use crate::error::ApiResult;
 use crate::state::AppState;
@@ -26,7 +26,7 @@ pub async fn list_tenants(
     State(state): State<AppState>,
     ctx: AuthContext,
 ) -> ApiResult<Json<Vec<TenantSummary>>> {
-    ctx.require_platform()?;
+    ctx.require_platform(PlatformPermission::TenantsRead)?;
     let mut tx = db::begin_scoped(&state.pool, &ctx.platform_scope()).await?;
     let rows = sqlx::query_as::<_, TenantSummary>(
         "SELECT t.id, t.slug, t.display_name, t.status, t.created_at, \

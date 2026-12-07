@@ -1,10 +1,11 @@
 //! Authentication: sessions, the per-request [`AuthContext`], and the checks
-//! every handler uses (`require_tenant`, `require_platform`).
+//! every handler uses (`require_tenant`, `require_platform(permission)`).
 //!
 //! A tenant id is never taken from the browser. The active ISP is stored on
 //! the server-side session, set only after membership is verified, and
 //! re-checked against the database on every request.
 
+pub mod identifier;
 pub mod password;
 pub mod rate_limit;
 pub mod token;
@@ -41,25 +42,85 @@ pub struct TenantMembership {
     pub permissions: PermissionSet,
 }
 
+/// What a member of the platform team may do. Granted per person by staff
+/// holding `StaffManage`; mirrors `isp.platform_permissions`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PlatformPermission {
+    TenantsRead,
+    TenantsManage,
+    MembersRead,
+    AuditRead,
+    TransactionsRead,
+    StaffManage,
+}
+
+impl PlatformPermission {
+    pub const ALL: [PlatformPermission; 6] = [
+        Self::TenantsRead,
+        Self::TenantsManage,
+        Self::MembersRead,
+        Self::AuditRead,
+        Self::TransactionsRead,
+        Self::StaffManage,
+    ];
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::TenantsRead => "platform.tenants.read",
+            Self::TenantsManage => "platform.tenants.manage",
+            Self::MembersRead => "platform.members.read",
+            Self::AuditRead => "platform.audit.read",
+            Self::TransactionsRead => "platform.transactions.read",
+            Self::StaffManage => "platform.staff.manage",
+        }
+    }
+
+    pub fn from_key(key: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|p| p.key() == key)
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct AuthContext {
     pub session_id: Uuid,
     pub user_id: Uuid,
-    pub email: String,
+    pub email: Option<String>,
+    pub phone: Option<String>,
+    pub username: Option<String>,
     pub display_name: String,
     pub platform_staff: bool,
+    pub platform_permissions: Vec<PlatformPermission>,
     pub mfa_enabled: bool,
     pub mfa_verified: bool,
+    /// Signed in with a temporary password: only the password change, `/me`
+    /// and sign-out are available until it is replaced.
+    pub must_change_password: bool,
     pub tenant: Option<TenantMembership>,
 }
 
 impl AuthContext {
     /// Signed in, including the second step when the user has MFA enabled.
     pub fn require_signed_in(&self) -> ApiResult<()> {
+        if self.must_change_password {
+            return Err(ApiError::PasswordChangeRequired);
+        }
         if self.mfa_enabled && !self.mfa_verified {
             return Err(ApiError::MfaRequired);
         }
         Ok(())
+    }
+
+    /// A label for this account: email, else username, else mobile number.
+    pub fn login_label(&self) -> &str {
+        self.email
+            .as_deref()
+            .or(self.username.as_deref())
+            .or(self.phone.as_deref())
+            .unwrap_or("account")
+    }
+
+    pub fn has_platform_permission(&self, permission: PlatformPermission) -> bool {
+        self.platform_staff && self.platform_permissions.contains(&permission)
     }
 
     /// Signed in, with an active ISP, a role that has `permission`, and MFA set
@@ -76,14 +137,17 @@ impl AuthContext {
         Ok(tenant)
     }
 
-    /// Platform staff (our own team), always with MFA.
-    pub fn require_platform(&self) -> ApiResult<()> {
+    /// Platform staff (our own team) holding `permission`, always with MFA.
+    pub fn require_platform(&self, permission: PlatformPermission) -> ApiResult<()> {
         self.require_signed_in()?;
         if !self.platform_staff {
             return Err(ApiError::Forbidden);
         }
         if !self.mfa_enabled {
             return Err(ApiError::MfaSetupRequired);
+        }
+        if !self.platform_permissions.contains(&permission) {
+            return Err(ApiError::Forbidden);
         }
         Ok(())
     }
@@ -215,7 +279,10 @@ struct SessionRow {
 
 #[derive(sqlx::FromRow)]
 struct IdentityRow {
-    email: String,
+    email: Option<String>,
+    phone: Option<String>,
+    username: Option<String>,
+    must_change_password: bool,
     display_name: String,
     status: String,
     is_platform_staff: bool,
@@ -255,7 +322,8 @@ pub async fn load_context(
     };
 
     let identity = sqlx::query_as::<_, IdentityRow>(
-        "SELECT u.email, u.display_name, u.status, u.is_platform_staff, u.mfa_enabled, \
+        "SELECT u.email, u.phone, u.username, u.must_change_password, \
+                u.display_name, u.status, u.is_platform_staff, u.mfa_enabled, \
                 m.role_key, r.rank, r.requires_mfa, t.slug, t.display_name AS tenant_name, \
                 coalesce(array_agg(rp.permission_key) FILTER (WHERE rp.permission_key IS NOT NULL), '{}') AS permissions \
          FROM isp.users u \
@@ -264,7 +332,8 @@ pub async fn load_context(
          LEFT JOIN isp.roles r ON r.key = m.role_key \
          LEFT JOIN isp.role_permissions rp ON rp.role_key = r.key \
          WHERE u.id = $1 \
-         GROUP BY u.id, u.email, u.display_name, u.status, u.is_platform_staff, u.mfa_enabled, \
+         GROUP BY u.id, u.email, u.phone, u.username, u.must_change_password, \
+                  u.display_name, u.status, u.is_platform_staff, u.mfa_enabled, \
                   m.role_key, r.rank, r.requires_mfa, t.slug, t.display_name",
     )
     .bind(session.user_id)
@@ -312,14 +381,33 @@ pub async fn load_context(
         _ => None,
     };
 
+    // Only platform staff pay for this lookup.
+    let platform_permissions = if identity.is_platform_staff {
+        let keys: Vec<String> = sqlx::query_scalar(
+            "SELECT permission_key FROM isp.platform_staff_permissions WHERE user_id = $1",
+        )
+        .bind(session.user_id)
+        .fetch_all(&mut *conn)
+        .await?;
+        keys.iter()
+            .filter_map(|k| PlatformPermission::from_key(k))
+            .collect()
+    } else {
+        Vec::new()
+    };
+
     Ok(Some(AuthContext {
         session_id: session.id,
         user_id: session.user_id,
         email: identity.email,
+        phone: identity.phone,
+        username: identity.username,
         display_name: identity.display_name,
         platform_staff: identity.is_platform_staff,
+        platform_permissions,
         mfa_enabled: identity.mfa_enabled,
         mfa_verified: session.mfa_verified,
+        must_change_password: identity.must_change_password,
         tenant,
     }))
 }
@@ -378,11 +466,15 @@ mod tests {
         AuthContext {
             session_id: Uuid::nil(),
             user_id: Uuid::nil(),
-            email: "a@b.co".into(),
+            email: Some("a@b.co".into()),
+            phone: None,
+            username: None,
             display_name: "A".into(),
             platform_staff: false,
+            platform_permissions: Vec::new(),
             mfa_enabled,
             mfa_verified,
+            must_change_password: false,
             tenant,
         }
     }

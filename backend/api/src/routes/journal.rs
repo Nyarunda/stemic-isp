@@ -140,7 +140,7 @@ pub struct ListQuery {
     pub limit: Option<i64>,
 }
 
-async fn load_entries(
+pub(crate) async fn load_entries(
     conn: &mut sqlx::PgConnection,
     tenant_id: Uuid,
     ids: Option<&[Uuid]>,
@@ -148,7 +148,7 @@ async fn load_entries(
 ) -> ApiResult<Vec<EntryView>> {
     let entries = sqlx::query_as::<_, EntryRow>(
         "SELECT e.id, e.idempotency_key, e.currency, e.memo, e.reverses_entry_id, \
-                r.id AS reversed_by, e.posted_at, u.email AS posted_by_email \
+                r.id AS reversed_by, e.posted_at, coalesce(u.email, u.username, u.phone) AS posted_by_email \
          FROM isp.journal_entries e \
          LEFT JOIN isp.journal_entries r ON r.tenant_id = e.tenant_id AND r.reverses_entry_id = e.id \
          LEFT JOIN isp.users u ON u.id = e.posted_by \

@@ -11,7 +11,9 @@ use time::OffsetDateTime;
 use uuid::Uuid;
 
 use crate::audit::{self, AuditEvent, Outcome};
-use crate::auth::{self, password::validate_new_password, token, AuthContext, ClientMeta};
+use crate::auth::{
+    self, password::validate_new_password, token, AuthContext, ClientMeta, PlatformPermission,
+};
 use crate::db::{self, Scope};
 use crate::error::{ApiError, ApiResult};
 use crate::routes::validate::{normalise_email, validate_display_name, validate_slug};
@@ -331,7 +333,12 @@ pub async fn invite_staff(
     )
     .await?;
     let target_rank = role_rank(&mut tx, &request.role).await?;
-    if !may_assign_role(rank, None, target_rank, email == ctx.email) {
+    if !may_assign_role(
+        rank,
+        None,
+        target_rank,
+        ctx.email.as_deref() == Some(email.as_str()),
+    ) {
         audit::record(
             &mut tx,
             &AuditEvent::new("invitations.issue", Outcome::Denied)
@@ -369,7 +376,7 @@ pub async fn invite_owner(
     Json(request): Json<OwnerRequest>,
 ) -> ApiResult<(StatusCode, Json<Issued>)> {
     delivery_configured(&state)?;
-    ctx.require_platform()?;
+    ctx.require_platform(PlatformPermission::TenantsManage)?;
     let slug = validate_slug(&request.slug)?;
     let name = validate_display_name(&request.display_name)?;
     let email = recipient_email(&request.owner_email)?;
@@ -583,7 +590,7 @@ pub async fn accept(
     let hash = hash_token(&request.token)?;
     let (mut tx, invitation) = lock_for_acceptance(&state, &hash, ctx.user_id).await?;
     session_valid(&mut tx, &ctx, false).await?;
-    if ctx.email != invitation.email {
+    if ctx.email.as_deref() != Some(invitation.email.as_str()) {
         return Err(invalid_invitation());
     }
     let accepted = finish_acceptance(
@@ -606,7 +613,7 @@ pub async fn list_platform(
     State(state): State<AppState>,
     ctx: AuthContext,
 ) -> ApiResult<Json<Vec<InvitationView>>> {
-    ctx.require_platform()?;
+    ctx.require_platform(PlatformPermission::TenantsManage)?;
     let mut tx = db::begin_scoped(&state.pool, &ctx.platform_scope()).await?;
     let rows = sqlx::query_as::<_, InvitationView>(&format!(
         "SELECT {VIEW_COLUMNS} FROM isp.invitations WHERE issued_as_platform \
@@ -628,7 +635,7 @@ async fn manage_invitation(
     let rank;
     let tenant_id;
     if platform {
-        ctx.require_platform()?;
+        ctx.require_platform(PlatformPermission::TenantsManage)?;
         tx = db::begin_scoped(&state.pool, &ctx.platform_scope()).await?;
         tenant_id = sqlx::query_scalar(
             "SELECT tenant_id FROM isp.invitations WHERE id=$1 AND issued_as_platform",
@@ -820,7 +827,7 @@ pub async fn recover_owner(
     Json(request): Json<RecoverOwnerRequest>,
 ) -> ApiResult<(StatusCode, Json<Issued>)> {
     delivery_configured(&state)?;
-    ctx.require_platform()?;
+    ctx.require_platform(PlatformPermission::TenantsManage)?;
     let email = recipient_email(&request.email)?;
     let name = validate_display_name(&request.display_name)?;
     let mut tx = db::begin_scoped(&state.pool, &ctx.platform_scope()).await?;

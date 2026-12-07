@@ -216,12 +216,22 @@ impl TestApp {
     pub async fn create_platform_admin(&self) -> String {
         let email = format!("{}@stemic.test", unique("admin"));
         let hash = hash_blocking(PASSWORD).unwrap();
+        let id = Uuid::new_v4();
         sqlx::query(
             "INSERT INTO isp.users (id, email, display_name, password_hash, is_platform_staff) VALUES ($1, $2, 'Platform Admin', $3, true)",
         )
-        .bind(Uuid::new_v4())
+        .bind(id)
         .bind(&email)
         .bind(&hash)
+        .execute(&self.migrator_pool)
+        .await
+        .unwrap();
+        // As isp-migrate does: the first administrator holds every permission.
+        sqlx::query(
+            "INSERT INTO isp.platform_staff_permissions (user_id, permission_key) \
+             SELECT $1, key FROM isp.platform_permissions",
+        )
+        .bind(id)
         .execute(&self.migrator_pool)
         .await
         .unwrap();
