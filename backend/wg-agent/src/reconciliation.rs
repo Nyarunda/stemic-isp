@@ -252,13 +252,18 @@ impl<B: LockBackend, S: SnapshotSource> Reconciliation<B, S> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{DatabaseLease, InterfaceIdentity, InterfaceKind, Lease, NamespaceIdentity, OwnershipRecord};
+    use crate::{
+        DatabaseLease, InterfaceIdentity, InterfaceKind, Lease, NamespaceIdentity, OwnershipRecord,
+    };
     use std::cell::Cell;
     use std::collections::VecDeque;
     use std::net::{IpAddr, Ipv4Addr};
     use std::rc::Rc;
 
-    const NS: NamespaceIdentity = NamespaceIdentity { device: 1, inode: 2 };
+    const NS: NamespaceIdentity = NamespaceIdentity {
+        device: 1,
+        inode: 2,
+    };
 
     struct Guard(Rc<Cell<bool>>);
 
@@ -284,15 +289,27 @@ mod tests {
         type HostLease = Guard;
         type DatabaseLease = Guard;
 
-        async fn try_host_lock(&mut self, _: &'static str, _: Duration) -> Result<Guard, AgentError> {
+        async fn try_host_lock(
+            &mut self,
+            _: &'static str,
+            _: Duration,
+        ) -> Result<Guard, AgentError> {
             Ok(Guard(self.0.clone()))
         }
 
-        async fn try_database_lock(&mut self, _: (i32, i32), _: Duration) -> Result<Guard, AgentError> {
+        async fn try_database_lock(
+            &mut self,
+            _: (i32, i32),
+            _: Duration,
+        ) -> Result<Guard, AgentError> {
             Ok(Guard(self.0.clone()))
         }
 
-        async fn observe_interface(&mut self, _: &str, _: Duration) -> Result<InterfaceIdentity, AgentError> {
+        async fn observe_interface(
+            &mut self,
+            _: &str,
+            _: Duration,
+        ) -> Result<InterfaceIdentity, AgentError> {
             Ok(InterfaceIdentity {
                 name: "wg-stemic".into(),
                 namespace: NS,
@@ -325,11 +342,19 @@ mod tests {
             } else {
                 Instant::now()
             };
-            DesiredSnapshot::new(self.revision, self.desired.clone(), !self.incomplete, captured)
+            DesiredSnapshot::new(
+                self.revision,
+                self.desired.clone(),
+                !self.incomplete,
+                captured,
+            )
         }
 
         async fn observed(&mut self) -> Result<ObservedSnapshot, ReconcileError> {
-            let (seq, peers) = self.observations.pop_front().ok_or(ReconcileError::SourceUnavailable)?;
+            let (seq, peers) = self
+                .observations
+                .pop_front()
+                .ok_or(ReconcileError::SourceUnavailable)?;
             ObservedSnapshot::new(seq, peers, true, Instant::now())
         }
 
@@ -382,19 +407,23 @@ mod tests {
                 (4, vec![observed(&new)]),
             ]),
             ..Source::default()
-        }).await;
+        })
+        .await;
         for (sequence, kind, operations) in [
             (1, BatchKind::Remove, 1),
             (2, BatchKind::Remove, 1),
             (3, BatchKind::Add, 1),
             (4, BatchKind::Converged, 0),
         ] {
-            assert_eq!(loop_.cycle().await, Ok(BatchPreview {
-                revision: 1,
-                observation_sequence: sequence,
-                kind,
-                operations,
-            }));
+            assert_eq!(
+                loop_.cycle().await,
+                Ok(BatchPreview {
+                    revision: 1,
+                    observation_sequence: sequence,
+                    kind,
+                    operations,
+                })
+            );
         }
         assert_eq!(loop_.shutdown().await, Ok(()));
     }
@@ -407,13 +436,17 @@ mod tests {
             revision: 1,
             observations: VecDeque::from([(1, vec![]), (1, vec![])]),
             ..Source::default()
-        }).await;
-        assert_eq!(loop_.cycle().await, Ok(BatchPreview {
-            revision: 1,
-            observation_sequence: 1,
-            kind: BatchKind::Add,
-            operations: MAX_BATCH,
-        }));
+        })
+        .await;
+        assert_eq!(
+            loop_.cycle().await,
+            Ok(BatchPreview {
+                revision: 1,
+                observation_sequence: 1,
+                kind: BatchKind::Add,
+                operations: MAX_BATCH,
+            })
+        );
         assert_eq!(loop_.cycle().await, Err(ReconcileError::ObservationReused));
         assert_eq!(loop_.cycle().await, Err(ReconcileError::Stopped));
         assert_eq!(loop_.shutdown().await, Ok(()));
@@ -427,7 +460,8 @@ mod tests {
             observations: VecDeque::from([(1, vec![])]),
             change_at: Some(2),
             ..Source::default()
-        }).await;
+        })
+        .await;
         assert_eq!(loop_.cycle().await, Err(ReconcileError::RevisionChanged));
         assert_eq!(loop_.cycle().await, Err(ReconcileError::Stopped));
         assert_eq!(loop_.shutdown().await, Ok(()));
@@ -443,12 +477,17 @@ mod tests {
             let peer = desired(1, 2);
             let (mut loop_, _) = controller(Source {
                 revision: 1,
-                desired: if duplicate { vec![peer.clone(), peer] } else { vec![peer] },
+                desired: if duplicate {
+                    vec![peer.clone(), peer]
+                } else {
+                    vec![peer]
+                },
                 observations: VecDeque::from([(1, vec![])]),
                 incomplete,
                 stale,
                 ..Source::default()
-            }).await;
+            })
+            .await;
             assert_eq!(loop_.cycle().await, Err(error));
             assert_eq!(loop_.cycle().await, Err(ReconcileError::Stopped));
             assert_eq!(loop_.shutdown().await, Ok(()));
@@ -460,9 +499,13 @@ mod tests {
         let (mut loop_, active) = controller(Source {
             revision: 1,
             ..Source::default()
-        }).await;
+        })
+        .await;
         active.set(false);
-        assert_eq!(loop_.cycle().await, Err(ReconcileError::Lock(AgentError::LockLost)));
+        assert_eq!(
+            loop_.cycle().await,
+            Err(ReconcileError::Lock(AgentError::LockLost))
+        );
         assert_eq!(loop_.cycle().await, Err(ReconcileError::Stopped));
         assert_eq!(loop_.shutdown().await, Ok(()));
 
@@ -470,8 +513,11 @@ mod tests {
             revision: 1,
             stall: true,
             ..Source::default()
-        }).await;
-        assert!(timeout(Duration::from_millis(20), loop_.cycle()).await.is_err());
+        })
+        .await;
+        assert!(timeout(Duration::from_millis(20), loop_.cycle())
+            .await
+            .is_err());
         assert_eq!(loop_.cycle().await, Err(ReconcileError::Stopped));
         assert_eq!(loop_.shutdown().await, Ok(()));
     }
