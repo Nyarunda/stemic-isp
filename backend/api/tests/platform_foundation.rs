@@ -221,6 +221,19 @@ async fn tenant_isolation_and_privilege_escalation() {
     assert_eq!(me.body["active_tenant"]["id"], tenant_a.to_string());
 
     // Owner A cannot select ISP B, whatever id the browser sends.
+    // An email that already has an account is not silently linked as owner.
+    let relink = app
+        .post(
+            "/api/platform/tenants",
+            Some(&platform),
+            json!({
+                "slug": unique("isp"), "display_name": "Relink attempt",
+                "owner_email": owner_b, "owner_name": "Owner", "owner_password": PASSWORD
+            }),
+        )
+        .await;
+    assert_eq!(relink.status, StatusCode::CONFLICT, "{:?}", relink.body);
+
     let switch = app
         .post(
             "/api/auth/tenant",
@@ -603,6 +616,16 @@ async fn journal_integrity_reversals_and_outbox_recovery() {
         .await;
     assert_eq!(again.status, StatusCode::OK);
     assert_eq!(again.body["entry_id"], reversal_id);
+    // Retrying with a different memo returns the same reversal, not a conflict.
+    let retry = app
+        .post(
+            &format!("/api/journal/entries/{entry_id}/reverse"),
+            Some(&cookie),
+            json!({ "memo": "a different memo on retry" }),
+        )
+        .await;
+    assert_eq!(retry.status, StatusCode::OK, "{:?}", retry.body);
+    assert_eq!(retry.body["entry_id"], reversal_id);
     let nested = app
         .post(
             &format!("/api/journal/entries/{reversal_id}/reverse"),
@@ -795,4 +818,38 @@ async fn concurrent_owner_changes_keep_an_owner() {
         "runtime must not change global credential hashes"
     );
     tx.rollback().await.unwrap();
+}
+
+#[tokio::test]
+async fn concurrent_reuse_of_one_totp_code_succeeds_once() {
+    let Some(app) = setup().await else { return };
+    let email = app.create_platform_admin().await;
+    let (_, secret) = app.login_with_mfa(&email, None).await;
+    let enrolled_at = isp_api::auth::unix_now();
+
+    // Two fresh sign-ins race to use the same new code.
+    let first = app.login(&email, PASSWORD).await.cookie().unwrap();
+    let second = app.login(&email, PASSWORD).await.cookie().unwrap();
+    let code = totp::code_for(&secret, (enrolled_at + 30).max(isp_api::auth::unix_now())).unwrap();
+    let (a, b) = tokio::join!(
+        app.post(
+            "/api/auth/mfa/verify",
+            Some(&first),
+            json!({ "code": code })
+        ),
+        app.post(
+            "/api/auth/mfa/verify",
+            Some(&second),
+            json!({ "code": code })
+        )
+    );
+    let successes = [a.status, b.status]
+        .iter()
+        .filter(|s| s.is_success())
+        .count();
+    assert_eq!(
+        successes, 1,
+        "a TOTP code must be accepted once: {:?} / {:?}",
+        a.body, b.body
+    );
 }
