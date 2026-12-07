@@ -210,7 +210,9 @@ pub struct DryRun<B: LockBackend> {
 impl<B: LockBackend> DryRun<B> {
     pub async fn start(mut backend: B, ownership: OwnershipRecord) -> Result<Self, AgentError> {
         let host = backend.try_host_lock(HOST_LOCK_NAME, CALL_DEADLINE).await?;
-        let database = backend.try_database_lock(GATEWAY_LOCK_KEY, CALL_DEADLINE).await?;
+        let database = backend
+            .try_database_lock(GATEWAY_LOCK_KEY, CALL_DEADLINE)
+            .await?;
         let mut run = Self {
             database,
             host,
@@ -354,7 +356,11 @@ mod tests {
             })
         }
 
-        async fn try_database_lock(&mut self, key: (i32, i32), deadline: Duration) -> Result<Guard, AgentError> {
+        async fn try_database_lock(
+            &mut self,
+            key: (i32, i32),
+            deadline: Duration,
+        ) -> Result<Guard, AgentError> {
             assert_eq!(key, GATEWAY_LOCK_KEY);
             assert_eq!(deadline, CALL_DEADLINE);
             let mut state = self.0.borrow_mut();
@@ -497,7 +503,10 @@ mod tests {
                 state.foreign_kind = false;
                 state.foreign_key = false;
             }
-            assert_eq!(run.preview(&Operation::show()).await, Err(AgentError::Stopped));
+            assert_eq!(
+                run.preview(&Operation::show()).await,
+                Err(AgentError::Stopped)
+            );
             assert_eq!(mock.0.borrow().observations, 2);
         }
     }
@@ -527,13 +536,19 @@ mod tests {
                 state.host_lost = lose_host;
                 state.db_lost = !lose_host;
             }
-            assert_eq!(run.preview(&Operation::show()).await, Err(AgentError::LockLost));
+            assert_eq!(
+                run.preview(&Operation::show()).await,
+                Err(AgentError::LockLost)
+            );
             {
                 let mut state = mock.0.borrow_mut();
                 state.host_lost = false;
                 state.db_lost = false;
             }
-            assert_eq!(run.preview(&Operation::show()).await, Err(AgentError::Stopped));
+            assert_eq!(
+                run.preview(&Operation::show()).await,
+                Err(AgentError::Stopped)
+            );
             assert_eq!(mock.0.borrow().observations, 1);
         }
     }
@@ -543,8 +558,14 @@ mod tests {
         let mock = Mock::default();
         let mut run = start(mock.clone()).await;
         mock.0.borrow_mut().lose_db_during_observation = true;
-        assert_eq!(run.preview(&Operation::show()).await, Err(AgentError::LockLost));
-        assert_eq!(run.preview(&Operation::show()).await, Err(AgentError::Stopped));
+        assert_eq!(
+            run.preview(&Operation::show()).await,
+            Err(AgentError::LockLost)
+        );
+        assert_eq!(
+            run.preview(&Operation::show()).await,
+            Err(AgentError::Stopped)
+        );
     }
 
     #[tokio::test]
@@ -552,11 +573,17 @@ mod tests {
         for error in [AgentError::Timeout, AgentError::ObservationFailed] {
             let mock = Mock::default();
             let mut run = start(mock.clone()).await;
-            assert_eq!(run.preview(&Operation::show()).await, Ok(DryRunSummary::Show));
+            assert_eq!(
+                run.preview(&Operation::show()).await,
+                Ok(DryRunSummary::Show)
+            );
             mock.0.borrow_mut().observation_failure = Some(error);
             assert_eq!(run.preview(&Operation::show()).await, Err(error));
             mock.0.borrow_mut().observation_failure = None;
-            assert_eq!(run.preview(&Operation::show()).await, Err(AgentError::Stopped));
+            assert_eq!(
+                run.preview(&Operation::show()).await,
+                Err(AgentError::Stopped)
+            );
         }
     }
 

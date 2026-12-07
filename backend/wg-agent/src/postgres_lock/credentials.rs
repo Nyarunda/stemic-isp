@@ -20,7 +20,12 @@ fn invalid<T>() -> Result<T, AgentError> {
     Err(AgentError::InvalidCredentials)
 }
 
-fn directory(parent: &File, name: &str, service_uid: u32, final_dir: bool) -> Result<File, AgentError> {
+fn directory(
+    parent: &File,
+    name: &str,
+    service_uid: u32,
+    final_dir: bool,
+) -> Result<File, AgentError> {
     let fd = openat(
         parent,
         name,
@@ -29,7 +34,9 @@ fn directory(parent: &File, name: &str, service_uid: u32, final_dir: bool) -> Re
     )
     .map_err(|_| AgentError::InvalidCredentials)?;
     let file = File::from(fd);
-    let metadata = file.metadata().map_err(|_| AgentError::InvalidCredentials)?;
+    let metadata = file
+        .metadata()
+        .map_err(|_| AgentError::InvalidCredentials)?;
     if !metadata.is_dir()
         || metadata.mode() & 0o022 != 0
         || (metadata.uid() != 0 && (!final_dir || metadata.uid() != service_uid))
@@ -61,7 +68,9 @@ pub(super) fn load() -> Result<PgConnectOptions, AgentError> {
         )
         .map_err(|_| AgentError::InvalidCredentials)?,
     );
-    let root_metadata = root.metadata().map_err(|_| AgentError::InvalidCredentials)?;
+    let root_metadata = root
+        .metadata()
+        .map_err(|_| AgentError::InvalidCredentials)?;
     if root_metadata.uid() != 0 || root_metadata.mode() & 0o022 != 0 {
         return invalid();
     }
@@ -77,7 +86,9 @@ pub(super) fn load() -> Result<PgConnectOptions, AgentError> {
         )
         .map_err(|_| AgentError::InvalidCredentials)?,
     );
-    let metadata = file.metadata().map_err(|_| AgentError::InvalidCredentials)?;
+    let metadata = file
+        .metadata()
+        .map_err(|_| AgentError::InvalidCredentials)?;
     if !metadata.is_file()
         || (metadata.uid() != 0 && metadata.uid() != uid)
         || metadata.mode() & 0o7777 != 0o400
@@ -118,9 +129,16 @@ fn parse(text: &str) -> Result<PgConnectOptions, AgentError> {
     {
         return invalid();
     }
-    let host = url.host_str().filter(|host| !host.is_empty()).ok_or(AgentError::InvalidCredentials)?;
+    let host = url
+        .host_str()
+        .filter(|host| !host.is_empty())
+        .ok_or(AgentError::InvalidCredentials)?;
     let password = decode(url.password().ok_or(AgentError::InvalidCredentials)?)?;
-    let database = decode(url.path().strip_prefix('/').ok_or(AgentError::InvalidCredentials)?)?;
+    let database = decode(
+        url.path()
+            .strip_prefix('/')
+            .ok_or(AgentError::InvalidCredentials)?,
+    )?;
     if database.contains('/') || host.contains('%') || host.contains(',') || url.port() == Some(0) {
         return invalid();
     }

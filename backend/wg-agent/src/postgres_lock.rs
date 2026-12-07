@@ -90,12 +90,13 @@ impl PgSession {
             return Err(AgentError::DatabaseNotPrimary);
         }
         let (key1, key2) = GATEWAY_LOCK_KEY;
-        let acquired = sqlx::query_scalar::<_, bool>("SELECT pg_try_advisory_lock($1::int4, $2::int4)")
-            .bind(key1)
-            .bind(key2)
-            .fetch_all(&mut connection)
-            .await
-            .map_err(|_| AgentError::DatabaseUnavailable)?;
+        let acquired =
+            sqlx::query_scalar::<_, bool>("SELECT pg_try_advisory_lock($1::int4, $2::int4)")
+                .bind(key1)
+                .bind(key2)
+                .fetch_all(&mut connection)
+                .await
+                .map_err(|_| AgentError::DatabaseUnavailable)?;
         match acquired.as_slice() {
             [true] => {}
             [false] => return Err(AgentError::DatabaseBusy),
@@ -340,7 +341,7 @@ fn host_error(error: HostLockError) -> AgentError {
 impl Lease for HostLease {
     async fn verify(&mut self, deadline: Duration) -> Result<(), AgentError> {
         self.0
-            .0
+             .0
             .lock()
             .map_err(|_| AgentError::LockLost)?
             .verify(deadline)
@@ -481,7 +482,9 @@ mod tests {
             stall: true,
             dropped: dropped.clone(),
         };
-        let Ok(mut lease) = PostgresLease::start(async { Ok(session) }, host.clone(), CALL_DEADLINE).await else {
+        let Ok(mut lease) =
+            PostgresLease::start(async { Ok(session) }, host.clone(), CALL_DEADLINE).await
+        else {
             panic!("mock acquisition failed");
         };
         assert_eq!(Arc::strong_count(&host), 2);
@@ -504,7 +507,9 @@ mod tests {
             stall: false,
             dropped: dropped.clone(),
         };
-        let Ok(mut lease) = PostgresLease::start(async { Ok(session) }, host.clone(), CALL_DEADLINE).await else {
+        let Ok(mut lease) =
+            PostgresLease::start(async { Ok(session) }, host.clone(), CALL_DEADLINE).await
+        else {
             panic!("mock acquisition failed");
         };
         assert_eq!(lease.verify(CALL_DEADLINE).await, Ok(()));
@@ -521,18 +526,16 @@ mod tests {
             stall: true,
             dropped: dropped.clone(),
         };
-        let Ok(mut lease) = PostgresLease::start(
-            async { Ok(session) },
-            host.clone(),
-            CALL_DEADLINE,
-        )
-        .await
+        let Ok(mut lease) =
+            PostgresLease::start(async { Ok(session) }, host.clone(), CALL_DEADLINE).await
         else {
             panic!("mock acquisition failed");
         };
-        assert!(timeout(Duration::from_millis(20), lease.verify(CALL_DEADLINE))
-            .await
-            .is_err());
+        assert!(
+            timeout(Duration::from_millis(20), lease.verify(CALL_DEADLINE))
+                .await
+                .is_err()
+        );
         assert_eq!(lease.verify(CALL_DEADLINE).await, Err(AgentError::Stopped));
         assert_eq!(lease.release(CALL_DEADLINE).await, Ok(()));
         assert!(dropped.load(Ordering::SeqCst));
