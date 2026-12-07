@@ -10,11 +10,14 @@
 //!   pinned router certificate).
 //! * [`authentication`]: login for RouterOS 6.43+ and v7.
 //! * [`client`]: a managed router that reconnects with backoff.
+//! * [`capabilities`]: what a router is and can do (model, version, Wi-Fi
+//!   stack, packages), discovered with read-only commands and cached.
 //!
 //! No unsafe code, no C dependencies. Live routers are reached only through
 //! [`client`]; tests use an in-process mock router.
 
 pub mod authentication;
+pub mod capabilities;
 pub mod client;
 pub mod codec;
 pub mod command;
@@ -25,6 +28,7 @@ pub mod tls;
 pub mod transport;
 
 pub use authentication::Password;
+pub use capabilities::{Capabilities, Version, WifiStack};
 pub use client::{connect, Router, RouterConfig, Transport};
 pub use command::Command;
 pub use connection::{Connection, ConnectionConfig, ReplyStream, Response};

@@ -11,11 +11,13 @@
 //!   reports it and the next call reconnects.
 
 use crate::authentication::{login, Password};
+use crate::capabilities::{self, Capabilities};
 use crate::command::Command;
 use crate::connection::{Connection, ConnectionConfig, ReplyStream, Response};
 use crate::error::{Error, Result};
 use crate::tls::{self, TlsTrust};
 use crate::transport::connect_tcp;
+use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::Mutex;
 use tokio::time::Instant;
@@ -138,10 +140,14 @@ struct State {
     retry_at: Option<Instant>,
 }
 
+/// How long discovered capabilities are reused before asking the router again.
+pub const CAPABILITY_TTL: Duration = Duration::from_secs(3600);
+
 /// A managed router: one shared session, reconnect with backoff.
 pub struct Router {
     config: RouterConfig,
     state: Mutex<State>,
+    capabilities: Mutex<Option<(Instant, Arc<Capabilities>)>>,
 }
 
 impl std::fmt::Debug for Router {
@@ -157,6 +163,7 @@ impl Router {
         Self {
             config,
             state: Mutex::new(State::default()),
+            capabilities: Mutex::new(None),
         }
     }
 
@@ -226,6 +233,35 @@ impl Router {
         {
             state.connection = None;
         }
+    }
+
+    /// The router's capabilities, discovered on first use and cached for
+    /// [`CAPABILITY_TTL`] (an upgrade or reboot is picked up after that, or
+    /// immediately with [`Router::refresh_capabilities`]).
+    pub async fn capabilities(&self) -> Result<Arc<Capabilities>> {
+        let mut cached = self.capabilities.lock().await;
+        if let Some((at, caps)) = cached.as_ref() {
+            if at.elapsed() < CAPABILITY_TTL {
+                return Ok(caps.clone());
+            }
+        }
+        let connection = self.connection().await?;
+        let caps = match capabilities::discover(&connection).await {
+            Ok(caps) => Arc::new(caps),
+            Err(error) => {
+                if error.is_connection_lost() {
+                    self.forget(&connection).await;
+                }
+                return Err(error);
+            }
+        };
+        *cached = Some((Instant::now(), caps.clone()));
+        Ok(caps)
+    }
+
+    /// Discards cached capabilities so the next call asks the router again.
+    pub async fn refresh_capabilities(&self) {
+        *self.capabilities.lock().await = None;
     }
 
     /// Consecutive failed connection attempts.
