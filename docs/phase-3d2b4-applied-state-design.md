@@ -134,6 +134,7 @@ isp.wireguard_reporting_control:
 - singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton)
 - reporting_enabled boolean NOT NULL DEFAULT false
 - current_epoch bigint NOT NULL DEFAULT 0 CHECK (current_epoch >= 0)
+- epoch_issued boolean NOT NULL DEFAULT false
 - last_observation_sequence bigint NOT NULL DEFAULT 0
   CHECK (last_observation_sequence >= 0)
 - reported_revision bigint NULL CHECK (reported_revision > 0)
@@ -141,7 +142,7 @@ isp.wireguard_reporting_control:
 - verified_at timestamptz NULL (latest complete report's DB acceptance time)
 - updated_at timestamptz NOT NULL DEFAULT clock_timestamp()
 
-Seed disabled, epoch 0, sequence 0, and NULL reported_revision,
+Seed disabled, epoch 0, epoch_issued false, sequence 0, and NULL reported_revision,
 observed_at, verified_at. Constraints require that a zero sequence has
 all three report fields NULL; a positive sequence requires positive
 epoch, all three non-NULL and observed_at <= verified_at. No partial
@@ -157,7 +158,8 @@ operator-only, never application credentials.
 
 Proposed isp.wireguard_begin_epoch() returns bigint, SECURITY DEFINER,
 no caller-chosen epoch. Lock control FOR UPDATE; first check enabled,
-increment current_epoch with overflow refusal, reset sequence to 0
+increment current_epoch with overflow refusal, set epoch_issued=true,
+reset sequence to 0
 and clear all three report metadata fields atomically. Requires future
 independent helper fencing and separately approved grants before use.
 No automatic enable, epoch bump, reset or restart path. Epoch
@@ -167,10 +169,16 @@ This is a durable counter, not resource fencing. Later design must
 bind issuance to verified exclusive holder and independently reject
 stale operations, including failover/old-primary cases. 0016 grants
 no reporting/epoch access to runtime. Disable invalidates all readiness
-even if rows remain; clear report metadata and reset sequence only on
-epoch advance (do not allow an in-epoch sequence reset). Require
-re-enable to advance epoch and clear report metadata in the same
-control update; otherwise reject. No activation script in 0016.
+even if rows remain. Enabling or disabling alone does not increment
+epoch, and always leaves epoch_issued=false; old report metadata may
+remain for diagnostics but is not usable. Only begin_epoch issues a
+usable epoch, advancing the counter and clearing metadata/sequence.
+Reports and readiness require enabled AND epoch_issued AND positive
+epoch. No activation script in 0016. Future operator grants must be
+column-limited to reporting_enabled, never epoch fields; only the
+reviewed issuance function may be granted to the fenced holder.
+The trusted schema owner can still deliberately alter DML/DDL; SQL
+cannot distinguish a malicious owner from its own definer function.
 
 ### Control integrity and audit
 
@@ -181,28 +189,31 @@ EXECUTE revoked from PUBLIC and isp_app:
 1. BEFORE UPDATE row guard refuses any decrease in current_epoch,
    refuses sequence decrease/reset within the same epoch, enforces
    epoch increment (exactly +1) with sequence zero and NULL report
-   metadata, and enforces fresh epoch on disabled->enabled.
-   Enforce epoch 0/no report consistency and forbid changing the
+   metadata, enabled and epoch_issued=true. Enable/disable transitions
+   must preserve epoch and report metadata and clear epoch_issued;
+   reject issuing an epoch in the same update as an enable transition.
+   Refuse epoch_issued becoming true without epoch advance. Require
+   issued implies enabled and positive epoch. Enforce epoch 0/no
+   report consistency and forbid changing the
    singleton identity. Reject deletion/truncation using separate
    existing reject_mutation-style triggers; no normal reset path.
-2. AFTER UPDATE row audit fires when reporting_enabled, current_epoch
-   or last_observation_sequence changes (IS DISTINCT FROM). Insert
+2. AFTER UPDATE row audit fires ONLY when reporting_enabled or
+   current_epoch changes (IS DISTINCT FROM). Insert
    one platform-level isp.audit_log row in the same transaction.
    Use tenant_id NULL, actor_user_id NULL, acting_as_platform true,
    action 'wireguard.control_changed', outcome 'success',
    target_type 'wireguard_reporting_control', target_id 'singleton',
    details containing session_user (database login, not current_user)
-   and old/new reporting_enabled, current_epoch,
+   and old/new reporting_enabled, current_epoch, epoch_issued,
    last_observation_sequence, reported_revision, observed_at,
    verified_at. No keys, IPs, credentials or arbitrary caller text.
    Existing 0004 audit_insert_migrator policy permits the definer
    insert even with forced RLS; no new audit grants. A failed audit
    insert aborts the control update, and rollback removes both.
    No-op updates do not emit audit. Initial seed is disabled, not
-   an activation event. Audit includes every accepted sequence
-   advance, including unchanged reports; one audit row per report
-   adds a known append-only write cost. Measure audit growth and
-   retention needs before activation, do not silently omit events.
+   an activation event. No audit on normal accepted reports, including
+   sequence advancement: immutable audit_log must not grow every
+   cycle. Rejected reports belong in redacted operational logs.
 
 The guards apply to ordinary owner DML too, but the schema owner or
 superuser can disable triggers/alter schema; no claim of tamper-proof
@@ -261,7 +272,9 @@ Completeness and acquisition freshness remain trusted-provider
 contracts, not something the DB proves from JSON; future fenced
 executor must establish that authority. No dry-run invocation.
 
-Lock control FOR UPDATE, refuse if disabled, epoch != current_epoch
+Reject transaction_isolation other than 'read committed' (including
+REPEATABLE READ and SERIALIZABLE) before doing work. Lock control
+FOR UPDATE, refuse if disabled, epoch_issued=false, epoch != current_epoch
 or <=0, sequence <= last_observation_sequence, or nonpositive
 revision. Read committed desired revision using ordinary MVCC SELECT;
 reject future revision. **No FOR SHARE, FOR UPDATE, allocator lock
@@ -303,8 +316,8 @@ filter candidates before upsert, preferred to avoid locking unchanged
 rows); no sequence-driven rewrite. Complete unchanged report writes
 zero peer rows. Control advances sequence, reported_revision,
 observed_at, verified_at, updated_at exactly once only after all
-validation and state writes succeed. Audit trigger records the same
-transaction. Rollback restores everything. No per-peer report facts.
+validation and state writes succeed. Normal reports do not generate
+audit rows. Rollback restores everything. No per-peer report facts.
 Redacted counts can include changed row count for test/measurement;
 no keys in results. Unknown keys only counted, readiness not a
 substitute for independent firewall/quarantine verification.
@@ -341,7 +354,7 @@ All three conditions required:
 
 1. Row exists for current desired generation (unrevoked peer,
    unretired router, active tenant), present AND configuration_matches.
-2. Row epoch equals current_epoch > 0.
+2. Row epoch equals current_epoch > 0 AND control epoch_issued.
 3. Control reporting_enabled, last_observation_sequence > 0, its
    reported_revision equals current committed desired revision,
    observed_at and verified_at non-NULL and each within proposed
@@ -354,7 +367,9 @@ first report refreshes them. Re-read peer/router/tenant in same
 statement, so revocation, rotation, retirement and suspension
 invalidate readiness for a new statement after commit. Already running
 statement or Repeatable Read transaction cannot see later commits;
-worker must use fresh READ COMMITTED transaction before dialing.
+worker must use a fresh READ COMMITTED statement before dialing.
+A long-running statement retains its original MVCC snapshot even
+when another transaction commits a revoke; test this explicitly.
 Database readiness cannot revoke sockets or provide resource fencing.
 
 Strict global revision equality deliberately invalidates all tenant
@@ -426,15 +441,14 @@ Test clean install, existing version 15 data, Phase 1A upgrade,
 idempotent migration runner and rollback. 0017 stays reserved.
 
 One complete report reads/compares up to 65,533 catalogued peers,
-but writes only changed/missing rows plus a single control update and
-required audit insert. First report of a new epoch refreshes the full
+but writes only changed/missing rows plus a single control update. First report of a new epoch refreshes the full
 catalog. No per-peer sequence or freshness churn. Filter unchanged
 candidates before upsert where practical to avoid unnecessary row
 locks; use distinct-value conflict WHERE as a correctness guard.
 Set-based parsing and comparison, maximum 16 MiB serialized payload.
 This reduces steady-state writes, not the cost of scanning complete
-snapshots or the audit append per report. Measure row changes, locks,
-WAL, CPU, memory, latency and audit growth at expected fleet sizes.
+snapshots. Audit only enable/disable/epoch changes. Measure row
+changes, locks, WAL, CPU, memory and latency at expected fleet sizes.
 Test unchanged report and small delta versus full epoch refresh.
 Never reduce completeness to save resources without new review.
 Run-history retention/partitioning deferred. No new external
@@ -446,7 +460,8 @@ All tests only disposable CI databases, no real router/kernel.
 Isolated admin fixtures for temporary enable/grants, rolled back or
 throwaway database; no production grants shipped.
 
-1. Initial revision 1, disabled control epoch/sequence 0, all report
+1. Initial revision 1, disabled control epoch/sequence 0, epoch_issued
+   false, all report
    metadata NULL, empty applied. Existing schema 15 peer data preserved.
 2. Multi-row INSERT/UPDATE bump once; zero-row/no-op does not;
    revoke+insert rotation may bump twice; rollback restores revision.
@@ -468,8 +483,10 @@ throwaway database; no production grants shipped.
    and revocation enforced. isp_app reads own rows only, cannot write
    singleton/applied rows or execute internal functions even after
    app.system_worker=on; test PUBLIC and CONNECT-only role.
-7. Disabled epoch/report refuse; epoch issuance/sequence/metadata
-   atomic. Old epoch, duplicate/backward sequence, future revision,
+7. Disabled epoch/report refuse; enabling alone cannot accept a
+   report or yield readiness, including re-enable with old epoch.
+   begin_epoch alone issues usable epoch; issuance/sequence/metadata
+   atomic. REPEATABLE READ and SERIALIZABLE reports rejected. Old epoch, duplicate/backward sequence, future revision,
    stale/future/regressing observation timestamp, malformed JSON,
    partial/oversized report rejected without any changes.
 8. Revoked present retained, absence becomes false, unknown counted
@@ -479,8 +496,8 @@ throwaway database; no production grants shipped.
    not ready. Test 16 MiB bound and per-peer/total limits.
 9. First report of epoch refreshes all rows (including unchanged);
    same-epoch identical report changes no peer rows/changed_at
-   (verify row versions or write counters), updates control only
-   plus audit. Single peer drift changes exactly that row; newly
+   (verify row versions or write counters), updates control only,
+   no audit. Single peer drift changes exactly that row; newly
    catalogued missing row inserted. Second epoch invalidates prior
    evidence, then full refresh restores readiness for unchanged peers.
 10. Readiness true only isolated enabled fixture for exact desired
@@ -489,11 +506,15 @@ throwaway database; no production grants shipped.
     Revoke/rotate/retire/suspend/disable/stale control/new epoch false.
     Race desired commit during report: old revision accepted but
     readiness false; next complete current-revision report restores.
+    A synchronized long-running READ COMMITTED statement retains old
+    readiness across a concurrent committed revoke; the next statement
+    returns false. This is not socket authorization.
 11. Control audit: platform tenant_id NULL, session_user captured,
-    correct before/after values for enabled/epoch/sequence/report
-    metadata, one row per change, no-op no row; audit rollback with
-    control. Owner ordinary DML epoch decrease, in-epoch sequence
-    reset, deletion/truncation and re-enable without epoch rejected.
+    correct before/after values for enable/disable/epoch changes,
+    one row per such change, no audit for report sequence changes or
+    no-op; audit rollback with control. Owner ordinary DML epoch
+    decrease, in-epoch sequence reset, deletion/truncation, combined
+    enable+issue and marking issued without increment rejected.
     Audit insert failure aborts control change. Do not claim owner
     cannot bypass DDL. No runtime role may mint epochs.
 12. Clean install/upgrade from schema 15/Phase 1A upgrade, schema
@@ -512,12 +533,14 @@ revision lock for reporter, column-specific lifecycle triggers,
 control audit/monotonic epoch guard, and set-based parsed inet
 comparison with 16 MiB cap.
 
-Additional design choices for confirmation: clear report metadata
-on epoch advance and require fresh epoch on re-enable; preserve
-sequence monotonicity within epoch; use changed_at for row
-change/epoch refresh only; reject acquisition timestamp regression;
-audit every sequence advance (one append-only row per accepted
-report); prefer filtering unchanged candidates before upsert.
+Final manager review corrections: audit only enabled/epoch changes;
+enabling alone never issues an epoch, and disabling clears issuance.
+Only begin_epoch advances/marks issued in the supported API; no
+runtime grants. Reject non-READ-COMMITTED reports and test statement
+snapshot visibility. Preserve sequence monotonicity within epoch,
+clear report metadata on epoch issuance, use changed_at for changes
+or epoch refresh only, reject acquisition timestamp regression and
+filter unchanged candidates before upsert.
 The proposed 30s TTL and complete snapshot scan/write budget remain
 unmeasured. Explicitly audit actual API UPDATE lists and concurrency
 in implementation; no migration written yet.
@@ -529,5 +552,6 @@ TLS and host guard lab, cargo deny, worker/health tables and
 run-history retention are later work. Reporting disabled and no
 new roles or grants remain mandatory.
 
-No schema code until manager approves this full proposal. No live
+Manager's conditional approval at e046d38 permits the single 0016
+implementation once these corrections are reflected; keep this PR docs-only. No live
 activation authorized by design approval or migration merge.
