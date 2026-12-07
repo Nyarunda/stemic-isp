@@ -48,6 +48,12 @@ async fn owner_registration_requires_token_and_mfa() {
         .await
         .unwrap();
     assert_eq!(count, 0);
+    let status: String = sqlx::query_scalar("SELECT status FROM isp.tenants WHERE id=$1")
+        .bind(tenant)
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+    assert_eq!(status, "pending_owner");
     let digest = sqlx::query_scalar::<_, Vec<u8>>(
         "SELECT token_hash FROM isp.invitations WHERE tenant_id=$1",
     )
@@ -80,6 +86,22 @@ async fn owner_registration_requires_token_and_mfa() {
         b.body
     );
     assert_eq!(register().await.status, StatusCode::BAD_REQUEST);
+    let mut tx = begin_scoped(
+        &app.app_pool,
+        &Scope {
+            tenant_id: Some(tenant),
+            ..Scope::default()
+        },
+    )
+    .await
+    .unwrap();
+    let status: String = sqlx::query_scalar("SELECT status FROM isp.tenants WHERE id=$1")
+        .bind(tenant)
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+    assert_eq!(status, "active");
+    tx.commit().await.unwrap();
     let login = app.login(&email, PASSWORD).await;
     assert_eq!(login.status, StatusCode::OK);
     assert_eq!(login.body["mfa_setup_required"], true);

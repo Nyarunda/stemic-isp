@@ -59,10 +59,11 @@ platform and staff screens display pending/accepted/revoked/expired status
 and delivery state, never a reusable production token. Reload during
 MFA requires reopening the original link.
 
-An ISP with no members is displayed as Awaiting owner; there is no usable
-tenant membership until acceptance. Future commercial provisioning and
+A newly invited ISP has database status pending_owner and is displayed as
+Awaiting owner. First-owner acceptance atomically activates the tenant;
+there is no usable tenant membership before acceptance. Future commercial provisioning and
 router activation must also gate on an accepted active owner with MFA.
-Recovery may only issue a new owner invite if the ISP is active, has no
+Recovery may only issue a new owner invite if the ISP is active or pending_owner, has no
 members and no unrevoked unaccepted owner invite. This is not account
 password recovery or a shortcut for transferring ownership.
 

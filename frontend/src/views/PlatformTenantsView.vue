@@ -97,10 +97,10 @@ onMounted(load)
           <tbody>
             <tr v-for="t in rows" :key="t.id">
               <td><div class="cell-primary">{{ t.display_name }}</div><div class="cell-secondary mono">{{ t.slug }}</div></td>
-              <td><span class="badge" :class="t.status === 'active' ? 'badge-success' : 'badge-warning'">{{ t.status === 'active' && t.members === 0 ? 'Awaiting owner' : t.status }}</span></td>
+              <td><span class="badge" :class="t.status === 'active' ? 'badge-success' : 'badge-warning'">{{ t.status === 'pending_owner' || (t.status === 'active' && t.members === 0) ? 'Awaiting owner' : t.status }}</span></td>
               <td class="num">{{ t.members }}</td>
               <td class="muted">{{ formatTime(t.created_at) }}</td>
-              <td><button v-if="t.status === 'active' && t.members === 0" type="button" class="btn btn-outline btn-sm" @click="recoverId = t.id">Recover owner</button></td>
+              <td><button v-if="(t.status === 'pending_owner' || t.status === 'active') && t.members === 0" type="button" class="btn btn-outline btn-sm" @click="recoverId = t.id">Recover owner</button></td>
             </tr>
           </tbody>
         </table>

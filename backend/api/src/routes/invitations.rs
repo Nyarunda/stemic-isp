@@ -344,7 +344,9 @@ pub async fn invite_owner(
     let mut tx = db::begin_scoped(&state.pool, &ctx.platform_scope()).await?;
     session_valid(&mut tx, &ctx, true).await?;
     let tenant_id = Uuid::new_v4();
-    sqlx::query("INSERT INTO isp.tenants (id, slug, display_name) VALUES ($1,$2,$3)")
+    sqlx::query(
+        "INSERT INTO isp.tenants (id, slug, display_name, status) VALUES ($1,$2,$3,'pending_owner')",
+    )
         .bind(tenant_id)
         .bind(slug)
         .bind(name)
@@ -786,7 +788,7 @@ pub async fn recover_owner(
     tenant_lock(&mut tx, tenant_id).await?;
     session_valid(&mut tx, &ctx, true).await?;
     let ownerless: bool = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM isp.tenants t WHERE t.id=$1 AND t.status='active' \
+        "SELECT EXISTS (SELECT 1 FROM isp.tenants t WHERE t.id=$1 AND t.status IN ('active','pending_owner') \
          AND NOT EXISTS (SELECT 1 FROM isp.memberships m WHERE m.tenant_id=t.id) \
          AND NOT EXISTS (SELECT 1 FROM isp.invitations i WHERE i.tenant_id=t.id \
              AND i.issued_as_platform AND i.revoked_at IS NULL AND i.accepted_at IS NULL))",
@@ -799,6 +801,10 @@ pub async fn recover_owner(
             "ISP is not awaiting a new owner invitation".into(),
         ));
     }
+    sqlx::query("UPDATE isp.tenants SET status='pending_owner' WHERE id=$1")
+        .bind(tenant_id)
+        .execute(&mut *tx)
+        .await?;
     let pending = issue(
         &mut tx,
         &state,

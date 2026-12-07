@@ -1,4 +1,7 @@
 -- Phase 1C.2: invitation lifecycle; token material is never readable by isp_app.
+ALTER TABLE isp.tenants DROP CONSTRAINT tenants_status_check;
+ALTER TABLE isp.tenants ADD CONSTRAINT tenants_status_check
+    CHECK (status IN ('active','paused','closed','pending_owner'));
 CREATE TABLE isp.invitations (
     id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
     tenant_id uuid NOT NULL REFERENCES isp.tenants(id),
@@ -25,6 +28,8 @@ CREATE TABLE isp.invitations (
 CREATE INDEX invitations_tenant_created_idx ON isp.invitations(tenant_id, created_at DESC);
 CREATE UNIQUE INDEX invitations_pending_email_idx ON isp.invitations(tenant_id, email)
     WHERE accepted_at IS NULL AND revoked_at IS NULL;
+CREATE UNIQUE INDEX invitations_pending_owner_idx ON isp.invitations(tenant_id)
+    WHERE issued_as_platform AND accepted_at IS NULL AND revoked_at IS NULL;
 
 -- Like the global identity credential functions, the owner may look up one
 -- invitation by its secret digest. The runtime role cannot SELECT that digest.
@@ -100,7 +105,8 @@ BEGIN
       AND revoked_at IS NULL AND accepted_at IS NULL AND expires_at > clock_timestamp()
     FOR UPDATE;
     IF NOT FOUND THEN RETURN 'invalid'; END IF;
-    IF NOT EXISTS (SELECT 1 FROM isp.tenants WHERE id=v_inv.tenant_id AND status='active') THEN
+    IF NOT EXISTS (SELECT 1 FROM isp.tenants WHERE id=v_inv.tenant_id
+                   AND status=CASE WHEN v_inv.issued_as_platform THEN 'pending_owner' ELSE 'active' END) THEN
         RETURN 'invalid';
     END IF;
     IF v_inv.issued_as_platform THEN
@@ -157,6 +163,12 @@ BEGIN
     IF NOT FOUND THEN
         RAISE EXCEPTION 'invitation expired during acceptance' USING ERRCODE='23514';
     END IF;
+    IF v_inv.issued_as_platform THEN
+        UPDATE isp.tenants SET status='active' WHERE id=v_inv.tenant_id AND status='pending_owner';
+        IF NOT FOUND THEN
+            RAISE EXCEPTION 'tenant activation conflict' USING ERRCODE='23514';
+        END IF;
+    END IF;
     RETURN 'accepted';
 END
 $$;
@@ -170,6 +182,10 @@ GRANT EXECUTE ON FUNCTION isp.invitation_finish(bytea,uuid,uuid,text) TO isp_app
 
 CREATE POLICY invitation_tenant_migrator_select ON isp.tenants
     FOR SELECT TO isp_migrator USING (id = isp.current_tenant_id());
+CREATE POLICY invitation_tenant_migrator_activate ON isp.tenants
+    FOR UPDATE TO isp_migrator
+    USING (id = isp.current_tenant_id() AND status='pending_owner')
+    WITH CHECK (id = isp.current_tenant_id() AND status='active');
 
 CREATE FUNCTION isp.invitation_preview(p_hash bytea)
 RETURNS TABLE (tenant_name text, email text, role text, expires_at timestamptz)
@@ -178,7 +194,8 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, isp AS $$
     FROM isp.invitations i JOIN isp.tenants t ON t.id=i.tenant_id
     WHERE i.token_hash=p_hash AND i.tenant_id=isp.current_tenant_id()
       AND i.accepted_at IS NULL AND i.revoked_at IS NULL
-      AND i.expires_at > statement_timestamp() AND t.status='active'
+      AND i.expires_at > statement_timestamp()
+      AND t.status=CASE WHEN i.issued_as_platform THEN 'pending_owner' ELSE 'active' END
 $$;
 REVOKE ALL ON FUNCTION isp.invitation_preview(bytea) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION isp.invitation_preview(bytea) TO isp_app;
