@@ -171,7 +171,7 @@ FOR EACH ROW EXECUTE FUNCTION isp.wireguard_guard_retirement();
 -- One authoritative desired predicate, not exposed to runtime roles.
 CREATE FUNCTION isp.wireguard_desired_peers()
 RETURNS TABLE (tenant_id uuid, peer_id uuid, router_id uuid, public_key bytea, tunnel_ip inet)
-LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,isp AS $
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,isp AS $$
     SELECT p.tenant_id,p.id,p.router_id,p.public_key,p.tunnel_ip
     FROM isp.wireguard_peers p
     JOIN isp.routers r ON r.tenant_id=p.tenant_id AND r.id=p.router_id
@@ -279,7 +279,7 @@ CREATE FUNCTION isp.wireguard_record_observation(
     p_epoch bigint,p_sequence bigint,p_desired_revision bigint,
     p_observed_at timestamptz,p_observed jsonb
 ) RETURNS jsonb
-LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,isp AS $
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,isp AS $$
 DECLARE
     ctl isp.wireguard_reporting_control%ROWTYPE;
     v_now timestamptz;
@@ -390,7 +390,7 @@ FROM PUBLIC, isp_app;
 -- Readiness evidence only, no socket/kernel authorization. Use a fresh
 -- READ COMMITTED statement; a previously started statement retains MVCC.
 CREATE FUNCTION isp.wireguard_router_path_ready(p_tenant uuid,p_router uuid) RETURNS boolean
-LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,isp AS $
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,isp AS $$
     SELECT EXISTS (
         SELECT 1 FROM isp.wireguard_desired_peers() p
         JOIN isp.wireguard_applied_state a
