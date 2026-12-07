@@ -14,15 +14,30 @@ use crate::authentication::{login, Password};
 use crate::command::Command;
 use crate::connection::{Connection, ConnectionConfig, ReplyStream, Response};
 use crate::error::{Error, Result};
+use crate::tls::{self, TlsTrust};
 use crate::transport::connect_tcp;
 use std::time::Duration;
 use tokio::sync::Mutex;
 use tokio::time::Instant;
 
+/// How the API session travels over the network.
+#[derive(Debug, Clone)]
+pub enum Transport {
+    /// API-SSL (normally port 8729) with the router's certificate validated.
+    Tls(TlsTrust),
+    /// Plain API (port 8728): the password crosses the network unencrypted.
+    /// Only for the mock router and isolated laboratory networks.
+    InsecurePlaintext,
+}
+
 #[derive(Debug, Clone)]
 pub struct RouterConfig {
-    /// `host:port`, for example `10.10.0.1:8728`.
+    /// `host:port`, for example `10.10.0.1:8729`.
     pub address: String,
+    pub transport: Transport,
+    /// Name checked against the certificate; defaults to the host in
+    /// `address`. Ignored for pinned certificates.
+    pub server_name: Option<String>,
     pub username: String,
     pub password: Password,
     pub connect_timeout: Duration,
@@ -33,13 +48,17 @@ pub struct RouterConfig {
 }
 
 impl RouterConfig {
+    /// A router reached over API-SSL, trusted as `trust` says.
     pub fn new(
         address: impl Into<String>,
         username: impl Into<String>,
         password: Password,
+        trust: TlsTrust,
     ) -> Self {
         Self {
             address: address.into(),
+            transport: Transport::Tls(trust),
+            server_name: None,
             username: username.into(),
             password,
             connect_timeout: Duration::from_secs(5),
@@ -48,12 +67,41 @@ impl RouterConfig {
             connection: ConnectionConfig::default(),
         }
     }
+
+    /// The same router over the plain API. The password is sent in clear:
+    /// use only with the mock router or an isolated laboratory network.
+    pub fn insecure_plaintext(
+        address: impl Into<String>,
+        username: impl Into<String>,
+        password: Password,
+    ) -> Self {
+        Self {
+            transport: Transport::InsecurePlaintext,
+            ..Self::new(address, username, password, TlsTrust::PublicRoots)
+        }
+    }
 }
 
 /// Connects and logs in once, without backoff handling.
 pub async fn connect(config: &RouterConfig) -> Result<Connection> {
     let stream = connect_tcp(&config.address, config.connect_timeout).await?;
-    let connection = Connection::new(stream, config.connection.clone());
+    let connection = match &config.transport {
+        Transport::InsecurePlaintext => {
+            tracing::warn!(router = %config.address, "plain RouterOS API: credentials are not encrypted");
+            Connection::new(stream, config.connection.clone())
+        }
+        Transport::Tls(trust) => {
+            let name = tls::server_name(config.server_name.as_deref().unwrap_or(&config.address))?;
+            let tls = tls::connect(
+                stream,
+                tls::client_config(trust)?,
+                name,
+                config.connect_timeout,
+            )
+            .await?;
+            Connection::new(tls, config.connection.clone())
+        }
+    };
     tokio::time::timeout(
         config.login_timeout,
         login(

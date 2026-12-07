@@ -10,6 +10,10 @@ tokio = { workspace = true, features = ["io-util"] }
 thiserror.workspace = true
 tracing.workspace = true
 md-5 = "0.10"
+# Same rustls build as sqlx (ring provider), so no new crates are compiled.
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+webpki-roots = "1"
+sha2.workspace = true
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["io-util", "rt-multi-thread", "macros", "test-util"] }

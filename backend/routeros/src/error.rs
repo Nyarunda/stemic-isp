@@ -70,6 +70,8 @@ pub enum Error {
     TooManyRows(usize),
     #[error("reply consumer stalled; command cancelled to protect the connection")]
     ConsumerStalled,
+    #[error("TLS: {0}")]
+    Tls(String),
     #[error("authentication failed")]
     AuthenticationFailed,
     #[error("router uses the pre-6.43 challenge login, which is disabled")]
