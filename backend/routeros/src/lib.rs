@@ -1,0 +1,29 @@
+//! Native asynchronous client for the MikroTik RouterOS API.
+//!
+//! Layers, bottom up:
+//!
+//! * [`codec`]: the binary word and sentence format, incremental and bounded.
+//! * [`command`] / [`response`]: building commands, parsing replies.
+//! * [`connection`]: one tagged, multiplexed session with per-router
+//!   concurrency limits, timeouts, cancellation and backpressure.
+//! * [`authentication`]: login for RouterOS 6.43+ and v7.
+//! * [`client`]: a managed router that reconnects with backoff.
+//!
+//! No unsafe code, no C dependencies. Live routers are reached only through
+//! [`client`]; tests use an in-process mock router.
+
+pub mod authentication;
+pub mod client;
+pub mod codec;
+pub mod command;
+pub mod connection;
+pub mod error;
+pub mod response;
+pub mod transport;
+
+pub use authentication::Password;
+pub use client::{connect, Router, RouterConfig};
+pub use command::Command;
+pub use connection::{Connection, ConnectionConfig, ReplyStream, Response};
+pub use error::{CodecError, CommandError, Error, Result, Trap};
+pub use response::{Reply, ReplyKind, Row};

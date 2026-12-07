@@ -1,5 +1,5 @@
 [workspace]
-members = ["backend/api", "backend/domain", "backend/secrets"]
+members = ["backend/api", "backend/domain", "backend/routeros", "backend/secrets"]
 resolver = "2"
 
 [workspace.package]
