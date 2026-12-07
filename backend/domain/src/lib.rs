@@ -24,10 +24,14 @@ pub enum Permission {
     RoutersRead,
     RoutersManage,
     RoutersCredentials,
+    CustomersRead,
+    CustomersManage,
+    PlansRead,
+    PlansManage,
 }
 
 impl Permission {
-    pub const ALL: [Permission; 14] = [
+    pub const ALL: [Permission; 18] = [
         Permission::TenantRead,
         Permission::TenantManage,
         Permission::UsersRead,
@@ -42,6 +46,10 @@ impl Permission {
         Permission::RoutersRead,
         Permission::RoutersManage,
         Permission::RoutersCredentials,
+        Permission::CustomersRead,
+        Permission::CustomersManage,
+        Permission::PlansRead,
+        Permission::PlansManage,
     ];
 
     pub const fn key(self) -> &'static str {
@@ -60,6 +68,10 @@ impl Permission {
             Permission::RoutersRead => "routers.read",
             Permission::RoutersManage => "routers.manage",
             Permission::RoutersCredentials => "routers.credentials",
+            Permission::CustomersRead => "customers.read",
+            Permission::CustomersManage => "customers.manage",
+            Permission::PlansRead => "plans.read",
+            Permission::PlansManage => "plans.manage",
         }
     }
 
