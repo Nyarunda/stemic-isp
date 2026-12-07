@@ -320,11 +320,7 @@ mod tests {
             })
         }
 
-        fn try_database_lock(
-            &mut self,
-            key: i64,
-            deadline: Duration,
-        ) -> Result<Guard, AgentError> {
+        fn try_database_lock(&mut self, key: i64, deadline: Duration) -> Result<Guard, AgentError> {
             assert_eq!(key, GATEWAY_LOCK_KEY);
             assert_eq!(deadline, CALL_DEADLINE);
             let mut state = self.0.borrow_mut();
@@ -364,7 +360,11 @@ mod tests {
                 },
                 namespace: NamespaceIdentity {
                     device: NS.device,
-                    inode: if state.foreign_namespace { 43 } else { NS.inode },
+                    inode: if state.foreign_namespace {
+                        43
+                    } else {
+                        NS.inode
+                    },
                 },
                 index: if state.foreign_index { 8 } else { 7 },
                 kind: if state.foreign_kind {
@@ -466,10 +466,7 @@ mod tests {
                 state.host_lost = lose_host;
                 state.db_lost = !lose_host;
             }
-            assert_eq!(
-                run.preview(&Operation::show()),
-                Err(AgentError::LockLost)
-            );
+            assert_eq!(run.preview(&Operation::show()), Err(AgentError::LockLost));
             {
                 let mut state = mock.0.borrow_mut();
                 state.host_lost = false;
