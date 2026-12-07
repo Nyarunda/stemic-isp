@@ -115,7 +115,10 @@ pub fn app(state: AppState) -> Router {
         )
         .route("/routers", get(routers::list).post(routers::register))
         .route("/routers/{id}", get(routers::get).patch(routers::update))
-        .route("/routers/{id}/credentials", put(routers::rotate_credentials))
+        .route(
+            "/routers/{id}/credentials",
+            put(routers::rotate_credentials),
+        )
         .route("/routers/{id}/retire", post(routers::retire))
         .route("/secrets", get(journal_routes::list_secrets))
         .route("/secrets/{name}", put(journal_routes::put_secret))

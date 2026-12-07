@@ -63,11 +63,7 @@ pub async fn list(
     Ok(Json(rows))
 }
 
-async fn load(
-    conn: &mut PgConnection,
-    tenant_id: Uuid,
-    id: Uuid,
-) -> ApiResult<RouterView> {
+async fn load(conn: &mut PgConnection, tenant_id: Uuid, id: Uuid) -> ApiResult<RouterView> {
     sqlx::query_as::<_, RouterView>(&format!(
         "SELECT {FIELDS} FROM isp.routers WHERE tenant_id=$1 AND id=$2"
     ))
@@ -106,7 +102,9 @@ impl Metadata {
             || self.name.chars().any(char::is_control)
             || self.site.chars().any(char::is_control)
         {
-            return Err(ApiError::BadRequest("invalid router name or site (maximum 100 characters)".into()));
+            return Err(ApiError::BadRequest(
+                "invalid router name or site (maximum 100 characters)".into(),
+            ));
         }
         Ok(())
     }
@@ -128,11 +126,15 @@ fn default_port() -> u16 {
 }
 
 fn private_ip(value: &str) -> ApiResult<Ipv4Addr> {
-    let ip: Ipv4Addr = value.trim().parse()
+    let ip: Ipv4Addr = value
+        .trim()
+        .parse()
         .map_err(|_| ApiError::BadRequest("enter a private IPv4 management address".into()))?;
     let octets = ip.octets();
     if !(ip.is_private() || (octets[0] == 100 && (64..=127).contains(&octets[1]))) {
-        return Err(ApiError::BadRequest("only private or shared-address IPv4 management IPs are supported".into()));
+        return Err(ApiError::BadRequest(
+            "only private or shared-address IPv4 management IPs are supported".into(),
+        ));
     }
     Ok(ip)
 }
@@ -140,7 +142,9 @@ fn private_ip(value: &str) -> ApiResult<Ipv4Addr> {
 fn fingerprint(value: &str) -> ApiResult<String> {
     let hex: String = value.chars().filter(|c| !matches!(c, ':' | ' ')).collect();
     if hex.len() != 64 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return Err(ApiError::BadRequest("enter the router certificate SHA-256 fingerprint".into()));
+        return Err(ApiError::BadRequest(
+            "enter the router certificate SHA-256 fingerprint".into(),
+        ));
     }
     Ok(hex.to_ascii_lowercase())
 }
@@ -163,7 +167,9 @@ impl Connection {
             || self.username.chars().any(char::is_control)
             || self.password.chars().any(char::is_control)
         {
-            return Err(ApiError::BadRequest("invalid API port or credentials".into()));
+            return Err(ApiError::BadRequest(
+                "invalid API port or credentials".into(),
+            ));
         }
         let bytes = serde_json::to_vec(&Credential {
             username: &self.username,
@@ -209,14 +215,29 @@ pub async fn register(
     let secret_name = format!("router.{id}");
     let mut tx = db::begin_scoped(&state.pool, &ctx.tenant_scope(tenant)).await?;
     auth::revalidate_tenant_mutation(
-        &mut tx, &ctx, tenant.tenant_id, Permission::RoutersManage, true,
-    ).await?;
+        &mut tx,
+        &ctx,
+        tenant.tenant_id,
+        Permission::RoutersManage,
+        true,
+    )
+    .await?;
     auth::revalidate_tenant_mutation(
-        &mut tx, &ctx, tenant.tenant_id, Permission::RoutersCredentials, true,
-    ).await?;
+        &mut tx,
+        &ctx,
+        tenant.tenant_id,
+        Permission::RoutersCredentials,
+        true,
+    )
+    .await?;
     secrets_store::put(
-        &mut tx, &state.config.keyring, tenant.tenant_id, &secret_name, &credential,
-    ).await?;
+        &mut tx,
+        &state.config.keyring,
+        tenant.tenant_id,
+        &secret_name,
+        &credential,
+    )
+    .await?;
     let row = sqlx::query_as::<_, RouterView>(&format!(
         "INSERT INTO isp.routers (tenant_id,id,name,site,management_ip,api_port,tls_fingerprint,credential_name,created_by) \
          VALUES ($1,$2,$3,$4,$5::inet,$6,$7,$8,$9) RETURNING {FIELDS}"
@@ -239,7 +260,8 @@ pub async fn register(
             .actor(ctx.user_id)
             .target("router", id)
             .ip(meta.ip.as_deref()),
-    ).await?;
+    )
+    .await?;
     tx.commit().await?;
     Ok((StatusCode::CREATED, Json(row)))
 }
@@ -252,15 +274,23 @@ pub struct UpdateRequest {
 }
 
 async fn require_current(
-    conn: &mut PgConnection, tenant_id: Uuid, id: Uuid, revision: i64,
+    conn: &mut PgConnection,
+    tenant_id: Uuid,
+    id: Uuid,
+    revision: i64,
 ) -> ApiResult<()> {
     let current: Option<(i64, Option<OffsetDateTime>)> = sqlx::query_as(
         "SELECT revision, retired_at FROM isp.routers WHERE tenant_id=$1 AND id=$2 FOR UPDATE",
     )
-    .bind(tenant_id).bind(id).fetch_optional(conn).await?;
+    .bind(tenant_id)
+    .bind(id)
+    .fetch_optional(conn)
+    .await?;
     let (actual, retired) = current.ok_or(ApiError::NotFound)?;
     if actual != revision || retired.is_some() {
-        return Err(ApiError::Conflict("router changed or retired; refresh inventory".into()));
+        return Err(ApiError::Conflict(
+            "router changed or retired; refresh inventory".into(),
+        ));
     }
     Ok(())
 }
@@ -276,19 +306,33 @@ pub async fn update(
     request.metadata.validate()?;
     let mut tx = db::begin_scoped(&state.pool, &ctx.tenant_scope(tenant)).await?;
     auth::revalidate_tenant_mutation(
-        &mut tx, &ctx, tenant.tenant_id, Permission::RoutersManage, true,
-    ).await?;
+        &mut tx,
+        &ctx,
+        tenant.tenant_id,
+        Permission::RoutersManage,
+        true,
+    )
+    .await?;
     require_current(&mut tx, tenant.tenant_id, id, request.revision).await?;
     let row = sqlx::query_as::<_, RouterView>(&format!(
         "UPDATE isp.routers SET name=$3,site=$4,revision=revision+1,updated_at=now() \
          WHERE tenant_id=$1 AND id=$2 RETURNING {FIELDS}"
     ))
-    .bind(tenant.tenant_id).bind(id)
-    .bind(request.metadata.name.trim()).bind(request.metadata.site.trim())
-    .fetch_one(&mut *tx).await?;
-    audit::record(&mut tx, &AuditEvent::new("routers.update", Outcome::Success)
-        .tenant(tenant.tenant_id).actor(ctx.user_id).target("router", id)
-        .ip(meta.ip.as_deref())).await?;
+    .bind(tenant.tenant_id)
+    .bind(id)
+    .bind(request.metadata.name.trim())
+    .bind(request.metadata.site.trim())
+    .fetch_one(&mut *tx)
+    .await?;
+    audit::record(
+        &mut tx,
+        &AuditEvent::new("routers.update", Outcome::Success)
+            .tenant(tenant.tenant_id)
+            .actor(ctx.user_id)
+            .target("router", id)
+            .ip(meta.ip.as_deref()),
+    )
+    .await?;
     tx.commit().await?;
     Ok(Json(row))
 }
@@ -312,17 +356,32 @@ pub async fn rotate_credentials(
     let (ip, pin, credential) = request.connection.validated()?;
     let mut tx = db::begin_scoped(&state.pool, &ctx.tenant_scope(tenant)).await?;
     auth::revalidate_tenant_mutation(
-        &mut tx, &ctx, tenant.tenant_id, Permission::RoutersManage, true,
-    ).await?;
+        &mut tx,
+        &ctx,
+        tenant.tenant_id,
+        Permission::RoutersManage,
+        true,
+    )
+    .await?;
     auth::revalidate_tenant_mutation(
-        &mut tx, &ctx, tenant.tenant_id, Permission::RoutersCredentials, true,
-    ).await?;
+        &mut tx,
+        &ctx,
+        tenant.tenant_id,
+        Permission::RoutersCredentials,
+        true,
+    )
+    .await?;
     require_current(&mut tx, tenant.tenant_id, id, request.revision).await?;
     // Endpoint and pin changes require fresh credentials in the same request.
     // No generic metadata patch can silently redirect an existing password.
     secrets_store::put(
-        &mut tx, &state.config.keyring, tenant.tenant_id, &format!("router.{id}"), &credential,
-    ).await?;
+        &mut tx,
+        &state.config.keyring,
+        tenant.tenant_id,
+        &format!("router.{id}"),
+        &credential,
+    )
+    .await?;
     let row = sqlx::query_as::<_, RouterView>(&format!(
         "UPDATE isp.routers SET management_ip=$3::inet,api_port=$4,tls_fingerprint=$5,revision=revision+1,updated_at=now() \
          WHERE tenant_id=$1 AND id=$2 RETURNING {FIELDS}"
@@ -330,9 +389,15 @@ pub async fn rotate_credentials(
     .bind(tenant.tenant_id).bind(id).bind(ip)
     .bind(i32::from(request.connection.api_port)).bind(pin)
     .fetch_one(&mut *tx).await?;
-    audit::record(&mut tx, &AuditEvent::new("routers.credentials_rotate", Outcome::Success)
-        .tenant(tenant.tenant_id).actor(ctx.user_id).target("router", id)
-        .ip(meta.ip.as_deref())).await?;
+    audit::record(
+        &mut tx,
+        &AuditEvent::new("routers.credentials_rotate", Outcome::Success)
+            .tenant(tenant.tenant_id)
+            .actor(ctx.user_id)
+            .target("router", id)
+            .ip(meta.ip.as_deref()),
+    )
+    .await?;
     tx.commit().await?;
     Ok(Json(row))
 }
@@ -353,17 +418,32 @@ pub async fn retire(
     let tenant = ctx.require_tenant(Permission::RoutersManage)?;
     let mut tx = db::begin_scoped(&state.pool, &ctx.tenant_scope(tenant)).await?;
     auth::revalidate_tenant_mutation(
-        &mut tx, &ctx, tenant.tenant_id, Permission::RoutersManage, true,
-    ).await?;
+        &mut tx,
+        &ctx,
+        tenant.tenant_id,
+        Permission::RoutersManage,
+        true,
+    )
+    .await?;
     require_current(&mut tx, tenant.tenant_id, id, request.revision).await?;
     let row = sqlx::query_as::<_, RouterView>(&format!(
         "UPDATE isp.routers SET retired_at=now(),revision=revision+1,updated_at=now() \
          WHERE tenant_id=$1 AND id=$2 RETURNING {FIELDS}"
     ))
-    .bind(tenant.tenant_id).bind(id).fetch_one(&mut *tx).await?;
-    audit::record(&mut tx, &AuditEvent::new("routers.retire", Outcome::Success)
-        .tenant(tenant.tenant_id).actor(ctx.user_id).target("router", id)
-        .ip(meta.ip.as_deref()).details(json!({"revision":row.revision}))).await?;
+    .bind(tenant.tenant_id)
+    .bind(id)
+    .fetch_one(&mut *tx)
+    .await?;
+    audit::record(
+        &mut tx,
+        &AuditEvent::new("routers.retire", Outcome::Success)
+            .tenant(tenant.tenant_id)
+            .actor(ctx.user_id)
+            .target("router", id)
+            .ip(meta.ip.as_deref())
+            .details(json!({"revision":row.revision})),
+    )
+    .await?;
     tx.commit().await?;
     Ok(Json(row))
 }
@@ -377,7 +457,14 @@ mod tests {
         for ip in ["10.0.0.1", "192.168.88.1", "172.16.0.1", "100.64.0.1"] {
             assert!(private_ip(ip).is_ok());
         }
-        for ip in ["127.0.0.1", "169.254.169.254", "8.8.8.8", "::1", "router.test", "0.0.0.0"] {
+        for ip in [
+            "127.0.0.1",
+            "169.254.169.254",
+            "8.8.8.8",
+            "::1",
+            "router.test",
+            "0.0.0.0",
+        ] {
             assert!(private_ip(ip).is_err());
         }
         assert_eq!(fingerprint(&"AB:".repeat(32)).ok(), Some("ab".repeat(32)));
