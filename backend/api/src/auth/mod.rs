@@ -6,6 +6,7 @@
 //! re-checked against the database on every request.
 
 pub mod password;
+pub mod rate_limit;
 pub mod token;
 pub mod totp;
 
@@ -106,6 +107,47 @@ impl AuthContext {
     pub fn user_scope(&self) -> Scope {
         Scope::user(self.user_id)
     }
+}
+
+/// Serialize tenant membership changes and recheck the actor at the
+/// transaction's authorization boundary. Other sensitive writes use a shared lock.
+pub async fn revalidate_tenant_mutation(
+    conn: &mut PgConnection,
+    ctx: &AuthContext,
+    tenant_id: Uuid,
+    permission: Permission,
+    exclusive: bool,
+) -> ApiResult<i32> {
+    let lock_sql = if exclusive {
+        "SELECT pg_advisory_xact_lock(hashtextextended($1, 1937011369))"
+    } else {
+        "SELECT pg_advisory_xact_lock_shared(hashtextextended($1, 1937011369))"
+    };
+    sqlx::query(lock_sql)
+        .bind(tenant_id.to_string())
+        .execute(&mut *conn)
+        .await?;
+    let rank: Option<i32> = sqlx::query_scalar(
+        "SELECT r.rank FROM isp.sessions s \
+         JOIN isp.users u ON u.id = s.user_id \
+         JOIN isp.memberships m ON m.tenant_id = s.tenant_id AND m.user_id = u.id \
+         JOIN isp.tenants t ON t.id = m.tenant_id \
+         JOIN isp.roles r ON r.key = m.role_key \
+         JOIN isp.role_permissions rp ON rp.role_key = r.key \
+         WHERE s.id = $1 AND s.user_id = $2 AND s.tenant_id = $3 \
+           AND s.revoked_at IS NULL AND s.idle_expires_at > now() AND s.absolute_expires_at > now() \
+           AND u.status = 'active' AND m.status = 'active' AND t.status = 'active' \
+           AND (NOT u.mfa_enabled OR s.mfa_verified) \
+           AND (NOT r.requires_mfa OR (u.mfa_enabled AND s.mfa_verified)) \
+           AND rp.permission_key = $4",
+    )
+    .bind(ctx.session_id)
+    .bind(ctx.user_id)
+    .bind(tenant_id)
+    .bind(permission.key())
+    .fetch_optional(conn)
+    .await?;
+    rank.ok_or(ApiError::Forbidden)
 }
 
 /// Client IP and user agent for audit records.
