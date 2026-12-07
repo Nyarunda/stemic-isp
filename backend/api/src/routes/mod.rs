@@ -5,6 +5,7 @@ pub mod journal;
 pub mod platform;
 pub mod platform_staff;
 pub mod platform_support;
+pub mod phone;
 pub mod routers;
 pub mod tenant;
 pub mod validate;
