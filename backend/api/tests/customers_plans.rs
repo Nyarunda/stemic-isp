@@ -319,7 +319,8 @@ async fn plans_are_validated_versioned_and_retired_not_deleted() {
         json!({"revision": 3, "terms": terms}),
     )
     .await;
-    assert_eq!(edit_retired.status, StatusCode::CONFLICT);
+    // Retired rows are hidden from updates by row-level security, as with routers.
+    assert_eq!(edit_retired.status, StatusCode::NOT_FOUND);
     // A retired plan keeps its record and frees its name.
     let reused = call(&app, Method::POST, "/api/plans", &isp.admin, monthly(&name)).await;
     assert_eq!(reused.status, StatusCode::CREATED, "{:?}", reused.body);
@@ -609,7 +610,8 @@ async fn customers_have_checked_account_numbers_and_a_one_way_life_cycle() {
         json!({"revision": 6}),
     )
     .await;
-    assert_eq!(again.status, StatusCode::CONFLICT);
+    // Erased rows are hidden from updates by row-level security.
+    assert_eq!(again.status, StatusCode::NOT_FOUND);
 
     // Audit records every change and carries no personal details.
     // Read through the application role scoped to this ISP (the audit table
