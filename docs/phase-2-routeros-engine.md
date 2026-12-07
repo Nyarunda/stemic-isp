@@ -14,9 +14,9 @@ It uses only crates already in the workspace (Tokio, thiserror, tracing, md-5, a
 | 2E | Connection reuse | One tagged, multiplexed session per router shared by all callers |
 | 2F | Timeouts, backpressure, reconnection | Per-command timeout with `/cancel`; bounded reply queues with stall cancellation; reconnect with exponential backoff (1 s to 60 s, 5 min after rejected credentials) |
 | 2G | REST adapter | Not started |
-| 2H | Capability discovery | Not started |
+| 2H | Capability discovery | Done: model, RouterOS version and channel, architecture, CPU, memory, storage, enabled packages, Wi-Fi stack, interface counts; four read-only commands run concurrently, cached per router for an hour |
 | 2I | Mock router, randomised tests, benchmark | Done (see below) |
-| 2J | Laboratory MikroTik | Ready to start (see below) |
+| 2J | Laboratory MikroTik | Test kit ready: opt-in read-only tests and a `probe` tool; awaiting a lab router |
 
 ## Design
 
@@ -90,11 +90,60 @@ public roots against a private certificate, 2,000-row replies, streaming
 and cancel over TLS, and a TLS client meeting a plain API port. In every
 refusal case the mock router records no login.
 
+## Laboratory router (2J)
+
+Nothing runs against a real router unless you supply its details. Only
+`print` commands are sent.
+
+**1. On the router** (RouterOS 7; adapt names): create a read-only API user
+and an API-SSL certificate, and turn off the plain API.
+
+```
+/user group add name=stemic-read policy=read,api,rest-api
+/user add name=stemic-ro group=stemic-read password="a long random password"
+/certificate add name=api-ssl common-name=lab-router key-usage=digital-signature,key-encipherment,tls-server days-valid=3650
+/certificate sign api-ssl
+/ip service set api-ssl certificate=api-ssl disabled=no
+/ip service set api disabled=yes
+/certificate print detail where name=api-ssl
+```
+
+Copy the certificate's SHA-256 fingerprint from the last command.
+
+**2. Probe it** from a machine that can reach the router:
+
+```sh
+export ROUTEROS_LAB_ADDRESS=192.168.88.1:8729
+export ROUTEROS_LAB_USER=stemic-ro
+export ROUTEROS_LAB_PASSWORD='a long random password'
+export ROUTEROS_LAB_FINGERPRINT='ab:cd:...'   # from step 1
+cargo run -p isp-routeros --example probe --release
+```
+
+The probe prints the board, RouterOS version, CPU, memory, storage, Wi-Fi
+stack, packages and interface counts, then 20 round-trip timings.
+
+**3. Run the lab tests** with the same variables:
+
+```sh
+cargo test -p isp-routeros --test lab_router -- --nocapture --test-threads=1
+```
+
+| Test | Checks |
+|---|---|
+| `lab_discovers_capabilities` | Discovery works on real hardware; RouterOS is 6.43 or newer |
+| `lab_concurrent_reads_share_one_session` | 20 sequential and 40 concurrent reads, with latencies printed |
+| `lab_interface_listing_with_proplist` | The router returns only the requested properties |
+| `lab_streaming_print_can_be_cancelled` | Repeating `print interval=1`, then `/cancel`; the session survives |
+| `lab_unknown_command_is_a_trap_not_a_disconnect` | Errors do not drop the session |
+
+Other trust modes: `ROUTEROS_LAB_CA_PEM=/path/ca.pem` (with
+`ROUTEROS_LAB_SERVER_NAME` if needed), or `ROUTEROS_LAB_PLAINTEXT=1` on an
+isolated lab network only. Without `ROUTEROS_LAB_ADDRESS`, the tests skip,
+so CI is unaffected.
+
 ## Next
 
-1. Laboratory router tests (2J) behind an explicit opt-in: a test that
-   connects to a router given by environment variables, read-only commands
-   only.
-2. Capability discovery: board, architecture, version and packages, cached
-   per router.
-3. REST adapter for RouterOS 7 where the binary API is unavailable.
+1. Run the laboratory kit on real routers (hAP, CCR, CHR; RouterOS 6.49 and
+   7.x) and record the results here.
+2. REST adapter for RouterOS 7 where the binary API is unavailable.

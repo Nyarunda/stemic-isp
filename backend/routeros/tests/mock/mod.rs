@@ -241,7 +241,11 @@ where
                         s("=board-name=hAP ax^2"),
                         s("=version=7.16.2 (stable)"),
                         s("=architecture-name=arm64"),
+                        s("=cpu=ARM64"),
                         s("=cpu-count=4"),
+                        s("=cpu-frequency=864"),
+                        s("=total-hdd-space=134217728"),
+                        s("=free-hdd-space=100000000"),
                         s("=cpu-load=3"),
                         s("=free-memory=850000000"),
                         s("=total-memory=1073741824"),
@@ -249,6 +253,39 @@ where
                     ]),
                 )
                 .await;
+                reply(&writer, &tagged(vec![s("!done")])).await;
+            }
+            "/system/routerboard/print" => {
+                reply(
+                    &writer,
+                    &tagged(vec![
+                        s("!re"),
+                        s("=routerboard=true"),
+                        s("=model=C52iG-5HaxD2HaxD"),
+                        s("=serial-number=HE0123ABC"),
+                        s("=current-firmware=7.16.2"),
+                    ]),
+                )
+                .await;
+                reply(&writer, &tagged(vec![s("!done")])).await;
+            }
+            "/system/package/print" => {
+                for (name, disabled) in [
+                    ("routeros", "false"),
+                    ("wifi-qcom", "false"),
+                    ("container", "true"),
+                ] {
+                    reply(
+                        &writer,
+                        &tagged(vec![
+                            s("!re"),
+                            format!("=name={name}"),
+                            s("=version=7.16.2"),
+                            format!("=disabled={disabled}"),
+                        ]),
+                    )
+                    .await;
+                }
                 reply(&writer, &tagged(vec![s("!done")])).await;
             }
             "/interface/print" => {
