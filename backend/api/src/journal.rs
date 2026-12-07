@@ -9,6 +9,7 @@
 use isp_domain::{validate_journal, JournalError, JournalLine, Side};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+use sha2::{Digest, Sha256};
 use sqlx::PgConnection;
 use uuid::Uuid;
 
@@ -101,6 +102,20 @@ fn validate(entry: &NewEntry) -> ApiResult<()> {
     })
 }
 
+fn fingerprint(entry: &NewEntry, reverses: Option<Uuid>) -> ApiResult<Vec<u8>> {
+    let canonical = serde_json::to_vec(&(&entry.currency, &entry.memo, reverses, &entry.lines))
+        .map_err(|e| ApiError::Internal(format!("journal fingerprint: {e}")))?;
+    Ok(Sha256::digest(canonical).to_vec())
+}
+
+fn checked_total(entry: &NewEntry) -> ApiResult<i64> {
+    entry.lines.iter().try_fold(0_i64, |total, line| {
+        total.checked_add(line.debit_minor).ok_or_else(|| {
+            ApiError::BadRequest("journal total exceeds supported minor-unit range".into())
+        })
+    })
+}
+
 /// Posts `entry` for `tenant_id`. The connection must already carry that
 /// tenant's scope (`db::begin_scoped`). Commit the transaction to publish.
 pub async fn post(
@@ -111,10 +126,15 @@ pub async fn post(
     reverses: Option<Uuid>,
 ) -> ApiResult<Posted> {
     validate(entry)?;
+    if reverses.is_none() && entry.idempotency_key.starts_with("reversal:") {
+        return Err(ApiError::BadRequest("reserved journal key namespace".into()));
+    }
+    let total_minor = checked_total(entry)?;
+    let request_fingerprint = fingerprint(entry, reverses)?;
     let entry_id = Uuid::new_v4();
     let inserted: Option<Uuid> = sqlx::query_scalar(
-        "INSERT INTO isp.journal_entries (tenant_id, id, idempotency_key, currency, memo, reverses_entry_id, posted_by) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7) \
+        "INSERT INTO isp.journal_entries (tenant_id, id, idempotency_key, currency, memo, reverses_entry_id, posted_by, request_fingerprint) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8) \
          ON CONFLICT (tenant_id, idempotency_key) DO NOTHING RETURNING id",
     )
     .bind(tenant_id)
@@ -124,17 +144,54 @@ pub async fn post(
     .bind(&entry.memo)
     .bind(reverses)
     .bind(actor)
+    .bind(&request_fingerprint)
     .fetch_optional(&mut *conn)
     .await?;
 
     if inserted.is_none() {
-        let existing: Uuid = sqlx::query_scalar(
-            "SELECT id FROM isp.journal_entries WHERE tenant_id = $1 AND idempotency_key = $2",
+        let (existing, stored, currency, memo, existing_reverses): (
+            Uuid,
+            Option<Vec<u8>>,
+            String,
+            String,
+            Option<Uuid>,
+        ) = sqlx::query_as(
+            "SELECT id, request_fingerprint, currency, memo, reverses_entry_id \
+             FROM isp.journal_entries WHERE tenant_id = $1 AND idempotency_key = $2",
         )
         .bind(tenant_id)
         .bind(&entry.idempotency_key)
         .fetch_one(&mut *conn)
         .await?;
+        let matches = if let Some(stored) = stored {
+            stored == request_fingerprint
+        } else {
+            let old_lines: Vec<(Uuid, i64, i64)> = sqlx::query_as(
+                "SELECT account_id, debit_minor, credit_minor FROM isp.journal_lines \
+                 WHERE tenant_id = $1 AND entry_id = $2 ORDER BY line_no",
+            )
+            .bind(tenant_id)
+            .bind(existing)
+            .fetch_all(&mut *conn)
+            .await?;
+            currency.trim() == entry.currency
+                && memo == entry.memo
+                && existing_reverses == reverses
+                && old_lines.len() == entry.lines.len()
+                && old_lines
+                    .iter()
+                    .zip(&entry.lines)
+                    .all(|((id, debit, credit), line)| {
+                        *id == line.account_id
+                            && *debit == line.debit_minor
+                            && *credit == line.credit_minor
+                    })
+        };
+        if !matches {
+            return Err(ApiError::Conflict(
+                "journal key already used for different details".into(),
+            ));
+        }
         return Ok(Posted {
             entry_id: existing,
             created: false,
@@ -178,7 +235,7 @@ pub async fn post(
             "idempotency_key": entry.idempotency_key,
             "currency": entry.currency,
             "reverses_entry_id": reverses,
-            "total_minor": debits.iter().sum::<i64>(),
+            "total_minor": total_minor,
         }),
     )
     .await?;
