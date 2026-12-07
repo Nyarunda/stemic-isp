@@ -37,6 +37,7 @@ async function signOut() {
         </button>
         <p v-if="memberships.length === 0" class="muted">Your account is not linked to an ISP yet. Contact Stemic support.</p>
         <p v-if="error" class="error-text" role="alert">{{ error }}</p>
+        <RouterLink class="btn btn-outline" to="/invite">Accept an invitation</RouterLink>
         <button class="btn btn-ghost" type="button" @click="signOut">Sign out</button>
       </div>
     </div>

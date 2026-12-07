@@ -25,6 +25,10 @@ pub struct Config {
     /// Reverse proxies whose `X-Forwarded-For` entries are believed.
     pub trusted_proxies: Arc<TrustedProxies>,
     pub keyring: Arc<Keyring>,
+    pub invitation_ttl_hours: i32,
+    pub invitation_manual_delivery: bool,
+    pub invitation_mail_from: Option<String>,
+    pub invitation_sendmail_path: String,
 }
 
 impl fmt::Debug for Config {
@@ -70,13 +74,51 @@ impl Config {
             &required("ISP_MASTER_KEYS")?,
             &required("ISP_ACTIVE_MASTER_KEY")?,
         )?;
+        let invitation_ttl_hours = optional_number("INVITATION_TTL_HOURS", 24_i32)?;
+        if !(1..=168).contains(&invitation_ttl_hours) {
+            return Err(ConfigError::Invalid("INVITATION_TTL_HOURS"));
+        }
+        let invitation_manual_delivery =
+            env::var("INVITATION_MANUAL_DELIVERY").as_deref() == Ok("true");
+        let cookie_secure = env::var("COOKIE_SECURE")
+            .map(|v| v != "false")
+            .unwrap_or(true);
+        let app_origin = env::var("APP_ORIGIN").unwrap_or_else(|_| "http://127.0.0.1:5173".into());
+        let invitation_mail_from = env::var("INVITATION_MAIL_FROM")
+            .ok()
+            .filter(|value| !value.is_empty());
+        let invitation_sendmail_path =
+            env::var("INVITATION_SENDMAIL_PATH").unwrap_or_else(|_| "/usr/sbin/sendmail".into());
+        let bind = env::var("API_BIND").unwrap_or_else(|_| "127.0.0.1:8080".into());
+        let loopback_bind = bind
+            .parse::<std::net::SocketAddr>()
+            .is_ok_and(|address| address.ip().is_loopback());
+        if invitation_manual_delivery
+            && (cookie_secure
+                || invitation_mail_from.is_some()
+                || !loopback_bind
+                || !crate::invitation_mail::valid_local_origin(&app_origin))
+        {
+            return Err(ConfigError::Invalid("INVITATION_MANUAL_DELIVERY"));
+        }
+        if let Some(from) = &invitation_mail_from {
+            if !crate::invitation_mail::valid_mailbox(from)
+                || !crate::invitation_mail::valid_https_origin(&app_origin)
+                || !cookie_secure
+                || !std::path::Path::new(&invitation_sendmail_path).is_absolute()
+            {
+                return Err(ConfigError::Invalid("INVITATION_MAIL_FROM"));
+            }
+        }
         Ok(Self {
             database_url: required("DATABASE_URL")?,
-            bind: env::var("API_BIND").unwrap_or_else(|_| "127.0.0.1:8080".into()),
-            app_origin: env::var("APP_ORIGIN").unwrap_or_else(|_| "http://127.0.0.1:5173".into()),
-            cookie_secure: env::var("COOKIE_SECURE")
-                .map(|v| v != "false")
-                .unwrap_or(true),
+            bind,
+            app_origin,
+            cookie_secure,
+            invitation_ttl_hours,
+            invitation_manual_delivery,
+            invitation_mail_from,
+            invitation_sendmail_path,
             session_idle: Duration::minutes(optional_number("SESSION_IDLE_MINUTES", 30_i64)?),
             session_absolute: Duration::hours(optional_number("SESSION_ABSOLUTE_HOURS", 12_i64)?),
             max_failed_logins: optional_number("MAX_FAILED_LOGINS", 5)?,

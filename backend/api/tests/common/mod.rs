@@ -26,7 +26,7 @@ use time::Duration;
 use tower::ServiceExt;
 use uuid::Uuid;
 
-pub const ORIGIN: &str = "http://app.test";
+pub const ORIGIN: &str = "https://app.test";
 pub const PASSWORD: &str = "correct horse battery staple";
 
 pub fn test_keyring(active: u32) -> Keyring {
@@ -80,6 +80,10 @@ pub async fn setup_with_proxies(trusted_proxies: TrustedProxies) -> Option<TestA
         password_hash_concurrency: 4,
         trusted_proxies: Arc::new(trusted_proxies),
         keyring: Arc::new(test_keyring(1)),
+        invitation_ttl_hours: 24,
+        invitation_manual_delivery: true,
+        invitation_mail_from: None,
+        invitation_sendmail_path: "/usr/sbin/sendmail".into(),
     };
     let state = AppState::new(app_pool.clone(), config);
     Some(TestApp {
@@ -281,19 +285,49 @@ impl TestApp {
         let owner_email = format!("{}@isp.test", unique("owner"));
         let reply = self
             .post(
-                "/api/platform/tenants",
+                "/api/platform/tenant-invitations",
                 Some(platform_cookie),
                 json!({
                     "slug": slug, "display_name": format!("ISP {slug}"),
-                    "owner_email": owner_email, "owner_name": "Owner", "owner_password": PASSWORD
+                    "owner_email": owner_email, "owner_name": "Owner"
                 }),
             )
             .await;
         assert_eq!(reply.status, StatusCode::CREATED, "{:?}", reply.body);
+        self.register_invitation(reply.body["token"].as_str().unwrap())
+            .await;
         (
-            reply.body["id"].as_str().unwrap().parse().unwrap(),
+            reply.body["invitation"]["tenant_id"]
+                .as_str()
+                .unwrap()
+                .parse()
+                .unwrap(),
             owner_email,
         )
+    }
+
+    pub async fn register_invitation(&self, token: &str) {
+        let reply = self
+            .post(
+                "/api/invitations/register",
+                None,
+                json!({"token": token, "password": PASSWORD}),
+            )
+            .await;
+        assert_eq!(reply.status, StatusCode::CREATED, "{:?}", reply.body);
+    }
+
+    pub async fn invite_member(&self, cookie: &str, email: &str, role: &str) {
+        let reply = self
+            .post(
+                "/api/invitations",
+                Some(cookie),
+                json!({"email": email, "display_name": role, "role": role}),
+            )
+            .await;
+        assert_eq!(reply.status, StatusCode::CREATED, "{:?}", reply.body);
+        self.register_invitation(reply.body["token"].as_str().unwrap())
+            .await;
     }
 
     /// An owner session (single ISP, so it is selected automatically) with MFA done.

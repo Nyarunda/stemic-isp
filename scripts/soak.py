@@ -212,12 +212,18 @@ def setup(args):
     for i in range(args.tenants):
         slug = f"soak-{uuid.uuid4().hex[:8]}"
         owner = f"owner-{slug}@soak.test"
-        status, body, _, _ = admin.request("POST", "/api/platform/tenants", {
+        status, body, _, _ = admin.request("POST", "/api/platform/tenant-invitations", {
             "slug": slug, "display_name": f"Soak ISP {i}", "owner_email": owner,
-            "owner_name": "Soak Owner", "owner_password": PASSWORD,
+            "owner_name": "Soak Owner",
         })
         if status != 201:
             raise SystemExit(f"create tenant -> {status} {body}")
+        registration = Client()
+        status, registered, _, _ = registration.request(
+            "POST", "/api/invitations/register", {"token": body["token"], "password": PASSWORD})
+        registration.close()
+        if status != 201:
+            raise SystemExit(f"register owner -> {status} {registered}")
         client, _ = sign_in_with_new_mfa(owner, PASSWORD)
         accounts = {}
         for code, kind in (("1000", "asset"), ("4000", "income")):
