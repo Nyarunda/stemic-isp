@@ -48,12 +48,7 @@ pub enum PlanError {
 
 fn valid_address(ip: Ipv4Addr) -> bool {
     let [a, b, _, _] = ip.octets();
-    a == 100
-        && b == 96
-        && !matches!(
-            u32::from(ip),
-            0x6460_0000 | 0x6460_0001 | 0x6460_ffff
-        )
+    a == 100 && b == 96 && !matches!(u32::from(ip), 0x6460_0000 | 0x6460_0001 | 0x6460_ffff)
 }
 
 /// Compute one deterministic, bounded batch of operations. Exclusively
@@ -169,7 +164,9 @@ mod tests {
         let b = desired(2, 3);
         let unknown = desired(3, 4);
         let mut drift = observed(&a);
-        drift.allowed_ips.push((IpAddr::V4(Ipv4Addr::UNSPECIFIED), 0));
+        drift
+            .allowed_ips
+            .push((IpAddr::V4(Ipv4Addr::UNSPECIFIED), 0));
         assert_eq!(
             reconcile(&[a, b], &[observed(&unknown), drift]),
             Ok(Plan::Remove(vec![[1; 32], [3; 32]]))
