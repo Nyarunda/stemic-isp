@@ -68,6 +68,8 @@ cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked
 ```
 
+On Linux, macOS or WSL, `scripts/check.sh` runs the same checks in CI's order and says plainly what it had to skip (no `cargo`, no database, no `node_modules`). `scripts/check.sh fmt` needs only `rustfmt`; `--fix` rewrites formatting first. A pass with skips is not a full pass: CI is the final check.
+
 Integration tests run against a migrated database when `TEST_DATABASE_URL` (as `isp_app`) and `TEST_MIGRATION_URL` (as `isp_migrator`) are set; otherwise they print `skipping` and pass. CI always sets them. The SQL isolation test:
 
 ```powershell
