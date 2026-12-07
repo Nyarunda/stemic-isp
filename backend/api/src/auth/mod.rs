@@ -16,9 +16,11 @@ use axum::http::{header, HeaderMap};
 use isp_domain::{Permission, PermissionSet};
 use sqlx::PgConnection;
 use std::net::SocketAddr;
+use std::sync::Arc;
 use time::OffsetDateTime;
 use uuid::Uuid;
 
+use crate::client_ip::TrustedProxies;
 use crate::db::Scope;
 use crate::error::{ApiError, ApiResult};
 use crate::state::AppState;
@@ -150,7 +152,8 @@ pub async fn revalidate_tenant_mutation(
     rank.ok_or(ApiError::Forbidden)
 }
 
-/// Client IP and user agent for audit records.
+/// Client IP (resolved through trusted proxies) and user agent, for audit
+/// records and rate limits.
 #[derive(Clone, Debug, Default)]
 pub struct ClientMeta {
     pub ip: Option<String>,
@@ -161,10 +164,15 @@ impl<S: Send + Sync> FromRequestParts<S> for ClientMeta {
     type Rejection = std::convert::Infallible;
 
     async fn from_request_parts(parts: &mut Parts, _state: &S) -> Result<Self, Self::Rejection> {
+        let proxies = parts.extensions.get::<Arc<TrustedProxies>>();
         let ip = parts
             .extensions
             .get::<ConnectInfo<SocketAddr>>()
-            .map(|ConnectInfo(addr)| addr.ip().to_string());
+            .map(|ConnectInfo(addr)| match proxies {
+                Some(proxies) => proxies.resolve(addr.ip(), &parts.headers),
+                None => addr.ip().to_canonical(),
+            })
+            .map(|ip| ip.to_string());
         let user_agent = parts
             .headers
             .get(header::USER_AGENT)

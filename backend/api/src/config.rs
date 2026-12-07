@@ -1,6 +1,7 @@
 //! Runtime configuration from environment variables. Secrets (database
 //! passwords, master keys) are read here and never logged.
 
+use crate::client_ip::TrustedProxies;
 use isp_secrets::Keyring;
 use std::env;
 use std::fmt;
@@ -21,9 +22,13 @@ pub struct Config {
     pub lockout_minutes: i32,
     /// Upper bound on concurrent Argon2 computations (CPU and memory guard).
     pub password_hash_concurrency: usize,
+    /// Reverse proxies whose `X-Forwarded-For` entries are believed.
+    pub trusted_proxies: Arc<TrustedProxies>,
     pub keyring: Arc<Keyring>,
     pub invitation_ttl_hours: i32,
     pub invitation_manual_delivery: bool,
+    pub invitation_mail_from: Option<String>,
+    pub invitation_sendmail_path: String,
 }
 
 impl fmt::Debug for Config {
@@ -34,6 +39,7 @@ impl fmt::Debug for Config {
             .field("cookie_secure", &self.cookie_secure)
             .field("session_idle", &self.session_idle)
             .field("session_absolute", &self.session_absolute)
+            .field("trusted_proxies", &self.trusted_proxies)
             .field("keyring", &self.keyring)
             .finish_non_exhaustive()
     }
@@ -45,6 +51,8 @@ pub enum ConfigError {
     Missing(&'static str),
     #[error("invalid value for {0}")]
     Invalid(&'static str),
+    #[error("TRUSTED_PROXIES: {0}")]
+    TrustedProxies(String),
     #[error("master keys: {0}")]
     Keys(#[from] isp_secrets::SecretsError),
 }
@@ -75,22 +83,44 @@ impl Config {
         let cookie_secure = env::var("COOKIE_SECURE")
             .map(|v| v != "false")
             .unwrap_or(true);
-        if invitation_manual_delivery && cookie_secure {
+        let app_origin =
+            env::var("APP_ORIGIN").unwrap_or_else(|_| "http://127.0.0.1:5173".into());
+        let invitation_mail_from = env::var("INVITATION_MAIL_FROM")
+            .ok()
+            .filter(|value| !value.is_empty());
+        let invitation_sendmail_path = env::var("INVITATION_SENDMAIL_PATH")
+            .unwrap_or_else(|_| "/usr/sbin/sendmail".into());
+        if invitation_manual_delivery && (cookie_secure || invitation_mail_from.is_some()) {
             return Err(ConfigError::Invalid("INVITATION_MANUAL_DELIVERY"));
+        }
+        if let Some(from) = &invitation_mail_from {
+            if !crate::invitation_mail::valid_mailbox(from)
+                || !crate::invitation_mail::valid_https_origin(&app_origin)
+                || !cookie_secure
+                || !std::path::Path::new(&invitation_sendmail_path).is_absolute()
+            {
+                return Err(ConfigError::Invalid("INVITATION_MAIL_FROM"));
+            }
         }
         Ok(Self {
             database_url: required("DATABASE_URL")?,
             bind: env::var("API_BIND").unwrap_or_else(|_| "127.0.0.1:8080".into()),
-            app_origin: env::var("APP_ORIGIN").unwrap_or_else(|_| "http://127.0.0.1:5173".into()),
+            app_origin,
             cookie_secure,
             invitation_ttl_hours,
             invitation_manual_delivery,
+            invitation_mail_from,
+            invitation_sendmail_path,
             session_idle: Duration::minutes(optional_number("SESSION_IDLE_MINUTES", 30_i64)?),
             session_absolute: Duration::hours(optional_number("SESSION_ABSOLUTE_HOURS", 12_i64)?),
             max_failed_logins: optional_number("MAX_FAILED_LOGINS", 5)?,
             lockout_minutes: optional_number("LOCKOUT_MINUTES", 15)?,
             password_hash_concurrency: optional_number("PASSWORD_HASH_CONCURRENCY", 4_usize)?
                 .max(1),
+            trusted_proxies: Arc::new(
+                TrustedProxies::parse(&env::var("TRUSTED_PROXIES").unwrap_or_default())
+                    .map_err(ConfigError::TrustedProxies)?,
+            ),
             keyring: Arc::new(keyring),
         })
     }

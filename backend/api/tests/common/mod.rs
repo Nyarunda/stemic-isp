@@ -14,6 +14,7 @@ use base64::Engine;
 use http_body_util::BodyExt;
 use isp_api::auth::password::hash_blocking;
 use isp_api::auth::totp;
+use isp_api::client_ip::TrustedProxies;
 use isp_api::config::Config;
 use isp_api::state::AppState;
 use isp_secrets::Keyring;
@@ -45,6 +46,11 @@ pub struct TestApp {
 }
 
 pub async fn setup() -> Option<TestApp> {
+    setup_with_proxies(TrustedProxies::default()).await
+}
+
+/// Like `setup`, with the given trusted reverse proxies.
+pub async fn setup_with_proxies(trusted_proxies: TrustedProxies) -> Option<TestApp> {
     let (Ok(app_url), Ok(migration_url)) = (
         std::env::var("TEST_DATABASE_URL"),
         std::env::var("TEST_MIGRATION_URL"),
@@ -72,9 +78,12 @@ pub async fn setup() -> Option<TestApp> {
         max_failed_logins: 5,
         lockout_minutes: 15,
         password_hash_concurrency: 4,
+        trusted_proxies: Arc::new(trusted_proxies),
         keyring: Arc::new(test_keyring(1)),
         invitation_ttl_hours: 24,
         invitation_manual_delivery: true,
+        invitation_mail_from: None,
+        invitation_sendmail_path: "/usr/sbin/sendmail".into(),
     };
     let state = AppState::new(app_pool.clone(), config);
     Some(TestApp {
@@ -157,6 +166,33 @@ impl TestApp {
             headers,
             body,
         }
+    }
+
+    /// A sign-in attempt arriving over TCP from `peer`, optionally carrying an
+    /// `X-Forwarded-For` header. Returns only the status.
+    pub async fn login_from(
+        &self,
+        peer: std::net::SocketAddr,
+        forwarded_for: Option<&str>,
+        email: &str,
+    ) -> StatusCode {
+        let mut request = Request::builder()
+            .method(Method::POST)
+            .uri("/api/auth/login")
+            .header(header::ORIGIN, ORIGIN)
+            .header(header::CONTENT_TYPE, "application/json");
+        if let Some(value) = forwarded_for {
+            request = request.header("x-forwarded-for", value);
+        }
+        let mut request = request
+            .body(Body::from(
+                json!({ "email": email, "password": "x" }).to_string(),
+            ))
+            .unwrap();
+        request
+            .extensions_mut()
+            .insert(axum::extract::ConnectInfo(peer));
+        self.router.clone().oneshot(request).await.unwrap().status()
     }
 
     pub async fn get(&self, path: &str, cookie: &str) -> Reply {
@@ -249,19 +285,40 @@ impl TestApp {
         let owner_email = format!("{}@isp.test", unique("owner"));
         let reply = self
             .post(
-                "/api/platform/tenants",
+                "/api/platform/tenant-invitations",
                 Some(platform_cookie),
                 json!({
                     "slug": slug, "display_name": format!("ISP {slug}"),
-                    "owner_email": owner_email, "owner_name": "Owner", "owner_password": PASSWORD
+                    "owner_email": owner_email, "owner_name": "Owner"
                 }),
             )
             .await;
         assert_eq!(reply.status, StatusCode::CREATED, "{:?}", reply.body);
+        self.register_invitation(reply.body["token"].as_str().unwrap())
+            .await;
         (
-            reply.body["id"].as_str().unwrap().parse().unwrap(),
+            reply.body["invitation"]["tenant_id"].as_str().unwrap().parse().unwrap(),
             owner_email,
         )
+    }
+
+    pub async fn register_invitation(&self, token: &str) {
+        let reply = self.post(
+            "/api/invitations/register",
+            None,
+            json!({"token": token, "password": PASSWORD}),
+        ).await;
+        assert_eq!(reply.status, StatusCode::CREATED, "{:?}", reply.body);
+    }
+
+    pub async fn invite_member(&self, cookie: &str, email: &str, role: &str) {
+        let reply = self.post(
+            "/api/invitations",
+            Some(cookie),
+            json!({"email": email, "display_name": role, "role": role}),
+        ).await;
+        assert_eq!(reply.status, StatusCode::CREATED, "{:?}", reply.body);
+        self.register_invitation(reply.body["token"].as_str().unwrap()).await;
     }
 
     /// An owner session (single ISP, so it is selected automatically) with MFA done.

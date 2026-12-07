@@ -1,13 +1,21 @@
 //! Argon2id password hashing.
 //!
 //! Hashing is deliberately expensive (about 19 MiB and two passes, the OWASP
-//! baseline), so it runs on Tokio's blocking pool behind a semaphore: a burst
-//! of sign-ins cannot exhaust CPU or memory, and async workers never block.
+//! baseline), so it runs on a fixed set of dedicated threads behind a bounded
+//! queue: a burst of sign-ins cannot exhaust CPU or memory, and async workers
+//! never block.
+//!
+//! Dedicated threads rather than Tokio's blocking pool: the allocator keeps
+//! freed Argon2 buffers in per-thread arenas, and blocking-pool threads come
+//! and go, so retained memory grew with the number of arenas (up to 8 per
+//! core with glibc). A fixed pool caps it at `workers` x 19 MiB.
 
 use argon2::password_hash::{PasswordHash, PasswordHasher, PasswordVerifier, SaltString};
 use argon2::{Algorithm, Argon2, Params, Version};
-use std::sync::{Arc, OnceLock};
-use tokio::sync::Semaphore;
+use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::sync::mpsc;
+use std::sync::{Arc, Mutex, OnceLock};
+use tokio::sync::{oneshot, Semaphore};
 
 use crate::error::{ApiError, ApiResult};
 
@@ -67,18 +75,36 @@ const QUEUE_PER_WORKER: usize = 8;
 /// Longest a request waits for a hashing worker before being refused.
 const MAX_QUEUE_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
 
+type Job = Box<dyn FnOnce() + Send>;
+
 /// Bounds concurrent hashing work across the process.
 ///
-/// `workers` caps how many Argon2 computations run at once (CPU and memory).
-/// `queue` caps how many requests may be running or waiting; beyond that,
-/// requests are refused at once instead of piling up. A short burst of
-/// sign-ins waits briefly instead of failing. Both permits move into the
-/// blocking task, so a cancelled HTTP request cannot free a slot while its
-/// hash is still computing.
+/// `workers` dedicated threads run Argon2 (CPU and memory bound). `queue`
+/// caps how many requests may be running or waiting; beyond that, requests
+/// are refused at once instead of piling up. A short burst of sign-ins waits
+/// briefly instead of failing. Both permits move into the job, so a
+/// cancelled HTTP request cannot free a slot while its hash is still
+/// computing. Worker threads exit when the last pool handle is dropped.
 #[derive(Clone)]
 pub struct PasswordHasherPool {
     permits: Arc<Semaphore>,
     queue: Arc<Semaphore>,
+    jobs: mpsc::Sender<Job>,
+}
+
+fn worker_loop(jobs: &Mutex<mpsc::Receiver<Job>>) {
+    loop {
+        // The guard is released at the end of this statement, before the job runs.
+        let next = match jobs.lock() {
+            Ok(receiver) => receiver.recv(),
+            Err(poisoned) => poisoned.into_inner().recv(),
+        };
+        let Ok(job) = next else {
+            return;
+        };
+        // A panicking job drops its permits while unwinding; keep the thread.
+        let _ = catch_unwind(AssertUnwindSafe(job));
+    }
 }
 
 impl PasswordHasherPool {
@@ -87,9 +113,22 @@ impl PasswordHasherPool {
         // unknown-account login.
         let _ = dummy_hash();
         let workers = concurrency.max(1);
+        let (jobs, receiver) = mpsc::channel::<Job>();
+        let receiver = Arc::new(Mutex::new(receiver));
+        for index in 0..workers {
+            let receiver = receiver.clone();
+            let spawned = std::thread::Builder::new()
+                .name(format!("argon2-{index}"))
+                .stack_size(256 * 1024)
+                .spawn(move || worker_loop(&receiver));
+            if let Err(error) = spawned {
+                tracing::error!(%error, "could not start password hashing thread");
+            }
+        }
         Self {
             permits: Arc::new(Semaphore::new(workers)),
             queue: Arc::new(Semaphore::new(workers * QUEUE_PER_WORKER)),
+            jobs,
         }
     }
 
@@ -106,13 +145,19 @@ impl PasswordHasherPool {
             .await
             .map_err(|_| ApiError::RateLimited)?
             .map_err(|_| ApiError::Internal("hasher closed".into()))?;
-        tokio::task::spawn_blocking(move || {
-            let _permit = permit;
-            let _queued = queued;
-            job()
-        })
-        .await
-        .map_err(|e| ApiError::Internal(format!("hash task: {e}")))
+        let (done, result) = oneshot::channel();
+        // Holding a worker permit means a worker thread is free, so the job
+        // starts at once; the permits are released only when it finishes.
+        self.jobs
+            .send(Box::new(move || {
+                let _permit = permit;
+                let _queued = queued;
+                let _ = done.send(job());
+            }))
+            .map_err(|_| ApiError::Internal("hasher closed".into()))?;
+        result
+            .await
+            .map_err(|_| ApiError::Internal("hash task failed".into()))
     }
 
     pub async fn hash(&self, password: String) -> ApiResult<String> {
@@ -174,6 +219,33 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
+    }
+
+    #[tokio::test]
+    async fn work_runs_only_on_the_fixed_worker_threads() {
+        let pool = PasswordHasherPool::new(2);
+        let mut names = std::collections::HashSet::new();
+        for _ in 0..20 {
+            let name = pool
+                .run_blocking(|| std::thread::current().name().map(str::to_string))
+                .await
+                .unwrap();
+            names.insert(name.unwrap_or_default());
+        }
+        assert!(names.iter().all(|n| n.starts_with("argon2-")), "{names:?}");
+        assert!(names.len() <= 2, "{names:?}");
+    }
+
+    #[tokio::test]
+    async fn a_panicking_job_frees_its_slot() {
+        let pool = PasswordHasherPool::new(1);
+        let failed = pool.run_blocking(|| -> u8 { panic!("boom") }).await;
+        assert!(matches!(failed, Err(ApiError::Internal(_))));
+        let ok = tokio::time::timeout(std::time::Duration::from_secs(5), pool.run_blocking(|| 7))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(ok, 7);
     }
 
     #[tokio::test]
