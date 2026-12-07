@@ -5,7 +5,7 @@ use std::future::Future;
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
-use sqlx::postgres::{PgConnectOptions, PgSslMode};
+use sqlx::postgres::PgConnectOptions;
 use sqlx::{ConnectOptions, Connection, PgConnection};
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
@@ -228,7 +228,7 @@ impl PostgresLease {
             Ok(Err(_)) => AgentError::DatabaseUnavailable,
             Err(_) => AgentError::Timeout,
         };
-        lease.abort_and_join(deadline).await?;
+        lease.abort_and_join(CALL_DEADLINE).await?;
         Err(error)
     }
 
@@ -258,6 +258,9 @@ impl PostgresLease {
     }
 
     async fn request(&self, release: bool, deadline: Duration) -> Result<(), AgentError> {
+        if deadline.is_zero() {
+            return Err(AgentError::Timeout);
+        }
         let (reply, response) = oneshot::channel();
         let request = if release {
             Request::Release(reply)
@@ -290,7 +293,7 @@ impl Lease for PostgresLease {
                 Ok(())
             }
             Err(error) => {
-                self.abort_and_join(deadline).await?;
+                self.abort_and_join(CALL_DEADLINE).await?;
                 Err(error)
             }
         }
@@ -300,14 +303,14 @@ impl Lease for PostgresLease {
 impl DatabaseLease for PostgresLease {
     async fn release(mut self, deadline: Duration) -> Result<(), AgentError> {
         if self.stopped {
-            return self.abort_and_join(deadline).await;
+            return self.abort_and_join(CALL_DEADLINE).await;
         }
         self.stopped = true;
         if let Err(error) = self.request(true, deadline).await {
-            self.abort_and_join(deadline).await?;
+            self.abort_and_join(CALL_DEADLINE).await?;
             return Err(error);
         }
-        self.join(deadline, false).await
+        self.join(CALL_DEADLINE, false).await
     }
 }
 
@@ -508,6 +511,86 @@ mod tests {
         assert_eq!(lease.release(CALL_DEADLINE).await, Ok(()));
         assert!(dropped.load(Ordering::SeqCst));
         assert_eq!(Arc::strong_count(&host), 1);
+    }
+
+    #[tokio::test]
+    async fn cancelled_verification_stops_and_shutdown_joins() {
+        let host = Arc::new(());
+        let dropped = Arc::new(AtomicBool::new(false));
+        let session = FakeSession {
+            stall: true,
+            dropped: dropped.clone(),
+        };
+        let Ok(mut lease) = PostgresLease::start(
+            async { Ok(session) },
+            host.clone(),
+            CALL_DEADLINE,
+        )
+        .await
+        else {
+            panic!("mock acquisition failed");
+        };
+        assert!(timeout(Duration::from_millis(20), lease.verify(CALL_DEADLINE))
+            .await
+            .is_err());
+        assert_eq!(lease.verify(CALL_DEADLINE).await, Err(AgentError::Stopped));
+        assert_eq!(lease.release(CALL_DEADLINE).await, Ok(()));
+        assert!(dropped.load(Ordering::SeqCst));
+        assert_eq!(Arc::strong_count(&host), 1);
+    }
+
+    #[tokio::test]
+    async fn remote_lock_can_remain_busy_after_local_acquisition_timeout() {
+        // Simulates a server that still owns a lock after the client
+        // socket closed. No actual PostgreSQL connection is involved.
+        let remote = Arc::new(AtomicBool::new(false));
+        let host = Arc::new(());
+        let server = remote.clone();
+        let result = PostgresLease::start(
+            async move {
+                server.store(true, Ordering::SeqCst);
+                std::future::pending::<Result<FakeSession, AgentError>>().await
+            },
+            host.clone(),
+            Duration::from_millis(20),
+        )
+        .await;
+        assert!(matches!(result, Err(AgentError::Timeout)));
+        assert_eq!(Arc::strong_count(&host), 1);
+        assert!(remote.load(Ordering::SeqCst));
+        let server = remote.clone();
+        let result = PostgresLease::start(
+            async move {
+                if server.load(Ordering::SeqCst) {
+                    return Err(AgentError::DatabaseBusy);
+                }
+                Ok(FakeSession {
+                    stall: false,
+                    dropped: Arc::new(AtomicBool::new(false)),
+                })
+            },
+            host.clone(),
+            CALL_DEADLINE,
+        )
+        .await;
+        assert!(matches!(result, Err(AgentError::DatabaseBusy)));
+        assert_eq!(Arc::strong_count(&host), 1);
+        remote.store(false, Ordering::SeqCst);
+        let Ok(lease) = PostgresLease::start(
+            async {
+                Ok(FakeSession {
+                    stall: false,
+                    dropped: Arc::new(AtomicBool::new(false)),
+                })
+            },
+            host.clone(),
+            CALL_DEADLINE,
+        )
+        .await
+        else {
+            panic!("fresh run should acquire after remote session ends");
+        };
+        assert_eq!(lease.release(CALL_DEADLINE).await, Ok(()));
     }
 
     #[tokio::test]
