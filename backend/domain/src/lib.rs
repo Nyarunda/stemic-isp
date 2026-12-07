@@ -2,6 +2,7 @@
 //! No I/O lives here, so everything is unit-testable without a database.
 #![forbid(unsafe_code)]
 
+pub mod gateway;
 pub mod wireguard;
 
 /// Every permission the platform checks. Must match `isp.permissions`
