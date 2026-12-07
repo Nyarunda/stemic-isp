@@ -1,5 +1,8 @@
-BEGIN;
-CREATE SCHEMA isp;
+-- Foundation: schema version table and tenant registry.
+-- SQLx runs each migration in its own transaction; no BEGIN/COMMIT here.
+-- The isp schema itself is created by infrastructure/postgres/bootstrap.sql
+-- (the migrator has no CREATE right on the database, by design).
+
 REVOKE ALL ON SCHEMA isp FROM PUBLIC;
 GRANT USAGE ON SCHEMA isp TO isp_app;
 
@@ -22,6 +25,3 @@ ALTER TABLE isp.tenants FORCE ROW LEVEL SECURITY;
 CREATE POLICY tenant_read ON isp.tenants FOR SELECT TO isp_app
     USING (id = NULLIF(current_setting('app.tenant_id', true), '')::uuid);
 GRANT SELECT ON isp.tenants TO isp_app;
--- No INSERT/UPDATE/DELETE grants yet. No HTTP route sets tenant context until
--- authentication and membership validation are implemented.
-COMMIT;

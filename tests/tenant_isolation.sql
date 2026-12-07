@@ -9,11 +9,21 @@ DO $$ BEGIN
     IF (SELECT count(*) FROM isp.tenants) <> 0 THEN
         RAISE EXCEPTION 'Unscoped access returned tenants';
     END IF;
-    IF has_table_privilege(current_user, 'isp.tenants', 'INSERT') OR
-       has_table_privilege(current_user, 'isp.tenants', 'UPDATE') OR
-       has_table_privilege(current_user, 'isp.tenants', 'DELETE') THEN
-        RAISE EXCEPTION 'Application role has unexpected write privileges';
+    -- Phase 1B grants column-level INSERT/UPDATE (platform staff create ISPs,
+    -- guarded by RLS); DELETE and TRUNCATE must never be granted.
+    IF has_table_privilege(current_user, 'isp.tenants', 'DELETE') OR
+       has_table_privilege(current_user, 'isp.tenants', 'TRUNCATE') THEN
+        RAISE EXCEPTION 'Application role has unexpected delete privileges';
     END IF;
+END $$;
+-- Without platform-staff context, creating an ISP is refused by RLS.
+DO $$ BEGIN
+    BEGIN
+        INSERT INTO isp.tenants (slug, display_name) VALUES ('rls-forged-tenant', 'Forged');
+        RAISE EXCEPTION 'Tenant insert without platform context was allowed';
+    EXCEPTION WHEN insufficient_privilege THEN
+        NULL; -- expected: new row violates row-level security policy
+    END;
 END $$;
 SELECT set_config('app.tenant_id', 'e8c0c3b0-c789-4a44-a4d9-9fa7ae529a01', true);
 DO $$ BEGIN
