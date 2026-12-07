@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { useRouter } from 'vue-router'
-import { can, logout, selectTenant, session } from '../session'
+import { can, canPlatform, loginLabel, logout, selectTenant, session } from '../session'
 
 const router = useRouter()
 const me = computed(() => session.me)
@@ -31,7 +31,14 @@ const groups = computed<{ label: string; items: NavItem[] }[]>(() => [
   },
   {
     label: 'Platform',
-    items: [{ to: '/platform/tenants', label: 'ISP organisations', show: !!me.value?.platform_staff }],
+    items: [
+      { to: '/platform/tenants', label: 'ISP organisations', show: canPlatform('platform.tenants.read') },
+      { to: '/platform/staff', label: 'Support team', show: canPlatform('platform.staff.manage') },
+    ],
+  },
+  {
+    label: 'Account',
+    items: [{ to: '/profile', label: 'Profile and sign-in', show: true }],
   },
 ])
 
@@ -90,7 +97,7 @@ async function signOut() {
     </aside>
     <div class="inset">
       <header class="header">
-        <span class="muted">{{ me?.email }}</span>
+        <span class="muted">{{ loginLabel(me) }}</span>
         <span class="spacer" />
         <RouterLink class="btn btn-outline btn-sm" to="/invite">Accept invitation</RouterLink>
         <span v-if="me?.mfa_enabled" class="badge badge-success">Two-step on</span>

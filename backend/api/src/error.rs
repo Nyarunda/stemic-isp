@@ -16,6 +16,8 @@ pub enum ApiError {
     MfaRequired,
     #[error("this role requires two-step sign-in to be set up first")]
     MfaSetupRequired,
+    #[error("change your temporary password first")]
+    PasswordChangeRequired,
     #[error("the code is not valid")]
     InvalidMfaCode,
     #[error("you do not have permission to do this")]
@@ -52,6 +54,7 @@ impl ApiError {
             ApiError::InvalidCredentials => (StatusCode::UNAUTHORIZED, "invalid_credentials"),
             ApiError::MfaRequired => (StatusCode::FORBIDDEN, "mfa_required"),
             ApiError::MfaSetupRequired => (StatusCode::FORBIDDEN, "mfa_setup_required"),
+            ApiError::PasswordChangeRequired => (StatusCode::FORBIDDEN, "password_change_required"),
             ApiError::InvalidMfaCode => (StatusCode::UNAUTHORIZED, "invalid_mfa_code"),
             ApiError::Forbidden => (StatusCode::FORBIDDEN, "forbidden"),
             ApiError::NoTenantSelected => (StatusCode::CONFLICT, "no_tenant_selected"),
