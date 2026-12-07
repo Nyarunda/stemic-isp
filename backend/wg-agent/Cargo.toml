@@ -1,0 +1,11 @@
+[package]
+name = "isp-wg-agent"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+isp-domain = { path = "../domain" }
+
+[lints]
+workspace = true
