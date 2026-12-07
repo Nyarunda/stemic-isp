@@ -324,6 +324,7 @@ mod tests {
             assert_eq!(key, GATEWAY_LOCK_KEY);
             assert_eq!(deadline, CALL_DEADLINE);
             let mut state = self.0.borrow_mut();
+            assert!(state.host_held);
             if let Some(error) = state.db_failure {
                 return Err(error);
             }
@@ -418,6 +419,8 @@ mod tests {
             assert!(!mock.0.borrow().host_held);
             assert!(!mock.0.borrow().db_held);
             assert_eq!(mock.0.borrow().observations, 0);
+            mock.0.borrow_mut().db_failure = None;
+            let _retry = start(mock);
         }
     }
 
@@ -438,6 +441,30 @@ mod tests {
             ));
             assert!(!mock.0.borrow().host_held);
             assert!(!mock.0.borrow().db_held);
+        }
+    }
+
+    #[test]
+    fn wrong_kind_or_key_during_run_is_foreign_and_stops_preview() {
+        for change_key in [false, true] {
+            let mock = Mock::default();
+            let mut run = start(mock.clone());
+            {
+                let mut state = mock.0.borrow_mut();
+                state.foreign_kind = !change_key;
+                state.foreign_key = change_key;
+            }
+            assert_eq!(
+                run.preview(&Operation::show()),
+                Err(AgentError::ForeignInterface)
+            );
+            {
+                let mut state = mock.0.borrow_mut();
+                state.foreign_kind = false;
+                state.foreign_key = false;
+            }
+            assert_eq!(run.preview(&Operation::show()), Err(AgentError::Stopped));
+            assert_eq!(mock.0.borrow().observations, 2);
         }
     }
 

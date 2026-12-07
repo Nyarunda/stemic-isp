@@ -12,17 +12,20 @@ pub struct AppState {
     pub hasher: PasswordHasherPool,
     pub auth_limit: Arc<AuthRateLimiter>,
     pub invitation_mail_slots: Arc<tokio::sync::Semaphore>,
+    pub sms: Arc<crate::sms::Sms>,
 }
 
 impl AppState {
     pub fn new(pool: PgPool, config: Config) -> Self {
         let hasher = PasswordHasherPool::new(config.password_hash_concurrency);
+        let sms = Arc::new(crate::sms::Sms::new(config.sms.clone()));
         Self {
             pool,
             config: Arc::new(config),
             hasher,
             auth_limit: Arc::new(AuthRateLimiter::new()),
             invitation_mail_slots: Arc::new(tokio::sync::Semaphore::new(2)),
+            sms,
         }
     }
 }
