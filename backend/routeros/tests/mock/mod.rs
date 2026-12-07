@@ -5,6 +5,8 @@
 //! and a slow command for concurrency checks.
 #![allow(dead_code, clippy::unwrap_used)]
 
+pub mod rest;
+
 use isp_routeros::codec::{encode_sentence, Decoder, Words};
 use md5::{Digest, Md5};
 use std::collections::HashMap;
