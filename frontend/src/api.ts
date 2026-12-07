@@ -30,6 +30,8 @@ export interface Me {
   user_id: string
   email: string | null
   phone: string | null
+  phone_verified: boolean
+  sms_enabled: boolean
   username: string | null
   display_name: string
   platform_staff: boolean

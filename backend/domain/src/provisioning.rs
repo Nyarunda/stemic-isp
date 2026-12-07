@@ -84,6 +84,7 @@ pub fn build_router_provisioning(
     if api_ssl_port == 0 {
         return Err(ProvisioningError::InvalidApiSslPort);
     }
+    // GatewayConfig has private fields and build_gateway sorts by public key.
     let index = gateway
         .routers()
         .binary_search_by_key(&router_public_key, |router| router.router_public_key())
@@ -160,16 +161,48 @@ mod tests {
     }
 
     #[test]
-    fn rejects_unknown_router_and_zero_service_port() {
+    fn rejects_unknown_router() {
         let gateway = gateway();
         assert_eq!(
             build_router_provisioning(&gateway, [4; 32], 8729),
             Err(ProvisioningError::UnknownRouter)
         );
+    }
+
+    #[test]
+    fn rejects_zero_api_ssl_port() {
+        let gateway = gateway();
         assert_eq!(
             build_router_provisioning(&gateway, [2; 32], 0),
             Err(ProvisioningError::InvalidApiSslPort)
         );
+    }
+
+    #[test]
+    fn finds_every_router_from_unsorted_gateway_input() {
+        let input = GatewayInput {
+            interface_name: "wg-stemic".into(),
+            public_key: [1; 32],
+            endpoint: SocketAddrV4::new(Ipv4Addr::new(192, 0, 2, 10), 51820),
+            listen_port: 51820,
+        };
+        let peers: Vec<_> = [7, 3, 9, 2, 5]
+            .into_iter()
+            .map(|n| DesiredPeer {
+                public_key: [n; 32],
+                tunnel_ip: Ipv4Addr::new(100, 96, 0, n),
+            })
+            .collect();
+        let Ok(gateway) = build_gateway(input, &peers) else {
+            panic!("invalid fixture");
+        };
+        for peer in peers {
+            let Ok(settings) = build_router_provisioning(&gateway, peer.public_key, 8729) else {
+                panic!("registered router not found");
+            };
+            assert_eq!(settings.router_public_key(), peer.public_key);
+            assert_eq!(settings.interface_address().address(), peer.tunnel_ip);
+        }
     }
 
     #[test]

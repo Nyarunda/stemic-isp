@@ -51,6 +51,18 @@ pub async fn setup() -> Option<TestApp> {
 
 /// Like `setup`, with the given trusted reverse proxies.
 pub async fn setup_with_proxies(trusted_proxies: TrustedProxies) -> Option<TestApp> {
+    setup_full(trusted_proxies, isp_api::sms::SmsConfig::default()).await
+}
+
+/// Like `setup`, with the given SMS settings.
+pub async fn setup_with_sms(sms: isp_api::sms::SmsConfig) -> Option<TestApp> {
+    setup_full(TrustedProxies::default(), sms).await
+}
+
+async fn setup_full(
+    trusted_proxies: TrustedProxies,
+    sms: isp_api::sms::SmsConfig,
+) -> Option<TestApp> {
     let (Ok(app_url), Ok(migration_url)) = (
         std::env::var("TEST_DATABASE_URL"),
         std::env::var("TEST_MIGRATION_URL"),
@@ -84,6 +96,7 @@ pub async fn setup_with_proxies(trusted_proxies: TrustedProxies) -> Option<TestA
         invitation_manual_delivery: true,
         invitation_mail_from: None,
         invitation_sendmail_path: "/usr/sbin/sendmail".into(),
+        sms,
     };
     let state = AppState::new(app_pool.clone(), config);
     Some(TestApp {

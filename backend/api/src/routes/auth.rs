@@ -51,6 +51,10 @@ pub struct MeResponse {
     pub user_id: Uuid,
     pub email: Option<String>,
     pub phone: Option<String>,
+    /// The mobile number was confirmed with an SMS code.
+    pub phone_verified: bool,
+    /// The platform can send SMS (verification codes are available).
+    pub sms_enabled: bool,
     pub username: Option<String>,
     pub display_name: String,
     pub platform_staff: bool,
@@ -91,9 +95,10 @@ async fn memberships(
         .collect())
 }
 
-async fn me_response(
+pub(crate) async fn me_response(
     conn: &mut PgConnection,
     ctx: &AuthContext,
+    sms_enabled: bool,
 ) -> Result<MeResponse, sqlx::Error> {
     db::apply_scope(conn, &ctx.user_scope()).await?;
     let memberships = memberships(conn, ctx.user_id).await?;
@@ -102,6 +107,8 @@ async fn me_response(
         user_id: ctx.user_id,
         email: ctx.email.clone(),
         phone: ctx.phone.clone(),
+        phone_verified: ctx.phone_verified,
+        sms_enabled,
         username: ctx.username.clone(),
         display_name: ctx.display_name.clone(),
         platform_staff: ctx.platform_staff,
@@ -132,7 +139,7 @@ async fn reload_me(state: &AppState, token_hash: &[u8]) -> ApiResult<MeResponse>
     )
     .await?
     .ok_or(ApiError::Unauthenticated)?;
-    let me = me_response(&mut tx, &ctx).await?;
+    let me = me_response(&mut tx, &ctx, state.sms.enabled()).await?;
     tx.commit().await?;
     Ok(me)
 }
@@ -330,7 +337,7 @@ pub async fn login(
 
 pub async fn me(State(state): State<AppState>, ctx: AuthContext) -> ApiResult<Json<MeResponse>> {
     let mut conn = state.pool.begin().await?;
-    let me = me_response(&mut conn, &ctx).await?;
+    let me = me_response(&mut conn, &ctx, state.sms.enabled()).await?;
     conn.commit().await?;
     Ok(Json(me))
 }
@@ -795,8 +802,10 @@ pub async fn update_profile(
             .details(json!({ "phone_set": phone.is_some() })),
     )
     .await?;
-    let mut me = me_response(&mut tx, &ctx).await?;
+    let mut me = me_response(&mut tx, &ctx, state.sms.enabled()).await?;
     tx.commit().await?;
+    // Changing the number removes the verification; keeping it keeps it.
+    me.phone_verified = ctx.phone_verified && ctx.phone == phone;
     me.phone = phone;
     Ok(Json(me))
 }

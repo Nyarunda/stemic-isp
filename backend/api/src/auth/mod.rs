@@ -86,6 +86,8 @@ pub struct AuthContext {
     pub user_id: Uuid,
     pub email: Option<String>,
     pub phone: Option<String>,
+    /// The mobile number was confirmed with an SMS code.
+    pub phone_verified: bool,
     pub username: Option<String>,
     pub display_name: String,
     pub platform_staff: bool,
@@ -281,6 +283,7 @@ struct SessionRow {
 struct IdentityRow {
     email: Option<String>,
     phone: Option<String>,
+    phone_verified: bool,
     username: Option<String>,
     must_change_password: bool,
     display_name: String,
@@ -322,7 +325,7 @@ pub async fn load_context(
     };
 
     let identity = sqlx::query_as::<_, IdentityRow>(
-        "SELECT u.email, u.phone, u.username, u.must_change_password, \
+        "SELECT u.email, u.phone, u.phone_verified_at IS NOT NULL AS phone_verified, u.username, u.must_change_password, \
                 u.display_name, u.status, u.is_platform_staff, u.mfa_enabled, \
                 m.role_key, r.rank, r.requires_mfa, t.slug, t.display_name AS tenant_name, \
                 coalesce(array_agg(rp.permission_key) FILTER (WHERE rp.permission_key IS NOT NULL), '{}') AS permissions \
@@ -332,7 +335,7 @@ pub async fn load_context(
          LEFT JOIN isp.roles r ON r.key = m.role_key \
          LEFT JOIN isp.role_permissions rp ON rp.role_key = r.key \
          WHERE u.id = $1 AND (NOT u.must_change_password OR u.password_expires_at > clock_timestamp()) \
-         GROUP BY u.id, u.email, u.phone, u.username, u.must_change_password, \
+         GROUP BY u.id, u.email, u.phone, u.phone_verified_at, u.username, u.must_change_password, \
                   u.display_name, u.status, u.is_platform_staff, u.mfa_enabled, \
                   m.role_key, r.rank, r.requires_mfa, t.slug, t.display_name",
     )
@@ -401,6 +404,7 @@ pub async fn load_context(
         user_id: session.user_id,
         email: identity.email,
         phone: identity.phone,
+        phone_verified: identity.phone_verified,
         username: identity.username,
         display_name: identity.display_name,
         platform_staff: identity.is_platform_staff,
@@ -468,6 +472,7 @@ mod tests {
             user_id: Uuid::nil(),
             email: Some("a@b.co".into()),
             phone: None,
+            phone_verified: false,
             username: None,
             display_name: "A".into(),
             platform_staff: false,
