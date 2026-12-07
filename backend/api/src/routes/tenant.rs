@@ -1,7 +1,6 @@
 //! Inside the active ISP: organisation, staff accounts, roles and audit log.
 
 use axum::extract::{Path, Query, State};
-use axum::http::StatusCode;
 use axum::Json;
 use isp_domain::{may_assign_role, Permission};
 use serde::{Deserialize, Serialize};
@@ -10,11 +9,9 @@ use time::OffsetDateTime;
 use uuid::Uuid;
 
 use crate::audit::{self, AuditEvent, Outcome};
-use crate::auth::password::validate_new_password;
 use crate::auth::{AuthContext, ClientMeta};
 use crate::db;
 use crate::error::{ApiError, ApiResult};
-use crate::routes::validate::{normalise_email, validate_display_name};
 use crate::state::AppState;
 
 #[derive(Serialize, sqlx::FromRow)]
@@ -78,112 +75,12 @@ pub async fn list_users(
     Ok(Json(rows))
 }
 
-#[derive(Deserialize)]
-pub struct CreateUserRequest {
-    pub email: String,
-    pub display_name: String,
-    pub password: String,
-    pub role: String,
-}
-
 async fn role_rank(conn: &mut sqlx::PgConnection, role: &str) -> ApiResult<i32> {
     sqlx::query_scalar::<_, i32>("SELECT rank FROM isp.roles WHERE key = $1")
         .bind(role)
         .fetch_optional(conn)
         .await?
         .ok_or_else(|| ApiError::BadRequest(format!("unknown role '{role}'")))
-}
-
-pub async fn create_user(
-    State(state): State<AppState>,
-    meta: ClientMeta,
-    ctx: AuthContext,
-    Json(request): Json<CreateUserRequest>,
-) -> ApiResult<(StatusCode, Json<MemberView>)> {
-    let tenant = ctx.require_tenant(Permission::UsersManage)?;
-    let email = normalise_email(&request.email)?;
-    let display_name = validate_display_name(&request.display_name)?;
-    validate_new_password(&request.password)?;
-
-    let mut tx = db::begin_scoped(&state.pool, &ctx.tenant_scope(tenant)).await?;
-    let new_rank = role_rank(&mut tx, &request.role).await?;
-    if !may_assign_role(tenant.role_rank, None, new_rank, false) {
-        audit::record(
-            &mut tx,
-            &AuditEvent::new("users.create", Outcome::Denied)
-                .tenant(tenant.tenant_id)
-                .actor(ctx.user_id)
-                .ip(meta.ip.as_deref())
-                .details(json!({ "role": request.role, "reason": "role_above_actor" })),
-        )
-        .await?;
-        tx.commit().await?;
-        return Err(ApiError::Forbidden);
-    }
-    tx.commit().await?;
-
-    // Hash outside any transaction so no connection is held during the slow step.
-    let hash = state.hasher.hash(request.password).await?;
-
-    let mut tx = db::begin_scoped(&state.pool, &ctx.tenant_scope(tenant)).await?;
-    let actor_rank = crate::auth::revalidate_tenant_mutation(
-        &mut tx,
-        &ctx,
-        tenant.tenant_id,
-        Permission::UsersManage,
-        true,
-    )
-    .await?;
-    if !may_assign_role(actor_rank, None, new_rank, false) {
-        return Err(ApiError::Forbidden);
-    }
-    let user_id = Uuid::new_v4();
-    let inserted = sqlx::query(
-        "INSERT INTO isp.users (id, email, display_name, password_hash) VALUES ($1, $2, $3, $4)",
-    )
-    .bind(user_id)
-    .bind(&email)
-    .bind(&display_name)
-    .bind(&hash)
-    .execute(&mut *tx)
-    .await;
-    if let Err(sqlx::Error::Database(db_error)) = &inserted {
-        if db_error.code().as_deref() == Some("23505") {
-            // Accounts in other ISPs are not visible here (privacy); our support
-            // team links existing accounts.
-            return Err(ApiError::Conflict(
-                "an account with this email already exists; ask Stemic support to add it to your ISP".into(),
-            ));
-        }
-    }
-    inserted?;
-
-    sqlx::query("INSERT INTO isp.memberships (tenant_id, user_id, role_key, created_by) VALUES ($1, $2, $3, $4)")
-        .bind(tenant.tenant_id)
-        .bind(user_id)
-        .bind(&request.role)
-        .bind(ctx.user_id)
-        .execute(&mut *tx)
-        .await?;
-    audit::record(
-        &mut tx,
-        &AuditEvent::new("users.create", Outcome::Success)
-            .tenant(tenant.tenant_id)
-            .actor(ctx.user_id)
-            .target("user", user_id)
-            .ip(meta.ip.as_deref())
-            .details(json!({ "email": email, "role": request.role })),
-    )
-    .await?;
-    let member = sqlx::query_as::<_, MemberView>(&format!(
-        "{MEMBER_SELECT} WHERE m.tenant_id = $1 AND m.user_id = $2"
-    ))
-    .bind(tenant.tenant_id)
-    .bind(user_id)
-    .fetch_one(&mut *tx)
-    .await?;
-    tx.commit().await?;
-    Ok((StatusCode::CREATED, Json(member)))
 }
 
 #[derive(Deserialize)]

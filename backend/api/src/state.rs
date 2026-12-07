@@ -11,6 +11,7 @@ pub struct AppState {
     pub config: Arc<Config>,
     pub hasher: PasswordHasherPool,
     pub auth_limit: Arc<AuthRateLimiter>,
+    pub invitation_mail_slots: Arc<tokio::sync::Semaphore>,
 }
 
 impl AppState {
@@ -21,6 +22,7 @@ impl AppState {
             config: Arc::new(config),
             hasher,
             auth_limit: Arc::new(AuthRateLimiter::new()),
+            invitation_mail_slots: Arc::new(tokio::sync::Semaphore::new(2)),
         }
     }
 }
