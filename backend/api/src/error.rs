@@ -1,7 +1,7 @@
 //! API errors. Internal details are logged server-side; clients receive a
 //! stable error code and a safe message only.
 
-use axum::http::StatusCode;
+use axum::http::{header, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use serde::Serialize;
@@ -30,6 +30,9 @@ pub enum ApiError {
     Conflict(String),
     #[error("too many requests; try again later")]
     RateLimited,
+    /// Overloaded (for example no database connection free in time); retry.
+    #[error("the service is busy; try again shortly")]
+    Unavailable,
     #[error("request origin not allowed")]
     BadOrigin,
     #[error("internal error")]
@@ -57,6 +60,7 @@ impl ApiError {
             ApiError::Conflict(_) => (StatusCode::CONFLICT, "conflict"),
             ApiError::RateLimited => (StatusCode::TOO_MANY_REQUESTS, "rate_limited"),
             ApiError::BadOrigin => (StatusCode::FORBIDDEN, "bad_origin"),
+            ApiError::Unavailable => (StatusCode::SERVICE_UNAVAILABLE, "unavailable"),
             ApiError::Internal(_) => (StatusCode::INTERNAL_SERVER_ERROR, "internal"),
         }
     }
@@ -72,19 +76,34 @@ impl IntoResponse for ApiError {
             }
             other => other.to_string(),
         };
-        (
+        let mut response = (
             status,
             Json(ErrorBody {
                 error: code,
                 message,
             }),
         )
-            .into_response()
+            .into_response();
+        if matches!(self, ApiError::RateLimited | ApiError::Unavailable) {
+            let seconds = if matches!(self, ApiError::RateLimited) {
+                "60"
+            } else {
+                "1"
+            };
+            response
+                .headers_mut()
+                .insert(header::RETRY_AFTER, HeaderValue::from_static(seconds));
+        }
+        response
     }
 }
 
 impl From<sqlx::Error> for ApiError {
     fn from(error: sqlx::Error) -> Self {
+        if matches!(error, sqlx::Error::PoolTimedOut) {
+            tracing::warn!("database pool exhausted; request shed with 503");
+            return ApiError::Unavailable;
+        }
         if let sqlx::Error::Database(db) = &error {
             match db.code().as_deref() {
                 // unique_violation
@@ -111,3 +130,22 @@ impl From<isp_secrets::SecretsError> for ApiError {
 }
 
 pub type ApiResult<T> = Result<T, ApiError>;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn exhausted_pool_is_shed_with_503_and_retry_after() {
+        let response = ApiError::from(sqlx::Error::PoolTimedOut).into_response();
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(response.headers()[header::RETRY_AFTER], "1");
+    }
+
+    #[test]
+    fn rate_limited_responses_say_when_to_retry() {
+        let response = ApiError::RateLimited.into_response();
+        assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(response.headers()[header::RETRY_AFTER], "60");
+    }
+}

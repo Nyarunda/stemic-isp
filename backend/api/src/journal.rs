@@ -134,10 +134,14 @@ pub async fn post(
     let total_minor = checked_total(entry)?;
     let request_fingerprint = fingerprint(entry, reverses)?;
     let entry_id = Uuid::new_v4();
+    // Reversals have two unique constraints: their idempotency key and
+    // the original entry they reverse. Targeting just one can raise 23505
+    // on the other during a race, aborting the transaction. Handle either
+    // conflict without an exception, then resolve the actual winner below.
     let inserted: Option<Uuid> = sqlx::query_scalar(
         "INSERT INTO isp.journal_entries (tenant_id, id, idempotency_key, currency, memo, reverses_entry_id, posted_by, request_fingerprint) \
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8) \
-         ON CONFLICT (tenant_id, idempotency_key) DO NOTHING RETURNING id",
+         ON CONFLICT DO NOTHING RETURNING id",
     )
     .bind(tenant_id)
     .bind(entry_id)
@@ -151,20 +155,34 @@ pub async fn post(
     .await?;
 
     if inserted.is_none() {
-        let (existing, stored, currency, memo, existing_reverses): (
-            Uuid,
-            Option<Vec<u8>>,
-            String,
-            String,
-            Option<Uuid>,
-        ) = sqlx::query_as(
+        if let Some(original_id) = reverses {
+            // A separate statement sees the committed winner at READ COMMITTED.
+            // Reversal retries are keyed by the original, not the caller's memo.
+            return match existing_reversal(conn, tenant_id, original_id).await? {
+                Some(reversal_id) => Ok(Posted {
+                    entry_id: reversal_id,
+                    created: false,
+                }),
+                None => Err(ApiError::Conflict(
+                    "reversal key conflicts with another journal entry".into(),
+                )),
+            };
+        }
+
+        type ExistingEntry = (Uuid, Option<Vec<u8>>, String, String, Option<Uuid>);
+        let existing_row: Option<ExistingEntry> = sqlx::query_as(
             "SELECT id, request_fingerprint, currency, memo, reverses_entry_id \
              FROM isp.journal_entries WHERE tenant_id = $1 AND idempotency_key = $2",
         )
         .bind(tenant_id)
         .bind(&entry.idempotency_key)
-        .fetch_one(&mut *conn)
+        .fetch_optional(&mut *conn)
         .await?;
+        let Some((existing, stored, currency, memo, existing_reverses)) = existing_row else {
+            return Err(ApiError::Conflict(
+                "journal entry conflicts with another record".into(),
+            ));
+        };
         let matches = if let Some(stored) = stored {
             stored == request_fingerprint
         } else {
@@ -272,14 +290,7 @@ pub async fn reverse(
     }
     // Idempotent by entry, not by request details: a retry with a different
     // memo returns the reversal that already exists instead of a conflict.
-    let existing: Option<Uuid> = sqlx::query_scalar(
-        "SELECT id FROM isp.journal_entries WHERE tenant_id = $1 AND reverses_entry_id = $2",
-    )
-    .bind(tenant_id)
-    .bind(entry_id)
-    .fetch_optional(&mut *conn)
-    .await?;
-    if let Some(reversal_id) = existing {
+    if let Some(reversal_id) = existing_reversal(conn, tenant_id, entry_id).await? {
         return Ok(Posted {
             entry_id: reversal_id,
             created: false,
@@ -307,6 +318,20 @@ pub async fn reverse(
             .collect(),
     };
     post(conn, tenant_id, actor, &reversal, Some(entry_id)).await
+}
+
+async fn existing_reversal(
+    conn: &mut PgConnection,
+    tenant_id: Uuid,
+    entry_id: Uuid,
+) -> ApiResult<Option<Uuid>> {
+    Ok(sqlx::query_scalar(
+        "SELECT id FROM isp.journal_entries WHERE tenant_id = $1 AND reverses_entry_id = $2",
+    )
+    .bind(tenant_id)
+    .bind(entry_id)
+    .fetch_optional(&mut *conn)
+    .await?)
 }
 
 #[cfg(test)]

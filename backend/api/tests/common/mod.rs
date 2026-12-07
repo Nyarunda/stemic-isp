@@ -14,6 +14,7 @@ use base64::Engine;
 use http_body_util::BodyExt;
 use isp_api::auth::password::hash_blocking;
 use isp_api::auth::totp;
+use isp_api::client_ip::TrustedProxies;
 use isp_api::config::Config;
 use isp_api::state::AppState;
 use isp_secrets::Keyring;
@@ -45,6 +46,11 @@ pub struct TestApp {
 }
 
 pub async fn setup() -> Option<TestApp> {
+    setup_with_proxies(TrustedProxies::default()).await
+}
+
+/// Like `setup`, with the given trusted reverse proxies.
+pub async fn setup_with_proxies(trusted_proxies: TrustedProxies) -> Option<TestApp> {
     let (Ok(app_url), Ok(migration_url)) = (
         std::env::var("TEST_DATABASE_URL"),
         std::env::var("TEST_MIGRATION_URL"),
@@ -72,6 +78,7 @@ pub async fn setup() -> Option<TestApp> {
         max_failed_logins: 5,
         lockout_minutes: 15,
         password_hash_concurrency: 4,
+        trusted_proxies: Arc::new(trusted_proxies),
         keyring: Arc::new(test_keyring(1)),
     };
     let state = AppState::new(app_pool.clone(), config);
@@ -155,6 +162,33 @@ impl TestApp {
             headers,
             body,
         }
+    }
+
+    /// A sign-in attempt arriving over TCP from `peer`, optionally carrying an
+    /// `X-Forwarded-For` header. Returns only the status.
+    pub async fn login_from(
+        &self,
+        peer: std::net::SocketAddr,
+        forwarded_for: Option<&str>,
+        email: &str,
+    ) -> StatusCode {
+        let mut request = Request::builder()
+            .method(Method::POST)
+            .uri("/api/auth/login")
+            .header(header::ORIGIN, ORIGIN)
+            .header(header::CONTENT_TYPE, "application/json");
+        if let Some(value) = forwarded_for {
+            request = request.header("x-forwarded-for", value);
+        }
+        let mut request = request
+            .body(Body::from(
+                json!({ "email": email, "password": "x" }).to_string(),
+            ))
+            .unwrap();
+        request
+            .extensions_mut()
+            .insert(axum::extract::ConnectInfo(peer));
+        self.router.clone().oneshot(request).await.unwrap().status()
     }
 
     pub async fn get(&self, path: &str, cookie: &str) -> Reply {
