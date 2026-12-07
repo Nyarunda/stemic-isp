@@ -2,6 +2,8 @@
 //! No I/O lives here, so everything is unit-testable without a database.
 #![forbid(unsafe_code)]
 
+pub mod wireguard;
+
 /// Every permission the platform checks. Must match `isp.permissions`
 /// (migration 0003); a test in the API crate compares the two.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
