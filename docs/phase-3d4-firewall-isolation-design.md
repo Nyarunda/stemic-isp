@@ -1,7 +1,8 @@
 # Phase 3D.4 — management firewall and tenant isolation (proposal)
 
 Design only. No firewall rules, scripts, executor code or live changes
-are included. Requires user approval and an isolated lab before activation.
+are included. Design approval is not activation approval. Live activation
+requires an approved isolated lab and the user's separate explicit go-ahead.
 
 ## Trust boundary
 
@@ -42,6 +43,10 @@ the firewall. Disable IP forwarding in the management namespace where
 possible; never masquerade or bridge tenants together. No blanket
 established/related rule may bypass destination/peer-generation policy.
 Avoid host or service subnet collisions and validate routes before use.
+Explicitly deny access to host interfaces and metadata/link-local services,
+including 169.254.169.254 and IPv6 metadata endpoints. No exception for
+DNS, HTTP, SSH or database traffic from routers. Permit only return
+traffic to the dedicated worker for the exact authorized TCP flow.
 
 The management process must have a narrowly scoped network identity
 (e.g. dedicated service UID/cgroup inside the namespace), not a generic
@@ -68,7 +73,12 @@ mandatory before sending credentials.
 
 Maintain the allowlist as atomic IP/port/generation tuples derived from
 fresh trusted desired and verified applied state. Install default-deny
-before creating peers or routes. Activation order: verify ownership and
+before creating peers or routes. A firewall load or verification failure
+must leave the tunnel closed: keep the interface down or independently
+quarantined at the host boundary, with no usable route or worker binding.
+Never rely on a failed ruleset to enforce its own quarantine. Verify a
+successful atomic default-deny ruleset before opening the path.
+Activation order: verify ownership and
 dual executor locks, verify firewall, authorize one tuple, verify route
 and peer state, then enable the worker binding. On retirement, suspension,
 rotation, port change or stale generation, block new and existing flows,
@@ -87,7 +97,12 @@ overlay /32 and port; cross-tenant UUID attempts never dial; peer-to-peer
 packets, spoofed sources, unauthorized ports, platform services, internet
 forwarding, IPv6 and arbitrary private destinations are blocked. Test
 wrong certificate, revoked peers, stale generation, existing connections
-after revocation, partial firewall update, process restart and lock loss.
+after revocation, invalid or rejected firewall ruleset load, partial
+firewall update, process restart and lock loss. Verify that a failed
+load leaves the interface down or independently quarantined, and that
+host and metadata destinations remain inaccessible. Use disposable
+network namespaces with simulated metadata and host-service listeners;
+do not probe real infrastructure metadata services.
 Capture packet/connection outcomes and redacted audit events, not keys
 or credentials. Verify default-deny survives reboot before any activation.
 Measure overhead and review all exceptions.
