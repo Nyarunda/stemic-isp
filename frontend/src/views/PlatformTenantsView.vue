@@ -3,6 +3,7 @@ import { computed, onMounted, reactive, ref } from 'vue'
 import { api, ApiError, formatTime, type TenantSummary, type IssuedInvitation } from '../api'
 import InvitationList from '../components/InvitationList.vue'
 import InvitationDelivery from '../components/InvitationDelivery.vue'
+import { canPlatform } from '../session'
 
 const rows = ref<TenantSummary[]>([])
 const error = ref('')
@@ -13,6 +14,10 @@ const revision = ref(0)
 const busy = ref(false)
 const recoverId = ref('')
 const recovery = reactive({ email: '', display_name: '' })
+const canManage = computed(() => canPlatform('platform.tenants.manage'))
+const supportViews = computed(() =>
+  ['platform.members.read', 'platform.audit.read', 'platform.transactions.read'].some(canPlatform),
+)
 const tenantNames = computed(() => Object.fromEntries(rows.value.map(t => [t.id, t.display_name])))
 
 async function load() {
@@ -66,7 +71,7 @@ onMounted(load)
         <h1>ISP organisations</h1>
         <p class="muted">Platform administration. Every action here is audited as Stemic support.</p>
       </div>
-      <button class="btn" type="button" @click="showForm = !showForm">{{ showForm ? 'Cancel' : 'New ISP' }}</button>
+      <button v-if="canManage" class="btn" type="button" @click="showForm = !showForm">{{ showForm ? 'Cancel' : 'New ISP' }}</button>
     </div>
     <p v-if="error" class="error-text" role="alert">{{ error }}</p>
     <form v-if="showForm" class="card" @submit.prevent="create">
@@ -80,7 +85,7 @@ onMounted(load)
       </div>
     </form>
     <form v-if="recoverId" class="card" @submit.prevent="recover">
-      <div class="card-header"><h2>Recover owner invitation</h2><p class="description">For an ISP with no members. Revoke any previous pending owner invitation first, or use Resend to keep its recipient.</p></div>
+      <div class="card-header"><h2>Recover owner invitation</h2><p class="description">For an ISP with no active owner. Revoke any previous pending owner invitation first, or use Resend to keep its recipient.</p></div>
       <div class="card-content form-grid">
         <div class="field"><label for="recover-name">Owner name</label><input id="recover-name" v-model="recovery.display_name" class="input" required /></div>
         <div class="field"><label for="recover-email">Owner email</label><input id="recover-email" v-model="recovery.email" class="input" type="email" required /></div>
@@ -89,7 +94,7 @@ onMounted(load)
       </div>
     </form>
     <InvitationDelivery v-if="issued" :issued="issued" @dismiss="issued = null" />
-    <InvitationList path="/platform/tenant-invitations" :revision="revision" :tenant-names="tenantNames" @issued="issued = $event" @changed="load" />
+    <InvitationList v-if="canManage" path="/platform/tenant-invitations" :revision="revision" :tenant-names="tenantNames" @issued="issued = $event" @changed="load" />
     <div class="card card-flush">
       <div class="table-wrap">
         <table>
@@ -100,7 +105,10 @@ onMounted(load)
               <td><span class="badge" :class="t.status === 'active' ? 'badge-success' : 'badge-warning'">{{ t.status === 'pending_owner' || (t.status === 'active' && t.members === 0) ? 'Awaiting owner' : t.status }}</span></td>
               <td class="num">{{ t.members }}</td>
               <td class="muted">{{ formatTime(t.created_at) }}</td>
-              <td><button v-if="(t.status === 'pending_owner' || t.status === 'active') && t.members === 0" type="button" class="btn btn-outline btn-sm" @click="recoverId = t.id">Recover owner</button></td>
+              <td class="actions">
+                <RouterLink v-if="supportViews" :to="`/platform/tenants/${t.id}`" class="btn btn-outline btn-sm">Support view</RouterLink>
+                <button v-if="canManage && (t.status === 'pending_owner' || t.status === 'active')" type="button" class="btn btn-outline btn-sm" @click="recoverId = t.id">Recover owner</button>
+              </td>
             </tr>
           </tbody>
         </table>

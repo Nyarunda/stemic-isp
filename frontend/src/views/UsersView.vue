@@ -98,13 +98,13 @@ onMounted(load)
           </thead>
           <tbody>
             <tr v-for="m in members" :key="m.user_id">
-              <td><div class="cell-primary">{{ m.display_name }}</div><div class="cell-secondary">{{ m.email }}</div></td>
+              <td><div class="cell-primary">{{ m.display_name }}</div><div class="cell-secondary">{{ m.email }}<template v-if="m.phone"> · {{ m.phone }}</template></div></td>
               <td>
                 <select
                   v-if="manage && m.user_id !== session.me?.user_id"
                   class="input input-sm"
                   :value="m.role"
-                  :aria-label="`Role for ${m.email}`"
+                  :aria-label="`Role for ${m.display_name}`"
                   @change="update(m, { role: ($event.target as HTMLSelectElement).value })"
                 >
                   <option v-for="r in roles" :key="r.key" :value="r.key" :disabled="r.rank > myRank">{{ r.name }}</option>

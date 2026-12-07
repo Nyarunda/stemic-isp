@@ -7,6 +7,7 @@ const router = createRouter({
     { path: '/invite', component: () => import('./views/InviteView.vue'), meta: { public: true } },
     { path: '/login', component: () => import('./views/LoginView.vue'), meta: { public: true } },
     { path: '/mfa', component: () => import('./views/MfaView.vue'), meta: { bare: true } },
+    { path: '/password', component: () => import('./views/ChangePasswordView.vue'), meta: { bare: true } },
     { path: '/select-isp', component: () => import('./views/SelectIspView.vue'), meta: { bare: true } },
     {
       path: '/',
@@ -17,7 +18,10 @@ const router = createRouter({
         { path: 'journal', component: () => import('./views/JournalView.vue') },
         { path: 'audit', component: () => import('./views/AuditView.vue') },
         { path: 'secrets', component: () => import('./views/SecretsView.vue') },
+        { path: 'profile', component: () => import('./views/ProfileView.vue') },
         { path: 'platform/tenants', component: () => import('./views/PlatformTenantsView.vue') },
+        { path: 'platform/tenants/:id', component: () => import('./views/PlatformTenantView.vue') },
+        { path: 'platform/staff', component: () => import('./views/PlatformStaffView.vue') },
       ],
     },
   ],

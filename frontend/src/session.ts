@@ -16,8 +16,9 @@ export async function loadSession(): Promise<Me | null> {
   return session.me
 }
 
-export async function login(email: string, password: string): Promise<Me> {
-  session.me = await api<Me>('POST', '/auth/login', { email, password })
+/** `login` is an email address, mobile number or username. */
+export async function login(login: string, password: string): Promise<Me> {
+  session.me = await api<Me>('POST', '/auth/login', { login, password })
   return session.me
 }
 
@@ -38,8 +39,18 @@ export function can(permission: string): boolean {
   return session.me?.active_tenant?.permissions.includes(permission) ?? false
 }
 
+export function canPlatform(permission: string): boolean {
+  return session.me?.platform_permissions.includes(permission) ?? false
+}
+
+/** Email, else username, else mobile number. */
+export function loginLabel(me: Me | null): string {
+  return me?.email ?? me?.username ?? me?.phone ?? ''
+}
+
 /** Where a signed-in user should go next, if anywhere. */
 export function nextStep(me: Me): string | null {
+  if (me.password_change_required) return '/password'
   if (me.mfa_required || me.mfa_setup_required) return '/mfa'
   if (!me.active_tenant && !me.platform_staff) return '/select-isp'
   return null

@@ -6,7 +6,7 @@ import { login, nextStep } from '../session'
 
 const router = useRouter()
 const route = useRoute()
-const email = ref('')
+const identifier = ref('')
 const password = ref('')
 const error = ref('')
 const busy = ref(false)
@@ -15,7 +15,7 @@ async function submit() {
   error.value = ''
   busy.value = true
   try {
-    const me = await login(email.value, password.value)
+    const me = await login(identifier.value, password.value)
     password.value = ''
     const next = typeof route.query.next === 'string' && route.query.next.startsWith('/') ? route.query.next : '/'
     await router.push(nextStep(me) ?? next)
@@ -36,8 +36,8 @@ async function submit() {
       </div>
       <div class="card-content stack">
         <div class="field">
-          <label for="email">Email</label>
-          <input id="email" v-model="email" class="input" type="email" autocomplete="username" required />
+          <label for="login">Email, mobile number or username</label>
+          <input id="login" v-model="identifier" class="input" type="text" autocomplete="username" autocapitalize="none" spellcheck="false" placeholder="0712 345 678 or you@isp.co.ke" required />
         </div>
         <div class="field">
           <label for="password">Password</label>

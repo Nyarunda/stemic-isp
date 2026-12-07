@@ -28,9 +28,13 @@ export interface Membership { tenant_id: string; slug: string; name: string; rol
 export interface ActiveTenant { id: string; slug: string; name: string; role: string; permissions: string[] }
 export interface Me {
   user_id: string
-  email: string
+  email: string | null
+  phone: string | null
+  username: string | null
   display_name: string
   platform_staff: boolean
+  platform_permissions: string[]
+  password_change_required: boolean
   mfa_enabled: boolean
   mfa_required: boolean
   mfa_setup_required: boolean
@@ -38,7 +42,7 @@ export interface Me {
   active_tenant: ActiveTenant | null
 }
 export interface Member {
-  user_id: string; email: string; display_name: string; account_status: string
+  user_id: string; email: string | null; phone: string | null; display_name: string; account_status: string
   mfa_enabled: boolean; role: string; membership_status: string; joined_at: string
 }
 export interface Role { key: string; name: string; description: string; rank: number; requires_mfa: boolean; permissions: string[] }
@@ -54,6 +58,12 @@ export interface JournalEntry {
   posted_by_email: string | null; lines: JournalLine[]
 }
 export interface SecretSummary { name: string; dek_version: number; updated_at: string }
+export interface PlatformPermissionInfo { key: string; description: string }
+export interface StaffMember {
+  id: string; username: string | null; email: string | null; display_name: string; status: string
+  mfa_enabled: boolean; must_change_password: boolean; permissions: string[]; created_at: string
+}
+export interface StaffCredentials { staff: StaffMember; temporary_password?: string; temporary_password_expires_at: string }
 export interface TenantSummary { id: string; slug: string; display_name: string; status: string; created_at: string; members: number }
 
 export function formatMinor(minor: number, currency = 'KES'): string {

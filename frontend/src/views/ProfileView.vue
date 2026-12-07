@@ -1,0 +1,68 @@
+<script setup lang="ts">
+import { computed, ref } from 'vue'
+import { api, ApiError, type Me } from '../api'
+import { session } from '../session'
+
+const me = computed(() => session.me)
+const phone = ref(session.me?.phone ?? '')
+const message = ref('')
+const error = ref('')
+const busy = ref(false)
+
+async function save(value: string | null) {
+  error.value = ''
+  message.value = ''
+  busy.value = true
+  try {
+    session.me = await api<Me>('PATCH', '/auth/profile', { phone: value })
+    phone.value = session.me.phone ?? ''
+    message.value = value ? `You can now sign in with ${session.me.phone}.` : 'Mobile sign-in removed.'
+  } catch (e) {
+    error.value = e instanceof ApiError ? e.message : String(e)
+  } finally {
+    busy.value = false
+  }
+}
+</script>
+
+<template>
+  <div class="page">
+    <div class="page-head">
+      <div>
+        <h1>Profile and sign-in</h1>
+        <p class="muted">How you sign in to Stemic ISP.</p>
+      </div>
+    </div>
+    <div class="card">
+      <div class="card-header"><h2>Sign-in details</h2></div>
+      <div class="card-content form-grid">
+        <div class="field"><label>Name</label><div>{{ me?.display_name }}</div></div>
+        <div v-if="me?.email" class="field"><label>Email</label><div>{{ me.email }}</div></div>
+        <div v-if="me?.username" class="field"><label>Username</label><div class="mono">{{ me.username }}</div></div>
+        <div class="field"><label>Two-step sign-in</label><div>{{ me?.mfa_enabled ? 'On' : 'Off' }}</div></div>
+      </div>
+    </div>
+    <form class="card" @submit.prevent="save(phone)">
+      <div class="card-header">
+        <h2>Mobile number</h2>
+        <p class="description">Sign in with your mobile number instead of your email. Any format works: 0712 345 678 or +254 712 345 678.</p>
+      </div>
+      <div class="card-content form-grid">
+        <div class="field">
+          <label for="phone">Mobile number</label>
+          <input id="phone" v-model="phone" class="input" type="tel" autocomplete="tel" inputmode="tel" placeholder="0712 345 678" />
+        </div>
+        <button class="btn" type="submit" :disabled="busy || !phone">Save</button>
+        <button v-if="me?.phone" class="btn btn-outline" type="button" :disabled="busy" @click="save(null)">Remove</button>
+      </div>
+      <div class="card-content">
+        <p v-if="message" class="notice" role="status">{{ message }}</p>
+        <p v-if="error" class="error-text" role="alert">{{ error }}</p>
+      </div>
+    </form>
+    <div class="card">
+      <div class="card-header"><h2>Password</h2><p class="description">Changing it signs out your other devices.</p></div>
+      <div class="card-content"><RouterLink class="btn btn-outline" to="/password">Change password</RouterLink></div>
+    </div>
+  </div>
+</template>
