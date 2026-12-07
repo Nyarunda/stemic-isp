@@ -45,6 +45,7 @@ pub struct InvitationView {
     pub accepted_at: Option<OffsetDateTime>,
     #[serde(with = "time::serde::rfc3339::option")]
     pub revoked_at: Option<OffsetDateTime>,
+    pub delivery_status: String,
 }
 
 #[derive(Serialize)]
@@ -65,7 +66,7 @@ struct LockedInvitation {
 }
 
 const VIEW_COLUMNS: &str =
-    "id, tenant_id, email, display_name, role_key, expires_at, accepted_at, revoked_at";
+    "id, tenant_id, email, display_name, role_key, expires_at, accepted_at, revoked_at, delivery_status";
 
 fn delivery_configured(state: &AppState) -> ApiResult<()> {
     if (state.config.invitation_manual_delivery && !state.config.cookie_secure)
@@ -88,24 +89,63 @@ fn recipient_email(value: &str) -> ApiResult<String> {
 struct PendingDelivery {
     invitation: InvitationView,
     token: String,
+    actor_id: Uuid,
+    platform: bool,
 }
 
-async fn deliver(state: &AppState, pending: PendingDelivery) -> Issued {
-    if state.config.invitation_manual_delivery && !state.config.cookie_secure {
-        return Issued {
-            invitation: pending.invitation,
-            token: Some(pending.token),
-            delivery: "development",
-        };
-    }
-    let queued = crate::invitation_mail::deliver(
+async fn deliver(state: &AppState, mut pending: PendingDelivery) -> Issued {
+    let manual = state.config.invitation_manual_delivery && !state.config.cookie_secure;
+    let status = if manual {
+        "development"
+    } else if crate::invitation_mail::deliver(
         state, &pending.invitation.email, &pending.token,
-    ).await;
+    ).await {
+        "queued"
+    } else {
+        "failed"
+    };
+    // The mail relay is external to the database transaction. If a crash or
+    // cancellation occurs, pending delivery is recoverable by token rotation.
+    // Record the result without putting the bearer token in audit details.
+    let saved = record_delivery(state, &pending, status).await;
+    if saved.is_err() {
+        tracing::warn!(invitation_id=%pending.invitation.id, "invitation delivery status not saved");
+    }
+    pending.invitation.delivery_status = status.into();
     Issued {
         invitation: pending.invitation,
-        token: None,
-        delivery: if queued { "queued" } else { "failed" },
+        token: if manual { Some(pending.token) } else { None },
+        delivery: status,
     }
+}
+
+async fn record_delivery(
+    state: &AppState, pending: &PendingDelivery, status: &str,
+) -> ApiResult<()> {
+    let mut tx = db::begin_scoped(&state.pool, &Scope {
+        user_id: Some(pending.actor_id), tenant_id: Some(pending.invitation.tenant_id),
+        platform_staff: pending.platform, ..Scope::default()
+    }).await?;
+    let updated = sqlx::query(
+        "UPDATE isp.invitations SET delivery_status=$2, delivery_attempted_at=clock_timestamp() \
+         WHERE id=$1 AND delivery_status='pending' AND accepted_at IS NULL AND revoked_at IS NULL",
+    ).bind(pending.invitation.id).bind(status).execute(&mut *tx).await?;
+    if updated.rows_affected() == 1 {
+        let outcome = if status == "failed" { Outcome::Failure } else { Outcome::Success };
+        let event = AuditEvent::new("invitations.delivery", outcome)
+            .tenant(pending.invitation.tenant_id).actor(pending.actor_id)
+            .target("invitation", pending.invitation.id)
+            .details(json!({"status":status}));
+        let event = if pending.platform { event.platform() } else { event };
+        audit::record(&mut tx, &event).await?;
+    }
+    tx.commit().await?;
+    Ok(())
+}
+
+pub async fn audit_expiry(pool: &sqlx::PgPool) -> Result<i64, sqlx::Error> {
+    sqlx::query_scalar("SELECT isp.audit_expired_invitations()")
+        .fetch_one(pool).await
 }
 
 fn invalid_invitation() -> ApiError {
@@ -209,6 +249,8 @@ async fn issue(
     Ok(PendingDelivery {
         invitation: view,
         token: secret.cookie_value,
+        actor_id: params.actor.user_id,
+        platform: params.platform,
     })
 }
 
@@ -306,7 +348,7 @@ pub async fn list_staff(
     let tenant = ctx.require_tenant(Permission::UsersManage)?;
     let mut tx = db::begin_scoped(&state.pool, &ctx.tenant_scope(tenant)).await?;
     let rows = sqlx::query_as::<_, InvitationView>(&format!(
-        "SELECT {VIEW_COLUMNS} FROM isp.invitations WHERE tenant_id = $1 \
+        "SELECT {VIEW_COLUMNS} FROM isp.invitations WHERE tenant_id = $1 AND NOT issued_as_platform \
          ORDER BY created_at DESC LIMIT 500"
     ))
     .bind(tenant.tenant_id)
@@ -546,12 +588,7 @@ async fn revoke_pending(
     if updated.rows_affected() != 1 {
         return Err(ApiError::NotFound);
     }
-    let action = if row.expires_at <= OffsetDateTime::now_utc() {
-        "invitations.expire"
-    } else {
-        "invitations.revoke"
-    };
-    let event = AuditEvent::new(action, Outcome::Success)
+    let event = AuditEvent::new("invitations.revoke", Outcome::Success)
         .tenant(row.tenant_id).actor(ctx.user_id).target("invitation", row.id).ip(ip);
     let event = if platform { event.platform() } else { event };
     audit::record(conn, &event).await?;
@@ -572,6 +609,11 @@ async fn resend(
         tenant_id: row.tenant_id, actor: ctx, email: &row.email,
         name: &row.display_name, role: &row.role_key, platform, ip,
     }).await?;
+    let event = AuditEvent::new("invitations.resend", Outcome::Success)
+        .tenant(row.tenant_id).actor(ctx.user_id).target("invitation", pending.invitation.id)
+        .ip(ip).details(json!({"replaces": row.id}));
+    let event = if platform { event.platform() } else { event };
+    audit::record(&mut tx, &event).await?;
     tx.commit().await?;
     Ok(Json(deliver(state, pending).await))
 }

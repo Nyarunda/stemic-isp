@@ -12,6 +12,10 @@ CREATE TABLE isp.invitations (
     created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
     expires_at timestamptz NOT NULL,
     revoked_at timestamptz,
+    expiry_audited_at timestamptz,
+    delivery_status text NOT NULL DEFAULT 'pending'
+        CHECK (delivery_status IN ('pending','development','queued','failed')),
+    delivery_attempted_at timestamptz,
     accepted_at timestamptz,
     accepted_by uuid REFERENCES isp.users(id),
     CHECK (expires_at > created_at AND expires_at <= created_at + interval '7 days'),
@@ -38,11 +42,11 @@ CREATE POLICY invitations_revoke ON isp.invitations FOR UPDATE TO isp_app
     WITH CHECK (tenant_id = isp.current_tenant_id() OR isp.is_platform_staff());
 
 GRANT SELECT (id, tenant_id, email, display_name, role_key, issued_by, issued_as_platform,
-              created_at, expires_at, revoked_at, accepted_at, accepted_by)
+              created_at, expires_at, revoked_at, accepted_at, accepted_by, delivery_status, delivery_attempted_at)
     ON isp.invitations TO isp_app;
 GRANT INSERT (id, tenant_id, email, display_name, role_key, token_hash, issued_by, issued_as_platform, expires_at)
     ON isp.invitations TO isp_app;
-GRANT UPDATE (revoked_at) ON isp.invitations TO isp_app;
+GRANT UPDATE (revoked_at, delivery_status, delivery_attempted_at) ON isp.invitations TO isp_app;
 
 -- Look up a bearer token without revealing whether the email already exists.
 -- The caller must then acquire the tenant mutation lock before locking the row.
@@ -178,5 +182,33 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, isp AS $
 $;
 REVOKE ALL ON FUNCTION isp.invitation_preview(bytea) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION isp.invitation_preview(bytea) TO isp_app;
+
+-- Bounded expiry auditing. Expired tokens already fail immediately; this
+-- records lifecycle history without revoking them (resend can rotate them).
+CREATE INDEX invitations_expiry_idx ON isp.invitations(expires_at)
+    WHERE accepted_at IS NULL AND expiry_audited_at IS NULL;
+
+CREATE FUNCTION isp.audit_expired_invitations() RETURNS bigint
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, isp AS $
+DECLARE n bigint;
+BEGIN
+    WITH due AS (
+        SELECT id FROM isp.invitations
+        WHERE accepted_at IS NULL AND expiry_audited_at IS NULL
+          AND expires_at <= clock_timestamp()
+          AND (revoked_at IS NULL OR revoked_at >= expires_at)
+        ORDER BY expires_at LIMIT 100 FOR UPDATE SKIP LOCKED
+    ), marked AS (
+        UPDATE isp.invitations i SET expiry_audited_at=clock_timestamp()
+        FROM due WHERE i.id=due.id RETURNING i.id,i.tenant_id
+    )
+    INSERT INTO isp.audit_log(tenant_id,action,outcome,target_type,target_id)
+    SELECT tenant_id,'invitations.expire','success','invitation',id::text FROM marked;
+    GET DIAGNOSTICS n = ROW_COUNT;
+    RETURN n;
+END
+$;
+REVOKE ALL ON FUNCTION isp.audit_expired_invitations() FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION isp.audit_expired_invitations() TO isp_app;
 
 INSERT INTO isp.schema_version(version) VALUES (9);

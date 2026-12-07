@@ -30,6 +30,19 @@ async fn main() -> Result<(), Box<dyn Error>> {
     tracing::info!(?config, "starting Stemic ISP API");
     let app = isp_api::app(AppState::new(pool.clone(), config));
     let listener = TcpListener::bind(&bind).await?;
+    // One bounded indexed batch per interval; no extra process or service.
+    let expiry_pool = pool.clone();
+    let expiry_worker = tokio::spawn(async move {
+        let period = Duration::from_secs(300);
+        let mut tick = tokio::time::interval_at(tokio::time::Instant::now() + period, period);
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        loop {
+            tick.tick().await;
+            if let Err(error) = isp_api::routes::invitations::audit_expiry(&expiry_pool).await {
+                tracing::warn!(%error, "invitation expiry audit batch failed");
+            }
+        }
+    });
     tracing::info!(address = %bind, "listening");
     axum::serve(
         listener,
@@ -37,6 +50,8 @@ async fn main() -> Result<(), Box<dyn Error>> {
     )
     .with_graceful_shutdown(shutdown_signal())
     .await?;
+    expiry_worker.abort();
+    let _ = expiry_worker.await;
     pool.close().await;
     Ok(())
 }
