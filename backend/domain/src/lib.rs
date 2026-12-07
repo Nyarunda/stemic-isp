@@ -1,5 +1,106 @@
-//! Domain-only primitives; no persistence or financial posting is implemented here.
+//! Domain-only primitives: journal validation and the permission catalogue.
+//! No I/O lives here, so everything is unit-testable without a database.
 #![forbid(unsafe_code)]
+
+/// Every permission the platform checks. Must match `isp.permissions`
+/// (migration 0003); a test in the API crate compares the two.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Permission {
+    TenantRead,
+    TenantManage,
+    UsersRead,
+    UsersManage,
+    RolesRead,
+    AuditRead,
+    JournalRead,
+    JournalPost,
+    JournalReverse,
+    AccountsManage,
+    SecretsManage,
+}
+
+impl Permission {
+    pub const ALL: [Permission; 11] = [
+        Permission::TenantRead,
+        Permission::TenantManage,
+        Permission::UsersRead,
+        Permission::UsersManage,
+        Permission::RolesRead,
+        Permission::AuditRead,
+        Permission::JournalRead,
+        Permission::JournalPost,
+        Permission::JournalReverse,
+        Permission::AccountsManage,
+        Permission::SecretsManage,
+    ];
+
+    pub const fn key(self) -> &'static str {
+        match self {
+            Permission::TenantRead => "tenant.read",
+            Permission::TenantManage => "tenant.manage",
+            Permission::UsersRead => "users.read",
+            Permission::UsersManage => "users.manage",
+            Permission::RolesRead => "roles.read",
+            Permission::AuditRead => "audit.read",
+            Permission::JournalRead => "journal.read",
+            Permission::JournalPost => "journal.post",
+            Permission::JournalReverse => "journal.reverse",
+            Permission::AccountsManage => "accounts.manage",
+            Permission::SecretsManage => "secrets.manage",
+        }
+    }
+
+    pub fn from_key(key: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|p| p.key() == key)
+    }
+
+    const fn bit(self) -> u32 {
+        1 << (self as u32)
+    }
+}
+
+/// A compact set of permissions (one bit each): no allocation per request.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PermissionSet(u32);
+
+impl PermissionSet {
+    pub fn insert(&mut self, permission: Permission) {
+        self.0 |= permission.bit();
+    }
+
+    pub fn contains(self, permission: Permission) -> bool {
+        self.0 & permission.bit() != 0
+    }
+
+    pub fn iter(self) -> impl Iterator<Item = Permission> {
+        Permission::ALL
+            .into_iter()
+            .filter(move |p| self.contains(*p))
+    }
+}
+
+impl FromIterator<Permission> for PermissionSet {
+    fn from_iter<I: IntoIterator<Item = Permission>>(iter: I) -> Self {
+        let mut set = PermissionSet::default();
+        for permission in iter {
+            set.insert(permission);
+        }
+        set
+    }
+}
+
+/// A role may only be granted by someone whose own role ranks at least as high,
+/// and nobody may change their own role (privilege escalation guard).
+pub fn may_assign_role(
+    actor_rank: i32,
+    target_current_rank: Option<i32>,
+    new_rank: i32,
+    is_self: bool,
+) -> bool {
+    !is_self
+        && new_rank <= actor_rank
+        && target_current_rank.is_none_or(|current| current <= actor_rank)
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Side {
@@ -96,6 +197,42 @@ mod tests {
             Err(JournalError::NonPositiveAmount)
         );
     }
+    #[test]
+    fn permission_keys_round_trip_and_are_unique() {
+        let mut keys: Vec<&str> = Permission::ALL.iter().map(|p| p.key()).collect();
+        for p in Permission::ALL {
+            assert_eq!(Permission::from_key(p.key()), Some(p));
+        }
+        keys.sort_unstable();
+        keys.dedup();
+        assert_eq!(keys.len(), Permission::ALL.len());
+        assert_eq!(Permission::from_key("nope.nope"), None);
+    }
+
+    #[test]
+    fn permission_set_membership() {
+        let set: PermissionSet = [Permission::UsersRead, Permission::JournalPost]
+            .into_iter()
+            .collect();
+        assert!(set.contains(Permission::UsersRead));
+        assert!(!set.contains(Permission::UsersManage));
+        assert_eq!(set.iter().count(), 2);
+    }
+
+    #[test]
+    fn role_assignment_blocks_escalation() {
+        // admin (80) may grant support (40)
+        assert!(may_assign_role(80, Some(10), 40, false));
+        // admin may not grant owner (100)
+        assert!(!may_assign_role(80, None, 100, false));
+        // admin may not change an owner's role
+        assert!(!may_assign_role(80, Some(100), 40, false));
+        // nobody changes their own role
+        assert!(!may_assign_role(100, Some(100), 100, true));
+        // owner may grant owner
+        assert!(may_assign_role(100, None, 100, false));
+    }
+
     #[test]
     fn large_valid_totals_do_not_overflow_i64() {
         assert_eq!(

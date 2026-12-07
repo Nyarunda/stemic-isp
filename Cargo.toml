@@ -50,3 +50,11 @@ unwrap_used = "warn"
 [profile.release]
 lto = "thin"
 codegen-units = 1
+
+# Argon2 is deliberately expensive; optimise it even in debug builds so tests
+# and local development are not slowed down by unoptimised hashing.
+[profile.dev.package.argon2]
+opt-level = 3
+
+[profile.dev.package.blake2]
+opt-level = 3
