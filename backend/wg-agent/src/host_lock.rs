@@ -14,7 +14,6 @@ use crate::{CALL_DEADLINE, HOST_LOCK_NAME};
 
 const RUNTIME_DIRECTORY: &str = "isp-wg-agent";
 
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HostLockError {
     InvalidLocation,
@@ -171,7 +170,12 @@ fn check_runtime(
     Ok(())
 }
 
-fn check_lock_entries(opened: Entry, named: Entry, parent: Entry, uid: u32) -> Result<(), HostLockError> {
+fn check_lock_entries(
+    opened: Entry,
+    named: Entry,
+    parent: Entry,
+    uid: u32,
+) -> Result<(), HostLockError> {
     if !opened.lock_file(uid)
         || !named.lock_file(uid)
         || !opened.same_inode(named)
@@ -213,7 +217,8 @@ impl HostFileLease {
             return Err(HostLockError::PrivilegedUser);
         }
         let root = File::from(
-            open("/", directory_flags(), Mode::empty()).map_err(|_| HostLockError::InvalidLocation)?,
+            open("/", directory_flags(), Mode::empty())
+                .map_err(|_| HostLockError::InvalidLocation)?,
         );
         check_ancestor(&root, "/")?;
         let run = File::from(
@@ -230,13 +235,7 @@ impl HostFileLease {
             openat(&run, directory_name, directory_flags(), Mode::empty())
                 .map_err(|_| HostLockError::InvalidLocation)?,
         );
-        check_runtime(
-            &runtime,
-            path_entry(&directory_path)?,
-            run_entry,
-            uid,
-            gid,
-        )?;
+        check_runtime(&runtime, path_entry(&directory_path)?, run_entry, uid, gid)?;
         local_tmpfs(&runtime)?;
         same_mount(&runtime, &directory_path, expected_mount)?;
 
@@ -256,7 +255,11 @@ impl HostFileLease {
             openat(
                 &runtime,
                 HOST_LOCK_NAME,
-                OFlags::RDWR | OFlags::CREATE | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK,
+                OFlags::RDWR
+                    | OFlags::CREATE
+                    | OFlags::NOFOLLOW
+                    | OFlags::CLOEXEC
+                    | OFlags::NONBLOCK,
                 Mode::RUSR | Mode::WUSR,
             )
             .map_err(|_| HostLockError::Io)?,
@@ -313,7 +316,11 @@ impl HostFileLease {
         same_mount(&self.file, &file_path, expected_mount)
     }
 
-    fn verify_remaining(&mut self, start: Instant, deadline: Duration) -> Result<(), HostLockError> {
+    fn verify_remaining(
+        &mut self,
+        start: Instant,
+        deadline: Duration,
+    ) -> Result<(), HostLockError> {
         if self.stopped {
             return Err(HostLockError::Stopped);
         }
@@ -364,14 +371,29 @@ mod tests {
     #[test]
     fn descriptor_and_path_must_match() {
         let original = lock();
-        assert_eq!(check_lock_entries(original, original, runtime(), 1001), Ok(()));
+        assert_eq!(
+            check_lock_entries(original, original, runtime(), 1001),
+            Ok(())
+        );
         for named in [
             Entry { ino: 9, ..original },
             Entry { dev: 6, ..original },
-            Entry { kind: Kind::Other, ..original },
-            Entry { uid: 1002, ..original },
-            Entry { mode: 0o644, ..original },
-            Entry { links: 2, ..original },
+            Entry {
+                kind: Kind::Other,
+                ..original
+            },
+            Entry {
+                uid: 1002,
+                ..original
+            },
+            Entry {
+                mode: 0o644,
+                ..original
+            },
+            Entry {
+                links: 2,
+                ..original
+            },
         ] {
             assert_eq!(
                 check_lock_entries(original, named, runtime(), 1001),
@@ -387,14 +409,26 @@ mod tests {
     #[test]
     fn rejects_untrusted_ancestor_and_runtime_permissions() {
         let dir = runtime();
-        let root = Entry { uid: 0, mode: 0o755, ..dir };
+        let root = Entry {
+            uid: 0,
+            mode: 0o755,
+            ..dir
+        };
         assert!(root.trusted_ancestor());
-        assert!(!Entry { mode: 0o775, ..root }.trusted_ancestor());
+        assert!(!Entry {
+            mode: 0o775,
+            ..root
+        }
+        .trusted_ancestor());
         assert!(!dir.trusted_ancestor());
         assert!(dir.runtime(1001, 1001));
         assert!(!dir.runtime(1001, 1002));
         assert!(!Entry { mode: 0o750, ..dir }.runtime(1001, 1001));
-        assert!(!Entry { kind: Kind::Other, ..dir }.runtime(1001, 1001));
+        assert!(!Entry {
+            kind: Kind::Other,
+            ..dir
+        }
+        .runtime(1001, 1001));
     }
 
     #[test]
@@ -411,7 +445,8 @@ mod tests {
     #[test]
     #[ignore = "requires separately approved local tmpfs lock lab"]
     fn lab_contention_and_release() {
-        let Ok(mut first) = HostFileLease::acquire_in("isp-wg-agent-lock-test", CALL_DEADLINE) else {
+        let Ok(mut first) = HostFileLease::acquire_in("isp-wg-agent-lock-test", CALL_DEADLINE)
+        else {
             panic!("approved disposable lock fixture unavailable");
         };
         assert_eq!(first.verify(CALL_DEADLINE), Ok(()));
@@ -420,7 +455,8 @@ mod tests {
             Err(HostLockError::Busy)
         ));
         drop(first);
-        let Ok(mut second) = HostFileLease::acquire_in("isp-wg-agent-lock-test", CALL_DEADLINE) else {
+        let Ok(mut second) = HostFileLease::acquire_in("isp-wg-agent-lock-test", CALL_DEADLINE)
+        else {
             panic!("lock was not released");
         };
         assert_eq!(second.verify(Duration::ZERO), Err(HostLockError::Timeout));
