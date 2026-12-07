@@ -42,6 +42,17 @@ pub fn valid_https_origin(value: &str) -> bool {
         && !host.contains("..")
 }
 
+pub fn valid_local_origin(value: &str) -> bool {
+    let Some(host) = value.strip_prefix("http://") else { return false };
+    let (host, port) = if let Some((host, port)) = host.rsplit_once(':') {
+        (host, Some(port))
+    } else {
+        (host, None)
+    };
+    matches!(host, "127.0.0.1" | "localhost" | "[::1]")
+        && port.is_none_or(|p| p.parse::<u16>().is_ok())
+}
+
 fn message(from: &str, to: &str, origin: &str, token: &str) -> Option<String> {
     if !valid_mailbox(from) || !valid_mailbox(to) || !valid_https_origin(origin)
         || token.len() != 43
@@ -64,6 +75,8 @@ fn submit(path: &str, from: &str, body: String) -> bool {
     // the sole validated recipient from the message; -i disables dot handling.
     let Ok(mut child) = Command::new(path)
         .args(["-i", "-t", "-f", from])
+        .env_clear()
+        .env("PATH", "/usr/sbin:/usr/bin:/sbin:/bin")
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -110,6 +123,7 @@ pub async fn deliver(state: &AppState, email: &str, token: &str) -> bool {
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
 
@@ -123,6 +137,9 @@ mod tests {
         assert!(!valid_https_origin("https://isp.example.com/path"));
         assert!(!valid_https_origin("https://isp.example.com@attacker.example"));
         assert!(valid_https_origin("https://isp.example.com"));
+        assert!(valid_local_origin("http://127.0.0.1:5173"));
+        assert!(!valid_local_origin("http://localhost.evil.example:5173"));
+        assert!(!valid_local_origin("http://127.0.0.1:5173/path"));
     }
 
     #[test]

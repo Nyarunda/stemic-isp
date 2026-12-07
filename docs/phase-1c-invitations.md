@@ -1,69 +1,101 @@
-# Phase 1C.2 — invitation API preview (draft)
+# Phase 1C.2 — invitation-only onboarding
 
-This increment introduces migration 0009 and scoped, expiring, single-use
-invitation records. It is deliberately a draft backend preview, not a production
-account onboarding cutover.
+Migration 0009 replaces administrator-created ISP owner and staff passwords
+with time-limited, recipient-specific invitations. Existing users retain their
+credentials and memberships. Old POST /api/platform/tenants and POST /api/users
+are removed; GET listings and membership updates are unchanged.
 
-## Development-only delivery
+## Deploy
 
-`INVITATION_TTL_HOURS` defaults to 24 (range 1–168).
-`INVITATION_MANUAL_DELIVERY` defaults to false and must not be enabled
-with Secure cookies. For local testing only, set it to true with
-`COOKIE_SECURE=false` on an isolated development server. The issuance
-response contains the token once; send it to the intended recipient
-through the development test harness. Never log it, persist it in a
-browser store or put it in audit details. Do not use this method for
-production owners: the issuer could act as the recipient if given a
-raw token. Real delivery to the recipient is a release gate.
+1. Back up the development database and apply migration 0009 using isp-migrate.
+2. For production set APP_ORIGIN=https://your-isp-domain, COOKIE_SECURE=true,
+   INVITATION_MAIL_FROM to a verified sender, and INVITATION_SENDMAIL_PATH to an
+   absolute path to a trusted sendmail-compatible local MTA (default
+   /usr/sbin/sendmail). Configure that MTA to queue to your authenticated TLS
+   email relay; verify SPF/DKIM/DMARC, delivery and bounce handling separately.
+3. Never enable INVITATION_MANUAL_DELIVERY in production. With no delivery
+   configured issuance fails before creating an organisation or invitation.
+   For local loopback-only tests set INVITATION_MANUAL_DELIVERY=true,
+   COOKIE_SECURE=false, API_BIND=127.0.0.1:8080 and
+   APP_ORIGIN=http://127.0.0.1:5173. Manual delivery is refused with a public
+   bind, non-local origin, secure cookie or configured mail sender.
+4. INVITATION_TTL_HOURS defaults to 24 (range 1–168). Expiry is enforced by
+   PostgreSQL at acceptance, independent of background cleanup.
 
-## Preview endpoints
+The relay receives a short plaintext MIME message through stdin only, no
+shell and no inherited application secrets. Only the validated intended
+recipient is in the To header. A successful exit means the relay accepted the
+message, not inbox delivery. The operator is responsible for relay access
+controls, TLS, spool permissions and retention. Two concurrent submissions
+maximum per process, ten-second child-exit deadline, no database connection
+held while mailing. Failure or interrupted submission leaves an auditable
+pending/failed invitation. Resend invalidates the old token and creates a
+new token; queued-but-late old emails cannot be used. No raw token in
+database, API production response, audit or URL query.
+
+## API and workflow
 
 | Method | Path | Purpose |
 | --- | --- | --- |
 | POST | /api/platform/tenant-invitations | Create an ISP and invite its first owner |
-| POST | /api/invitations | Invite staff in the active ISP |
-| GET | /api/invitations | List invitation metadata, without token or digest |
-| POST | /api/invitations/{id}/revoke | Revoke a pending staff invitation |
-| POST | /api/invitations/register | Register a new identity with a token and recipient-chosen password |
-| POST | /api/invitations/accept | Accept a token using an existing authenticated account |
+| GET | /api/platform/tenant-invitations | Platform owner invitation history |
+| POST | /api/platform/tenant-invitations/{id}/resend | Rotate first-owner token |
+| POST | /api/platform/tenant-invitations/{id}/revoke | Revoke first-owner invite |
+| POST | /api/platform/tenants/{id}/owner-invitation | Recover ownerless ISP after revocation |
+| POST | /api/invitations | Issue a staff invitation |
+| GET | /api/invitations | Scoped staff invitation history |
+| POST | /api/invitations/{id}/resend | Rotate staff token |
+| POST | /api/invitations/{id}/revoke | Revoke staff invite |
+| POST | /api/invitations/preview | Review ISP, email, role and expiry |
+| POST | /api/invitations/register | Create identity and membership using token and recipient password |
+| POST | /api/invitations/accept | Explicit consent by authenticated matching account |
 
-Invitation links and tokens are never accepted in URL query parameters. The
-client submits them in POST bodies. Existing accounts must authenticate
-(including already-enrolled MFA) and their email must match the invitation;
-register cannot overwrite an existing account. New users log in normally
-after registration and owner/finance roles require MFA before privileged
-access. Issuance does not look up global account existence. Issuing an
-owner invite creates an ISP with zero memberships until acceptance.
+The link uses /invite#TOKEN. The Vue screen strips the fragment from the
+address bar, retains it only in memory, previews the details and requests
+explicit consent. Existing recipients sign in and complete MFA before
+acceptance. New users choose their own password and log in normally.
+Owner/finance roles still require MFA before privileged access. The
+platform and staff screens display pending/accepted/revoked/expired status
+and delivery state, never a reusable production token. Reload during
+MFA requires reopening the original link.
 
-## Transaction and security boundaries
+An ISP with no members is displayed as Awaiting owner; there is no usable
+tenant membership until acceptance. Future commercial provisioning and
+router activation must also gate on an accepted active owner with MFA.
+Recovery may only issue a new owner invite if the ISP is active, has no
+members and no unrevoked unaccepted owner invite. This is not account
+password recovery or a shortcut for transferring ownership.
 
-Token generation uses the existing 256-bit CSPRNG and SHA-256 helper;
-only the digest is stored. RLS and column privileges protect invitation
-metadata; narrow token-digest lookup and row-lock functions operate as
-the migration owner, as do the existing credential functions. The runtime
-role is not a superuser. The token, not a request tenant ID, identifies the
-acceptance scope. Acquiring the existing tenant advisory lock before
-locking the invitation serializes acceptance with member changes. The
-issuer must still have the authority to grant the role. Acceptance inserts
-membership and consumes the token in one transaction, without changing
-an existing active or suspended membership. Password hashing is bounded
-and happens outside any database transaction. Audit records track
-issuance, acceptance and revocation without token material.
+## Integrity
 
-## Before merge or release
+256-bit random tokens, SHA-256 digest indexed and inaccessible for bulk
+runtime reads. A tenant advisory lock is shared with membership administration;
+a locked invitation row is checked again after hashing. A narrow database
+function independently checks token, issuer status/rank, email/session,
+tenant and expiry, then creates the identity (new users only), membership
+and acceptance marker together. Direct runtime INSERT into users and
+memberships is revoked. Existing active or suspended memberships are never
+changed by accepting an invitation. The API records issuance, denial,
+delivery status, revocation, rotation and acceptance without secrets.
+Expiry auditing processes at most 100 rows every five minutes with
+SKIP LOCKED, once per record; expiry itself is immediate.
 
-- Verify formatting, compilation and the full real-PostgreSQL CI suite.
-- Reconcile this branch with the final proxy/performance merge; it started
-  from the last verified main while PR #5 was still in CI.
-- Complete owner invitation recovery, expiry/audit processing, secure
-  resend/rotation, delivery to the actual recipient, and Vue management
-  and acceptance screens.
-- Replace the legacy initial-password owner/staff creation routes, update
-  integration fixtures and load harness, and remove direct creation paths.
-  They remain unchanged in this draft so the current UI and tests do not
-  break; this is not a completed security cutover.
-- Test expired and revoked invitations, duplicate acceptance, issuer
-  privilege revocation, role escalation, wrong account, tenant isolation,
-  digest access, MFA, and privacy. The first integration tests are included.
-- Ensure no access to pending tenant billing/network operations before
-  owner acceptance. No live payments or router connections.
+The scoped runtime DB role is trusted application infrastructure, not a
+cryptographic user principal. Database superusers can alter data.
+Email possession is the new-account proof; a compromised mailbox or link
+can permit takeover before MFA enrollment, so secure mail transport,
+short TTL, recipient identity verification and revocation remain important.
+
+## Verification
+
+Real PostgreSQL integration tests cover no identity before consent,
+atomic token consumption, concurrent acceptance and resend, role and
+tenant boundaries, revoked issuer, expired token, recovery, old endpoint
+removal, direct INSERT denial, mandatory MFA and local relay submission
+with no production response token. The existing soak harness now creates
+its isolated test ISPs through invitation registration.
+
+CI is required for the full cutover. Mock relay tests cannot prove a
+real production mail relay is configured or that email arrives. Production
+deployment requires an operator-controlled relay and an end-to-end test
+using a real mailbox, plus browser UX verification and extended soak.

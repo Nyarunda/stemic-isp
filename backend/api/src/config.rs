@@ -90,7 +90,13 @@ impl Config {
             .filter(|value| !value.is_empty());
         let invitation_sendmail_path = env::var("INVITATION_SENDMAIL_PATH")
             .unwrap_or_else(|_| "/usr/sbin/sendmail".into());
-        if invitation_manual_delivery && (cookie_secure || invitation_mail_from.is_some()) {
+        let bind = env::var("API_BIND").unwrap_or_else(|_| "127.0.0.1:8080".into());
+        let loopback_bind = bind.parse::<std::net::SocketAddr>()
+            .is_ok_and(|address| address.ip().is_loopback());
+        if invitation_manual_delivery
+            && (cookie_secure || invitation_mail_from.is_some() || !loopback_bind
+                || !crate::invitation_mail::valid_local_origin(&app_origin))
+        {
             return Err(ConfigError::Invalid("INVITATION_MANUAL_DELIVERY"));
         }
         if let Some(from) = &invitation_mail_from {
@@ -104,7 +110,7 @@ impl Config {
         }
         Ok(Self {
             database_url: required("DATABASE_URL")?,
-            bind: env::var("API_BIND").unwrap_or_else(|_| "127.0.0.1:8080".into()),
+            bind,
             app_origin,
             cookie_secure,
             invitation_ttl_hours,

@@ -26,7 +26,7 @@ use time::Duration;
 use tower::ServiceExt;
 use uuid::Uuid;
 
-pub const ORIGIN: &str = "http://app.test";
+pub const ORIGIN: &str = "https://app.test";
 pub const PASSWORD: &str = "correct horse battery staple";
 
 pub fn test_keyring(active: u32) -> Keyring {
