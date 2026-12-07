@@ -1,1 +1,70 @@
-//! Stemic ISP API library (Phase 1B in progress).
+//! Stemic ISP API: platform foundation (Phase 1B).
+//!
+//! Modular monolith. This crate holds the HTTP layer and persistence; pure
+//! rules live in `isp-domain` and cryptography in `isp-secrets`.
+
+pub mod audit;
+pub mod auth;
+pub mod config;
+pub mod db;
+pub mod error;
+pub mod journal;
+pub mod middleware;
+pub mod outbox;
+pub mod routes;
+pub mod secrets_store;
+pub mod state;
+
+use axum::routing::{get, patch, post, put};
+use axum::{middleware as axum_middleware, Router};
+
+use crate::routes::{auth as auth_routes, health, journal as journal_routes, platform, tenant};
+use crate::state::AppState;
+
+/// Embedded migrations (also used by `isp-migrate`).
+pub static MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!("../../migrations");
+
+pub fn app(state: AppState) -> Router {
+    let api = Router::new()
+        .route("/auth/login", post(auth_routes::login))
+        .route("/auth/logout", post(auth_routes::logout))
+        .route("/auth/me", get(auth_routes::me))
+        .route("/auth/tenant", post(auth_routes::select_tenant))
+        .route("/auth/mfa/setup", post(auth_routes::mfa_setup))
+        .route("/auth/mfa/enable", post(auth_routes::mfa_enable))
+        .route("/auth/mfa/verify", post(auth_routes::mfa_verify))
+        .route(
+            "/platform/tenants",
+            get(platform::list_tenants).post(platform::create_tenant),
+        )
+        .route("/org", get(tenant::org))
+        .route("/users", get(tenant::list_users).post(tenant::create_user))
+        .route("/users/{user_id}", patch(tenant::update_user))
+        .route("/roles", get(tenant::list_roles))
+        .route("/audit", get(tenant::list_audit))
+        .route(
+            "/accounts",
+            get(journal_routes::list_accounts).post(journal_routes::create_account),
+        )
+        .route(
+            "/journal/entries",
+            get(journal_routes::list_entries).post(journal_routes::post_entry),
+        )
+        .route(
+            "/journal/entries/{entry_id}/reverse",
+            post(journal_routes::reverse_entry),
+        )
+        .route("/secrets", get(journal_routes::list_secrets))
+        .route("/secrets/{name}", put(journal_routes::put_secret))
+        .layer(axum_middleware::from_fn_with_state(
+            state.clone(),
+            middleware::require_same_origin,
+        ));
+
+    Router::new()
+        .route("/health/live", get(health::live))
+        .route("/health/ready", get(health::ready))
+        .nest("/api", api)
+        .layer(axum_middleware::from_fn(middleware::security_headers))
+        .with_state(state)
+}

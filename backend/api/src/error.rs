@@ -1,0 +1,110 @@
+//! API errors. Internal details are logged server-side; clients receive a
+//! stable error code and a safe message only.
+
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
+use axum::Json;
+use serde::Serialize;
+
+#[derive(Debug, thiserror::Error)]
+pub enum ApiError {
+    #[error("authentication required")]
+    Unauthenticated,
+    #[error("invalid email or password")]
+    InvalidCredentials,
+    #[error("a second sign-in step is required")]
+    MfaRequired,
+    #[error("this role requires two-step sign-in to be set up first")]
+    MfaSetupRequired,
+    #[error("the code is not valid")]
+    InvalidMfaCode,
+    #[error("you do not have permission to do this")]
+    Forbidden,
+    #[error("choose an ISP first")]
+    NoTenantSelected,
+    #[error("not found")]
+    NotFound,
+    #[error("{0}")]
+    BadRequest(String),
+    #[error("{0}")]
+    Conflict(String),
+    #[error("request origin not allowed")]
+    BadOrigin,
+    #[error("internal error")]
+    Internal(String),
+}
+
+#[derive(Serialize)]
+struct ErrorBody<'a> {
+    error: &'a str,
+    message: String,
+}
+
+impl ApiError {
+    fn status_and_code(&self) -> (StatusCode, &'static str) {
+        match self {
+            ApiError::Unauthenticated => (StatusCode::UNAUTHORIZED, "unauthenticated"),
+            ApiError::InvalidCredentials => (StatusCode::UNAUTHORIZED, "invalid_credentials"),
+            ApiError::MfaRequired => (StatusCode::FORBIDDEN, "mfa_required"),
+            ApiError::MfaSetupRequired => (StatusCode::FORBIDDEN, "mfa_setup_required"),
+            ApiError::InvalidMfaCode => (StatusCode::UNAUTHORIZED, "invalid_mfa_code"),
+            ApiError::Forbidden => (StatusCode::FORBIDDEN, "forbidden"),
+            ApiError::NoTenantSelected => (StatusCode::CONFLICT, "no_tenant_selected"),
+            ApiError::NotFound => (StatusCode::NOT_FOUND, "not_found"),
+            ApiError::BadRequest(_) => (StatusCode::BAD_REQUEST, "bad_request"),
+            ApiError::Conflict(_) => (StatusCode::CONFLICT, "conflict"),
+            ApiError::BadOrigin => (StatusCode::FORBIDDEN, "bad_origin"),
+            ApiError::Internal(_) => (StatusCode::INTERNAL_SERVER_ERROR, "internal"),
+        }
+    }
+}
+
+impl IntoResponse for ApiError {
+    fn into_response(self) -> Response {
+        let (status, code) = self.status_and_code();
+        let message = match &self {
+            ApiError::Internal(detail) => {
+                tracing::error!(%detail, "internal error");
+                "internal error".to_string()
+            }
+            other => other.to_string(),
+        };
+        (
+            status,
+            Json(ErrorBody {
+                error: code,
+                message,
+            }),
+        )
+            .into_response()
+    }
+}
+
+impl From<sqlx::Error> for ApiError {
+    fn from(error: sqlx::Error) -> Self {
+        if let sqlx::Error::Database(db) = &error {
+            match db.code().as_deref() {
+                // unique_violation
+                Some("23505") => return ApiError::Conflict("that already exists".into()),
+                // foreign_key_violation: e.g. an account id from another ISP
+                Some("23503") => {
+                    return ApiError::BadRequest("a referenced record does not exist".into())
+                }
+                // check_violation, including unbalanced journal entries
+                Some("23514") => return ApiError::BadRequest(db.message().to_string()),
+                // insufficient_privilege, including RLS and append-only triggers
+                Some("42501") => return ApiError::Forbidden,
+                _ => {}
+            }
+        }
+        ApiError::Internal(error.to_string())
+    }
+}
+
+impl From<isp_secrets::SecretsError> for ApiError {
+    fn from(error: isp_secrets::SecretsError) -> Self {
+        ApiError::Internal(format!("secrets: {error}"))
+    }
+}
+
+pub type ApiResult<T> = Result<T, ApiError>;

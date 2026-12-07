@@ -1,0 +1,83 @@
+//! Runtime configuration from environment variables. Secrets (database
+//! passwords, master keys) are read here and never logged.
+
+use isp_secrets::Keyring;
+use std::env;
+use std::fmt;
+use std::sync::Arc;
+use time::Duration;
+
+#[derive(Clone)]
+pub struct Config {
+    pub database_url: String,
+    pub bind: String,
+    /// Origin the browser app is served from; state-changing requests from any
+    /// other origin are refused (CSRF protection alongside SameSite cookies).
+    pub app_origin: String,
+    pub cookie_secure: bool,
+    pub session_idle: Duration,
+    pub session_absolute: Duration,
+    pub max_failed_logins: i32,
+    pub lockout_minutes: i32,
+    /// Upper bound on concurrent Argon2 computations (CPU and memory guard).
+    pub password_hash_concurrency: usize,
+    pub keyring: Arc<Keyring>,
+}
+
+impl fmt::Debug for Config {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Config")
+            .field("bind", &self.bind)
+            .field("app_origin", &self.app_origin)
+            .field("cookie_secure", &self.cookie_secure)
+            .field("session_idle", &self.session_idle)
+            .field("session_absolute", &self.session_absolute)
+            .field("keyring", &self.keyring)
+            .finish_non_exhaustive()
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum ConfigError {
+    #[error("missing environment variable {0}")]
+    Missing(&'static str),
+    #[error("invalid value for {0}")]
+    Invalid(&'static str),
+    #[error("master keys: {0}")]
+    Keys(#[from] isp_secrets::SecretsError),
+}
+
+fn required(name: &'static str) -> Result<String, ConfigError> {
+    env::var(name).map_err(|_| ConfigError::Missing(name))
+}
+
+fn optional_number<T: std::str::FromStr>(name: &'static str, default: T) -> Result<T, ConfigError> {
+    match env::var(name) {
+        Ok(value) => value.parse().map_err(|_| ConfigError::Invalid(name)),
+        Err(_) => Ok(default),
+    }
+}
+
+impl Config {
+    pub fn from_env() -> Result<Self, ConfigError> {
+        let keyring = Keyring::parse(
+            &required("ISP_MASTER_KEYS")?,
+            &required("ISP_ACTIVE_MASTER_KEY")?,
+        )?;
+        Ok(Self {
+            database_url: required("DATABASE_URL")?,
+            bind: env::var("API_BIND").unwrap_or_else(|_| "127.0.0.1:8080".into()),
+            app_origin: env::var("APP_ORIGIN").unwrap_or_else(|_| "http://127.0.0.1:5173".into()),
+            cookie_secure: env::var("COOKIE_SECURE")
+                .map(|v| v != "false")
+                .unwrap_or(true),
+            session_idle: Duration::minutes(optional_number("SESSION_IDLE_MINUTES", 30_i64)?),
+            session_absolute: Duration::hours(optional_number("SESSION_ABSOLUTE_HOURS", 12_i64)?),
+            max_failed_logins: optional_number("MAX_FAILED_LOGINS", 5)?,
+            lockout_minutes: optional_number("LOCKOUT_MINUTES", 15)?,
+            password_hash_concurrency: optional_number("PASSWORD_HASH_CONCURRENCY", 4_usize)?
+                .max(1),
+            keyring: Arc::new(keyring),
+        })
+    }
+}
