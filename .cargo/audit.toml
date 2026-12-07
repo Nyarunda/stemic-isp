@@ -1,0 +1,14 @@
+# cargo-audit configuration.
+#
+# Both advisories below are in crates that appear in Cargo.lock only because
+# sqlx-macros-core lists the MySQL and SQLite drivers as optional dependencies;
+# Cargo records optional packages in the lockfile even when no enabled
+# feature uses them. We build sqlx with `postgres` only, so neither crate is
+# compiled or linked. CI enforces this: the "Ignored advisories are not in
+# the build graph" step fails if `cargo tree` ever finds them, which would
+# make these ignores invalid.
+[advisories]
+ignore = [
+    "RUSTSEC-2023-0071", # rsa (via sqlx-mysql): Marvin timing attack; no fixed release
+    "RUSTSEC-2026-0459", # libsqlite3-sys (via sqlx-sqlite): bundled SQLite CVE
+]

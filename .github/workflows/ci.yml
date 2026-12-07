@@ -116,11 +116,26 @@ jobs:
           kill -TERM "$api"
           wait "$api"
 
-      - name: Dependency vulnerability scan
+      - name: Ignored advisories are not in the build graph
+        run: |
+          # .cargo/audit.toml ignores advisories for crates that are only in the
+          # lockfile. Fail if any of them is ever actually compiled.
+          for crate in rsa libsqlite3-sys sqlx-mysql sqlx-sqlite; do
+            found=$(cargo tree --workspace --all-targets -e normal,build -i "$crate" $CARGO_LOCKED 2>/dev/null || true)
+            if [ -n "$found" ]; then
+              echo "$found"
+              echo "::error::$crate is now part of the build; review .cargo/audit.toml"
+              exit 1
+            fi
+          done
+
+      - name: Install cargo-audit
         uses: taiki-e/install-action@v2
         with:
           tool: cargo-audit
-      - run: cargo audit
+
+      - name: Dependency vulnerability scan
+        run: cargo audit
 
   upgrade:
     name: Upgrade a Phase 1A database
