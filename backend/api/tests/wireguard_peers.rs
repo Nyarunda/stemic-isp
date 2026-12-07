@@ -73,9 +73,8 @@ async fn peer_lifecycle_is_atomic_and_isolated() {
         )
         .await;
     assert_eq!(duplicate.status, StatusCode::CONFLICT);
-    // Duplicate insert was rolled back; verify the next successful allocation
-    // did not burn an address. Use the allocator in an isolated transaction
-    // elsewhere for exact counter assertions when tests run concurrently.
+    // CI uses a dedicated database. This is its only test allocating peers,
+    // so the rejected duplicate must not consume the next address.
     let other_key = key();
     let second = app
         .post(
@@ -85,7 +84,13 @@ async fn peer_lifecycle_is_atomic_and_isolated() {
         )
         .await;
     assert_eq!(second.status, StatusCode::CREATED, "{:?}", second.body);
-    assert_ne!(second.body["desired_peer"]["tunnel_ip"], first_ip);
+    let first_address: std::net::Ipv4Addr = first_ip.parse().unwrap();
+    let second_address: std::net::Ipv4Addr = second.body["desired_peer"]["tunnel_ip"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert_eq!(u32::from(second_address), u32::from(first_address) + 1);
 
     let invalid_rotation = app
         .post(
