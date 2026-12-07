@@ -1,0 +1,46 @@
+import { reactive } from 'vue'
+import { api, ApiError, type Me } from './api'
+
+// Client-side view of the session, for navigation only. Every permission is
+// enforced again by the API; hiding a menu item is not security.
+export const session = reactive<{ me: Me | null; loaded: boolean }>({ me: null, loaded: false })
+
+export async function loadSession(): Promise<Me | null> {
+  try {
+    session.me = await api<Me>('GET', '/auth/me')
+  } catch (error) {
+    if (!(error instanceof ApiError) || error.status !== 401) throw error
+    session.me = null
+  }
+  session.loaded = true
+  return session.me
+}
+
+export async function login(email: string, password: string): Promise<Me> {
+  session.me = await api<Me>('POST', '/auth/login', { email, password })
+  return session.me
+}
+
+export async function logout(): Promise<void> {
+  try {
+    await api<void>('POST', '/auth/logout', {})
+  } finally {
+    session.me = null
+  }
+}
+
+export async function selectTenant(tenantId: string): Promise<Me> {
+  session.me = await api<Me>('POST', '/auth/tenant', { tenant_id: tenantId })
+  return session.me
+}
+
+export function can(permission: string): boolean {
+  return session.me?.active_tenant?.permissions.includes(permission) ?? false
+}
+
+/** Where a signed-in user should go next, if anywhere. */
+export function nextStep(me: Me): string | null {
+  if (me.mfa_required || me.mfa_setup_required) return '/mfa'
+  if (!me.active_tenant && !me.platform_staff) return '/select-isp'
+  return null
+}

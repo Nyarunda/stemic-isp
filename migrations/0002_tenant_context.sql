@@ -10,7 +10,7 @@
 --   SELECT set_config('app.tenant_id', $1, true);
 -- A session-level setting (is_local = false) would persist on a pooled
 -- connection and leak into the next request.
-BEGIN;
+-- (SQLx wraps this migration in a transaction.)
 
 CREATE FUNCTION isp.current_tenant_id()
 RETURNS uuid
@@ -33,5 +33,3 @@ CREATE POLICY tenant_read ON isp.tenants FOR SELECT TO isp_app
     USING (id = isp.current_tenant_id());
 
 INSERT INTO isp.schema_version (version) VALUES (2);
-
-COMMIT;

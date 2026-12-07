@@ -5,19 +5,16 @@ services:
       POSTGRES_DB: isp
       POSTGRES_USER: isp_owner
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?copy .env.example to .env}
+      MIGRATOR_DB_PASSWORD: ${MIGRATOR_DB_PASSWORD:?copy .env.example to .env}
       APP_DB_PASSWORD: ${APP_DB_PASSWORD:?copy .env.example to .env}
     ports:
       - "127.0.0.1:${POSTGRES_PORT:-55432}:5432"
     volumes:
       - isp_pgdata:/var/lib/postgresql/data
       - ./infrastructure/postgres/init.sh:/docker-entrypoint-initdb.d/00-init.sh:ro
-      - ./migrations:/platform-migrations:ro
+      - ./infrastructure/postgres/bootstrap.sql:/platform-bootstrap/bootstrap.sql:ro
     healthcheck:
-      test:
-        - CMD-SHELL
-        - >-
-          PGPASSWORD="$$POSTGRES_PASSWORD" psql -h 127.0.0.1 -U isp_owner -d isp
-          -tAc 'SELECT version FROM isp.schema_version WHERE version=1' | grep -qx 1
+      test: ["CMD-SHELL", "pg_isready -U isp_owner -d isp"]
       interval: 5s
       timeout: 3s
       retries: 12
