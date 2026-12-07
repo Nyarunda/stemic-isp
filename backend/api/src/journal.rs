@@ -169,19 +169,20 @@ pub async fn post(
             };
         }
 
-        let existing_row: Option<(Uuid, Option<Vec<u8>>, String, String, Option<Uuid>)> =
-            sqlx::query_as(
-                "SELECT id, request_fingerprint, currency, memo, reverses_entry_id \
-                 FROM isp.journal_entries WHERE tenant_id = $1 AND idempotency_key = $2",
-            )
-            .bind(tenant_id)
-            .bind(&entry.idempotency_key)
-            .fetch_optional(&mut *conn)
-            .await?;
-        let (existing, stored, currency, memo, existing_reverses) =
-            existing_row.ok_or_else(|| {
-                ApiError::Conflict("journal entry conflicts with another record".into())
-            })?;
+        type ExistingEntry = (Uuid, Option<Vec<u8>>, String, String, Option<Uuid>);
+        let existing_row: Option<ExistingEntry> = sqlx::query_as(
+            "SELECT id, request_fingerprint, currency, memo, reverses_entry_id \
+             FROM isp.journal_entries WHERE tenant_id = $1 AND idempotency_key = $2",
+        )
+        .bind(tenant_id)
+        .bind(&entry.idempotency_key)
+        .fetch_optional(&mut *conn)
+        .await?;
+        let Some((existing, stored, currency, memo, existing_reverses)) = existing_row else {
+            return Err(ApiError::Conflict(
+                "journal entry conflicts with another record".into(),
+            ));
+        };
         let matches = if let Some(stored) = stored {
             stored == request_fingerprint
         } else {
