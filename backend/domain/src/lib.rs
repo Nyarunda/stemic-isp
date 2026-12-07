@@ -17,10 +17,13 @@ pub enum Permission {
     JournalReverse,
     AccountsManage,
     SecretsManage,
+    RoutersRead,
+    RoutersManage,
+    RoutersCredentials,
 }
 
 impl Permission {
-    pub const ALL: [Permission; 11] = [
+    pub const ALL: [Permission; 14] = [
         Permission::TenantRead,
         Permission::TenantManage,
         Permission::UsersRead,
@@ -32,6 +35,9 @@ impl Permission {
         Permission::JournalReverse,
         Permission::AccountsManage,
         Permission::SecretsManage,
+        Permission::RoutersRead,
+        Permission::RoutersManage,
+        Permission::RoutersCredentials,
     ];
 
     pub const fn key(self) -> &'static str {
@@ -47,6 +53,9 @@ impl Permission {
             Permission::JournalReverse => "journal.reverse",
             Permission::AccountsManage => "accounts.manage",
             Permission::SecretsManage => "secrets.manage",
+            Permission::RoutersRead => "routers.read",
+            Permission::RoutersManage => "routers.manage",
+            Permission::RoutersCredentials => "routers.credentials",
         }
     }
 

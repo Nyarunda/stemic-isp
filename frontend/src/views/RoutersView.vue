@@ -1,0 +1,186 @@
+<script setup lang="ts">
+import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
+import { api, formatTime, type RouterInventory } from '../api'
+import { can, session } from '../session'
+
+const rows = ref<RouterInventory[]>([])
+const next = ref<string | null>(null)
+const busy = ref(false)
+const loading = ref(false)
+const error = ref('')
+const notice = ref('')
+const mode = ref<'register' | 'edit' | 'credentials' | null>(null)
+const selected = ref<RouterInventory | null>(null)
+const metadata = reactive({ name: '', site: '' })
+const connection = reactive({
+  management_ip: '', api_port: 8729, tls_fingerprint: '', username: '', password: '',
+})
+const canManage = computed(() => can('routers.manage'))
+const canCredentials = computed(() => canManage.value && can('routers.credentials'))
+let generation = 0
+
+function clearForm() {
+  mode.value = null
+  selected.value = null
+  Object.assign(metadata, { name: '', site: '' })
+  Object.assign(connection, {
+    management_ip: '', api_port: 8729, tls_fingerprint: '', username: '', password: '',
+  })
+}
+async function load(append = false) {
+  const current = ++generation
+  loading.value = true
+  error.value = ''
+  if (!append) {
+    rows.value = []
+    next.value = null
+  }
+  try {
+    const query = append && next.value ? '&after=' + encodeURIComponent(next.value) : ''
+    const result = await api<RouterInventory[]>('GET', '/routers?limit=50' + query)
+    if (generation !== current) return
+    rows.value = append ? [...rows.value, ...result] : result
+    next.value = result.length === 50 ? result[result.length - 1]!.id : null
+  } catch (e) {
+    if (generation === current) error.value = e instanceof Error ? e.message : String(e)
+  } finally {
+    if (generation === current) loading.value = false
+  }
+}
+function openForm(action: 'register' | 'edit' | 'credentials', row?: RouterInventory) {
+  clearForm()
+  mode.value = action
+  selected.value = row ?? null
+  if (row) {
+    Object.assign(metadata, { name: row.name, site: row.site })
+    Object.assign(connection, {
+      management_ip: row.management_ip, api_port: row.api_port, tls_fingerprint: row.tls_fingerprint,
+    })
+  }
+}
+async function save() {
+  if (!mode.value || busy.value) return
+  const current = generation
+  const tenantId = session.me?.active_tenant?.id
+  busy.value = true
+  error.value = ''
+  notice.value = ''
+  try {
+    if (mode.value === 'register') {
+      await api<RouterInventory>('POST', '/routers', { metadata: { ...metadata }, connection: { ...connection } })
+    } else if (selected.value && mode.value === 'edit') {
+      await api<RouterInventory>('PATCH', '/routers/' + selected.value.id, {
+        revision: selected.value.revision, metadata: { ...metadata },
+      })
+    } else if (selected.value && mode.value === 'credentials') {
+      await api<RouterInventory>('PUT', '/routers/' + selected.value.id + '/credentials', {
+        revision: selected.value.revision, connection: { ...connection },
+      })
+    }
+    if (session.me?.active_tenant?.id !== tenantId || current !== generation) return
+    clearForm()
+    notice.value = 'Inventory saved. No connection to the router was made.'
+    await load()
+  } catch (e) {
+    if (session.me?.active_tenant?.id === tenantId) error.value = e instanceof Error ? e.message : String(e)
+  } finally {
+    connection.password = ''
+    busy.value = false
+  }
+}
+async function retire(row: RouterInventory) {
+  if (busy.value || !window.confirm('Retire ' + row.name + '? This changes inventory only; no router configuration is modified.')) return
+  const tenantId = session.me?.active_tenant?.id
+  busy.value = true
+  error.value = ''
+  try {
+    await api<RouterInventory>('POST', '/routers/' + row.id + '/retire', { revision: row.revision })
+    if (session.me?.active_tenant?.id === tenantId) {
+      notice.value = 'Router retired in inventory.'
+      await load()
+    }
+  } catch (e) {
+    if (session.me?.active_tenant?.id === tenantId) error.value = e instanceof Error ? e.message : String(e)
+  } finally {
+    busy.value = false
+  }
+}
+onMounted(() => load())
+watch(() => session.me?.active_tenant?.id, () => { clearForm(); notice.value = ''; void load() })
+onUnmounted(() => { generation++; clearForm() })
+</script>
+
+<template>
+  <div class="stack">
+    <div class="page-header">
+      <div>
+        <h1>Router inventory</h1>
+        <p class="description">Register MikroTik management endpoints and encrypted credentials. Connectivity and monitoring are not enabled yet.</p>
+      </div>
+      <button v-if="canCredentials" class="btn" type="button" :disabled="busy" @click="openForm('register')">Register router</button>
+    </div>
+    <p v-if="notice" class="notice" role="status">{{ notice }}</p>
+    <p v-if="error" class="error-text" role="alert">{{ error }}</p>
+
+    <form v-if="mode" class="card" @submit.prevent="save">
+      <div class="card-header">
+        <h2>{{ mode === 'register' ? 'Register router' : mode === 'edit' ? 'Edit inventory' : 'Replace connection and credentials' }}</h2>
+        <p class="description">Use a dedicated, least-privilege API user and a certificate fingerprint obtained through a trusted channel. Never use an internet-facing management endpoint.</p>
+      </div>
+      <div class="card-content form-grid">
+        <template v-if="mode !== 'credentials'">
+          <div class="field"><label for="router-name">Router name</label><input id="router-name" v-model="metadata.name" class="input" maxlength="100" required /></div>
+          <div class="field"><label for="router-site">Site / location</label><input id="router-site" v-model="metadata.site" class="input" maxlength="100" /></div>
+        </template>
+        <template v-if="mode !== 'edit'">
+          <div class="field"><label for="router-ip">Private management IPv4</label><input id="router-ip" v-model="connection.management_ip" class="input" placeholder="10.20.0.2" required /></div>
+          <div class="field"><label for="router-port">API-SSL port</label><input id="router-port" v-model.number="connection.api_port" class="input" type="number" min="1" max="65535" required /></div>
+          <div class="field"><label for="router-pin">Certificate SHA-256 fingerprint</label><input id="router-pin" v-model="connection.tls_fingerprint" class="input mono" maxlength="128" required /></div>
+          <div class="field"><label for="router-user">API username</label><input id="router-user" v-model="connection.username" class="input" maxlength="128" autocomplete="off" required /></div>
+          <div class="field"><label for="router-password">API password (write-only)</label><input id="router-password" v-model="connection.password" class="input" type="password" maxlength="1024" autocomplete="new-password" required /></div>
+          <p class="description">Credential changes require two-step sign-in. Changing the endpoint or certificate requires entering fresh credentials.</p>
+        </template>
+        <div class="actions">
+          <button class="btn" type="submit" :disabled="busy">{{ busy ? 'Saving…' : 'Save' }}</button>
+          <button class="btn btn-outline" type="button" :disabled="busy" @click="clearForm">Cancel</button>
+        </div>
+      </div>
+    </form>
+
+    <div class="card card-flush">
+      <div class="card-header">
+        <h2>Registered routers</h2>
+        <button class="btn btn-outline btn-sm" type="button" :disabled="loading || busy" @click="load()">Refresh</button>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Router</th><th>Management address</th><th>Connection</th><th>Updated</th><th v-if="canManage">Actions</th></tr></thead>
+          <tbody>
+            <tr v-for="row in rows" :key="row.id">
+              <td><div class="cell-primary">{{ row.name }}</div><div class="cell-secondary">{{ row.site || 'No site' }}</div></td>
+              <td class="mono">{{ row.management_ip }}:{{ row.api_port }}</td>
+              <td><span class="badge badge-outline">{{ row.retired_at ? 'Retired' : 'Not tested' }}</span></td>
+              <td>{{ formatTime(row.updated_at) }}</td>
+              <td v-if="canManage">
+                <div v-if="!row.retired_at" class="actions">
+                  <button class="btn btn-outline btn-sm" type="button" :disabled="busy" @click="openForm('edit', row)">Edit</button>
+                  <button v-if="canCredentials" class="btn btn-outline btn-sm" type="button" :disabled="busy" @click="openForm('credentials', row)">Credentials</button>
+                  <button class="btn btn-outline btn-sm" type="button" :disabled="busy" @click="retire(row)">Retire</button>
+                </div>
+              </td>
+            </tr>
+          </tbody>
+        </table>
+        <p v-if="!rows.length" class="empty">{{ loading ? 'Loading…' : 'No routers registered.' }}</p>
+      </div>
+      <div v-if="next" class="card-content">
+        <button class="btn btn-outline" type="button" :disabled="loading || busy" @click="load(true)">Load more</button>
+      </div>
+    </div>
+  </div>
+</template>
+
+<style scoped>
+.actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.stack { display: flex; flex-direction: column; gap: 16px; }
+</style>

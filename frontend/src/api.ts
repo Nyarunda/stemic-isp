@@ -105,3 +105,15 @@ export function invitationStatus(invitation: Invitation): string {
   if (Date.parse(invitation.expires_at) <= Date.now()) return 'Expired'
   return 'Pending'
 }
+
+export interface RouterInventory {
+  id: string
+  name: string
+  site: string
+  management_ip: string
+  api_port: number
+  tls_fingerprint: string
+  revision: number
+  retired_at: string | null
+  updated_at: string
+}

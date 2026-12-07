@@ -341,6 +341,9 @@ pub async fn put_secret(
     Json(request): Json<PutSecretRequest>,
 ) -> ApiResult<StatusCode> {
     let tenant = ctx.require_tenant(Permission::SecretsManage)?;
+    if secrets_store::is_router_secret(&name) {
+        return Err(ApiError::Forbidden);
+    }
     let mut tx = db::begin_scoped(&state.pool, &ctx.tenant_scope(tenant)).await?;
     crate::auth::revalidate_tenant_mutation(
         &mut tx,
