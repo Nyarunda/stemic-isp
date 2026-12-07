@@ -107,8 +107,25 @@ Capture packet/connection outcomes and redacted audit events, not keys
 or credentials. Verify default-deny survives reboot before any activation.
 Measure overhead and review all exceptions.
 
-Open decisions: nftables versus a narrow kernel integration, exact
-namespace/service identities, underlay operator access, atomic rule
-deployment and conntrack invalidation mechanism. Implementation requires
-a separate approved design and lab plan; no physical router or live
-interface may be touched without explicit user go-ahead.
+## Open decisions for approval
+
+Approve the following policy as a single package:
+
+- Default-deny input, output and forwarding on the gateway; fail closed
+  on a missing, invalid or unverifiable firewall configuration.
+- Allow only the authorized management worker's API-SSL connection to
+  the current router overlay /32 and its approved TCP port, plus exact
+  established return traffic. Public ingress is the approved WireGuard
+  UDP endpoint; any operator access remains outside the tenant namespace.
+- Block all tenant-to-tenant forwarding and cross-tenant router access,
+  customer LAN or internet transit, host and metadata services, other
+  management ports and IPv6 tunnel traffic.
+- Require a verified isolated lab, successful negative tests and separate
+  user authorization before activation. Design approval alone is not
+  permission to change a live interface or physical router.
+
+Technical implementation choices remain for manager review: nftables
+versus a narrow kernel integration, namespace/service identities,
+underlay operator access, atomic rule deployment, independent quarantine
+and conntrack invalidation. The subsequent implementation PR must
+resolve them and demonstrate the acceptance tests before activation.

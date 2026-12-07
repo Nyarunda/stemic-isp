@@ -265,8 +265,55 @@ pin, wrong CA and wrong name (no password sent), wrong password, closed port,
 silent router (TLS and login timeouts within bounds), a TLS client against the
 plain port, the plain test transport, and secrets absent from reports.
 
+## Connection lifecycle manager (3F)
+
+`isp_routeros::lifecycle` keeps a health record for each router and decides
+when to look again. A pure `Tracker` state machine (no clock, socket or
+randomness; time is passed in) is wrapped by `Lifecycle`, which runs the 3E
+probes. `check_due(&routers, concurrency)` checks many routers with a global
+concurrency limit and returns the state changes.
+
+| State | Meaning | Next check |
+|---|---|---|
+| `Unknown` | never checked | at once |
+| `Reachable` | last check passed; the platform may send work | every 60 s (+ up to 10% jitter) |
+| `Degraded` | 1 or 2 failures in a row | retry after 15 s, 30 s |
+| `Down` | 3 or more failures in a row | 60 s, 120 s, 240 s, then every 5 min |
+| `ActionRequired(..)` | an operator must act | **never, until `resume()`** |
+
+- **First contact** does a full login check; **routine checks** stop after
+  the certificate is validated and send no credentials. A login check
+  happens again only after `resume()`.
+- **`ActionRequired`** is not an outage. It is entered on a rejected password
+  (`FixCredentials`), a rejected certificate (`VerifyCertificate`: the router
+  may have regenerated it, or something is intercepting the connection; the
+  pin is never updated automatically) and the obsolete pre-6.43 login
+  (`UpgradeRouter`). Nothing is sent to the router afterwards, so repeated
+  wrong credentials cannot trip its login protection. After the credential,
+  pin or firmware is fixed, `resume()` schedules an immediate full check.
+- Jitter is deterministic per router and check, so a fleet is spread out
+  without a random-number dependency and tests stay exact.
+- One probe per router at a time; a `Snapshot` (state, failures in a row,
+  time in state, last success, last failure stage and class, latency, time to
+  next check) can be read at any moment without waiting for a probe.
+- `Transition` values (`from`, `to`) are what the platform should audit and
+  notify on. Snapshots hold no secrets.
+- `Snapshot::state.is_usable()` is true only for `Reachable`; workers that
+  send commands should check it first.
+
+Tests: the state machine is unit-tested with injected times (backoff
+sequence and cap, degraded to down to recovered, never-reached routers,
+every action-required cause, resume, jitter bounds and spread);
+`tests/lifecycle.rs` runs it against the mock router (login once then only
+TLS, outage and backoff, wrong password probed once, changed certificate
+refused, bounded concurrent checks with no traffic when nothing is due).
+
+Not yet connected to the database or the API: persisting snapshots, the
+background schedule, and the router status screen come with the Router
+Manager phase.
+
 ## Next
 
 1. Run the laboratory kit on real routers (hAP, CCR, CHR; RouterOS 6.49 and
    7.x) and record the results here, including a REST read against `www-ssl`.
-2. Phase 3F: connection lifecycle manager built on the probe and the `Gateway`.
+2. Wire the lifecycle manager to the router inventory (Phase 5, Router Manager): load routers, decrypt credentials in memory, run `check_due` on a schedule, store snapshots.
