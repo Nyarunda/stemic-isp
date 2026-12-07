@@ -152,6 +152,7 @@ pub async fn login(
     meta: ClientMeta,
     Json(request): Json<LoginRequest>,
 ) -> ApiResult<Response> {
+    state.auth_limit.check(meta.ip.as_deref())?;
     let email = request.email.trim().to_lowercase();
     if email.is_empty() || email.len() > 254 || request.password.len() > MAX_PASSWORD_LEN {
         return Err(ApiError::InvalidCredentials);
@@ -437,6 +438,7 @@ pub async fn mfa_setup(
     meta: ClientMeta,
     ctx: AuthContext,
 ) -> ApiResult<Json<MfaSetupResponse>> {
+    state.auth_limit.check(meta.ip.as_deref())?;
     if ctx.mfa_enabled {
         return Err(ApiError::Conflict(
             "two-step sign-in is already enabled".into(),
@@ -480,6 +482,7 @@ pub async fn mfa_enable(
     ctx: AuthContext,
     Json(request): Json<MfaCodeRequest>,
 ) -> ApiResult<Json<MeResponse>> {
+    state.auth_limit.check(meta.ip.as_deref())?;
     if ctx.mfa_enabled {
         return Err(ApiError::Conflict(
             "two-step sign-in is already enabled".into(),
@@ -525,6 +528,7 @@ pub async fn mfa_verify(
     ctx: AuthContext,
     Json(request): Json<MfaCodeRequest>,
 ) -> ApiResult<Json<MeResponse>> {
+    state.auth_limit.check(meta.ip.as_deref())?;
     if !ctx.mfa_enabled {
         return Err(ApiError::BadRequest(
             "two-step sign-in is not enabled".into(),
