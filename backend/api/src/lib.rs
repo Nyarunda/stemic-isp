@@ -22,8 +22,8 @@ use axum::routing::{get, patch, post, put};
 use axum::{middleware as axum_middleware, Extension, Router};
 
 use crate::routes::{
-    auth as auth_routes, health, invitations, journal as journal_routes, phone, platform,
-    platform_staff, platform_support, routers, tenant, wireguard,
+    auth as auth_routes, customers, health, invitations, journal as journal_routes, phone, plans,
+    platform, platform_staff, platform_support, routers, tenant, wireguard,
 };
 use crate::state::AppState;
 
@@ -116,6 +116,22 @@ pub fn app(state: AppState) -> Router {
             "/journal/entries/{entry_id}/reverse",
             post(journal_routes::reverse_entry),
         )
+        .route(
+            "/services",
+            get(plans::get_services).put(plans::put_services),
+        )
+        .route("/plans", get(plans::list).post(plans::create))
+        .route("/plans/{id}", patch(plans::update))
+        .route("/plans/{id}/retire", post(plans::retire))
+        .route("/customers", get(customers::list).post(customers::create))
+        .route(
+            "/customers/{id}",
+            get(customers::get).patch(customers::update),
+        )
+        .route("/customers/{id}/suspend", post(customers::suspend))
+        .route("/customers/{id}/reactivate", post(customers::reactivate))
+        .route("/customers/{id}/close", post(customers::close))
+        .route("/customers/{id}/erase", post(customers::erase))
         .route("/routers", get(routers::list).post(routers::register))
         .route("/routers/{id}", get(routers::get).patch(routers::update))
         .route(

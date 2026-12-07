@@ -73,6 +73,35 @@ export function formatMinor(minor: number, currency = 'KES'): string {
   return currency === 'KES' ? `KSh ${value}` : `${currency} ${value}`
 }
 
+/** Minor units (cents) as KES with two decimals. */
+export function formatKes(minor: number): string {
+  const whole = Math.trunc(minor / 100)
+  const cents = String(minor % 100).padStart(2, '0')
+  return `KES ${whole.toLocaleString('en-KE')}.${cents}`
+}
+
+/** A typed amount such as "1500" or "1500.50" as minor units, or null. No floats. */
+export function parseKes(text: string): number | null {
+  const match = /^(\d{1,7})(?:\.(\d{1,2}))?$/.exec(text.trim())
+  if (!match) return null
+  return Number(match[1]) * 100 + Number((match[2] ?? '').padEnd(2, '0') || '0')
+}
+
+export interface Services { pppoe_enabled: boolean; hotspot_enabled: boolean }
+export interface Plan {
+  id: string; name: string; kind: 'pppoe' | 'hotspot'; price_minor: number
+  period_months: number | null; duration_minutes: number | null
+  down_kbps: number; up_kbps: number
+  data_cap_mb: number | null; fup_down_kbps: number | null; fup_up_kbps: number | null
+  grace_days: number; grace_down_kbps: number | null; grace_up_kbps: number | null
+  revision: number; retired_at: string | null; updated_at: string
+}
+export interface Customer {
+  id: string; account_number: string; name: string; phone: string | null; email: string | null
+  site: string; notes: string; status: 'active' | 'suspended' | 'closed'; revision: number
+  closed_at: string | null; erased_at: string | null; created_at: string; updated_at: string
+}
+
 export function formatTime(iso: string): string {
   return new Date(iso).toLocaleString('en-KE', { dateStyle: 'medium', timeStyle: 'short' })
 }
