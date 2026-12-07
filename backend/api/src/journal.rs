@@ -272,14 +272,7 @@ pub async fn reverse(
     }
     // Idempotent by entry, not by request details: a retry with a different
     // memo returns the reversal that already exists instead of a conflict.
-    let existing: Option<Uuid> = sqlx::query_scalar(
-        "SELECT id FROM isp.journal_entries WHERE tenant_id = $1 AND reverses_entry_id = $2",
-    )
-    .bind(tenant_id)
-    .bind(entry_id)
-    .fetch_optional(&mut *conn)
-    .await?;
-    if let Some(reversal_id) = existing {
+    if let Some(reversal_id) = existing_reversal(conn, tenant_id, entry_id).await? {
         return Ok(Posted {
             entry_id: reversal_id,
             created: false,
@@ -306,7 +299,35 @@ pub async fn reverse(
             })
             .collect(),
     };
-    post(conn, tenant_id, actor, &reversal, Some(entry_id)).await
+    match post(conn, tenant_id, actor, &reversal, Some(entry_id)).await {
+        // A concurrent reversal of the same entry committed first (journal
+        // mutations hold the tenant lock in shared mode, so they can overlap):
+        // its key now exists with a different memo. Return that reversal.
+        Err(ApiError::Conflict(message)) => {
+            match existing_reversal(conn, tenant_id, entry_id).await? {
+                Some(reversal_id) => Ok(Posted {
+                    entry_id: reversal_id,
+                    created: false,
+                }),
+                None => Err(ApiError::Conflict(message)),
+            }
+        }
+        other => other,
+    }
+}
+
+async fn existing_reversal(
+    conn: &mut PgConnection,
+    tenant_id: Uuid,
+    entry_id: Uuid,
+) -> ApiResult<Option<Uuid>> {
+    Ok(sqlx::query_scalar(
+        "SELECT id FROM isp.journal_entries WHERE tenant_id = $1 AND reverses_entry_id = $2",
+    )
+    .bind(tenant_id)
+    .bind(entry_id)
+    .fetch_optional(&mut *conn)
+    .await?)
 }
 
 #[cfg(test)]

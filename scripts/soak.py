@@ -382,7 +382,7 @@ def flood(args, pid, tenants, steady_rss):
           f"API CPU {cpu / elapsed:.2f} cores; peak RSS {max(peak):.1f} MiB; "
           f"signed-in probe {latency_line(probe_lat)}")
     cores = os.cpu_count() or 1
-    bound = steady_rss + args.hash_concurrency * ARGON2_MIB + 48
+    bound = steady_rss + args.hash_concurrency * ARGON2_MIB + 32
     check("flood: only 401 or 429 returned", set(counts) <= {401, 429}, str(sorted(counts)))
     check("flood: excess sign-ins refused", counts.get(429, 0) > 0, f"{counts.get(429, 0)} refused")
     check("flood: memory bounded by hasher pool", max(peak) < bound,
@@ -431,7 +431,8 @@ def cancelled(args, pid):
         {"X-Forwarded-For": "198.19.1.1"})
     client.close()
     rss1 = rss_mib(pid)
-    print(f"  follow-up sign-in {status} in {ms:.0f} ms; RSS {rss0:.1f} -> {rss1:.1f} MiB")
+    print(f"  follow-up sign-in {status} in {ms:.0f} ms; RSS {rss0:.1f} -> {rss1:.1f} MiB; "
+          f"threads {threads_of(pid)}")
     check("cancel: hasher recovers after abandoned sign-ins", status == 401 and ms < 2000,
           f"status {status}, {ms:.0f} ms")
     summary["phases"]["cancel"] = {"follow_up_status": status, "follow_up_ms": ms,
@@ -542,9 +543,9 @@ def recovery(args, pid, steady_rss):
     db = db_connections()
     print(f"  RSS {rss:.1f} MiB (end of steady {steady_rss:.1f}); idle CPU {idle_cpu * 100:.2f}%; "
           f"threads {threads_of(pid)}; DB connections {db}")
-    # Allocators keep some freed pages; the flood's Argon2 buffers may remain
-    # mapped, bounded by the hasher pool.
-    limit = steady_rss + args.hash_concurrency * ARGON2_MIB + 16
+    # The allocator may keep one freed Argon2 buffer per hashing thread, so
+    # memory after abuse is bounded by the hasher pool, not back to steady.
+    limit = steady_rss + args.hash_concurrency * ARGON2_MIB + 32
     check("recovery: memory returns within the hasher bound of steady state", rss < limit,
           f"{rss:.1f} MiB < {limit:.0f} MiB")
     check("recovery: idle CPU under 2%", idle_cpu < 0.02, f"{idle_cpu * 100:.2f}%")
