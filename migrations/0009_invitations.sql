@@ -8,6 +8,7 @@ CREATE TABLE isp.invitations (
     role_key text NOT NULL REFERENCES isp.roles(key),
     token_hash bytea NOT NULL UNIQUE CHECK (octet_length(token_hash) = 32),
     issued_by uuid NOT NULL REFERENCES isp.users(id),
+    issued_as_platform boolean NOT NULL DEFAULT false,
     created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
     expires_at timestamptz NOT NULL,
     revoked_at timestamptz,
@@ -29,16 +30,17 @@ CREATE POLICY invitations_select ON isp.invitations FOR SELECT TO isp_app
 CREATE POLICY invitations_insert ON isp.invitations FOR INSERT TO isp_app
     WITH CHECK ((tenant_id = isp.current_tenant_id() OR isp.is_platform_staff())
                 AND issued_by = isp.current_user_id()
+                AND issued_as_platform = isp.is_platform_staff()
                 AND accepted_at IS NULL AND accepted_by IS NULL AND revoked_at IS NULL);
 CREATE POLICY invitations_revoke ON isp.invitations FOR UPDATE TO isp_app
     USING ((tenant_id = isp.current_tenant_id() OR isp.is_platform_staff())
            AND accepted_at IS NULL AND revoked_at IS NULL)
     WITH CHECK (tenant_id = isp.current_tenant_id() OR isp.is_platform_staff());
 
-GRANT SELECT (id, tenant_id, email, display_name, role_key, issued_by,
+GRANT SELECT (id, tenant_id, email, display_name, role_key, issued_by, issued_as_platform,
               created_at, expires_at, revoked_at, accepted_at, accepted_by)
     ON isp.invitations TO isp_app;
-GRANT INSERT (id, tenant_id, email, display_name, role_key, token_hash, issued_by, expires_at)
+GRANT INSERT (id, tenant_id, email, display_name, role_key, token_hash, issued_by, issued_as_platform, expires_at)
     ON isp.invitations TO isp_app;
 GRANT UPDATE (revoked_at) ON isp.invitations TO isp_app;
 
@@ -53,14 +55,16 @@ $$;
 
 CREATE FUNCTION isp.invitation_lock(p_hash bytea)
 RETURNS TABLE (id uuid, tenant_id uuid, email text, display_name text,
-               role_key text, issued_by uuid)
+               role_key text, issued_by uuid, issued_as_platform boolean)
 LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, isp AS $$
-    SELECT i.id, i.tenant_id, i.email, i.display_name, i.role_key, i.issued_by
-    FROM isp.invitations i
+    SELECT i.id, i.tenant_id, i.email, i.display_name, i.role_key, i.issued_by, i.issued_as_platform
+    FROM isp.invitations i JOIN isp.users u ON u.id = i.issued_by
     WHERE i.token_hash = p_hash AND i.tenant_id = isp.current_tenant_id()
       AND i.accepted_at IS NULL AND i.revoked_at IS NULL
       AND i.expires_at > clock_timestamp()
-    FOR UPDATE
+      AND u.status = 'active'
+      AND (NOT i.issued_as_platform OR (u.is_platform_staff AND u.mfa_enabled))
+    FOR UPDATE OF i
 $$;
 
 -- No raw invitation digest is returned by either function. Consumption is
