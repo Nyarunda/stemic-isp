@@ -5,7 +5,10 @@
 mod common;
 
 use axum::http::StatusCode;
+use isp_api::db::{begin_scoped, Scope};
+use isp_api::journal::{self, NewEntry, NewLine};
 use serde_json::json;
+use uuid::Uuid;
 
 #[tokio::test]
 async fn concurrent_reversals_with_different_memos_reverse_once() {
@@ -13,7 +16,7 @@ async fn concurrent_reversals_with_different_memos_reverse_once() {
         return;
     };
     let platform = app.platform_session().await;
-    let (_tenant, owner) = app.create_isp(&platform).await;
+    let (tenant, owner) = app.create_isp(&platform).await;
     let cookie = app.owner_session(&owner).await;
     let account = |code: &str, kind: &str| json!({ "code": code, "name": code, "kind": kind });
     let cash = app
@@ -27,7 +30,7 @@ async fn concurrent_reversals_with_different_memos_reverse_once() {
         income.body["id"].as_str().unwrap().to_string(),
     );
 
-    for round in 0..5 {
+    for round in 0..20 {
         let posted = app
             .post(
                 "/api/journal/entries",
@@ -39,10 +42,8 @@ async fn concurrent_reversals_with_different_memos_reverse_once() {
             )
             .await;
         assert_eq!(posted.status, StatusCode::CREATED, "{:?}", posted.body);
-        let path = format!(
-            "/api/journal/entries/{}/reverse",
-            posted.body["entry_id"].as_str().unwrap()
-        );
+        let original: Uuid = posted.body["entry_id"].as_str().unwrap().parse().unwrap();
+        let path = format!("/api/journal/entries/{original}/reverse");
         let reverse = |memo: &'static str| app.post(&path, Some(&cookie), json!({ "memo": memo }));
         let (a, b, c, d) = tokio::join!(reverse("a"), reverse("b"), reverse("c"), reverse("d"));
         let replies = [a, b, c, d];
@@ -68,5 +69,73 @@ async fn concurrent_reversals_with_different_memos_reverse_once() {
             1,
             "round {round}: every caller gets the same reversal"
         );
+
+        // Deterministic regression: model a writer that already passed the
+        // reverse() pre-check, then lost to the reverses_entry_id constraint.
+        // A different key forces the other unique constraint to be the arbiter.
+        // The old targeted ON CONFLICT raises 23505 here even without timing.
+        let mut tx = begin_scoped(
+            &app.app_pool,
+            &Scope {
+                tenant_id: Some(tenant),
+                ..Scope::default()
+            },
+        )
+        .await
+        .unwrap();
+        let loser = NewEntry {
+            idempotency_key: format!("reversal:alternate:{original}"),
+            currency: "KES".into(),
+            memo: "late writer".into(),
+            lines: vec![
+                NewLine {
+                    account_id: cash.parse().unwrap(),
+                    debit_minor: 0,
+                    credit_minor: 100,
+                },
+                NewLine {
+                    account_id: income.parse().unwrap(),
+                    debit_minor: 100,
+                    credit_minor: 0,
+                },
+            ],
+        };
+        let result = journal::post(&mut tx, tenant, None, &loser, Some(original))
+            .await
+            .unwrap();
+        assert!(!result.created);
+        assert!(ids.contains(&result.entry_id.to_string()));
+
+        // The same transaction must remain usable; verify exactly one
+        // reversal row, two sealed lines and one transactional outbox event.
+        let reversals: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM isp.journal_entries WHERE tenant_id = $1 AND reverses_entry_id = $2",
+        )
+        .bind(tenant)
+        .bind(original)
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+        assert_eq!(reversals, 1);
+        let lines: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM isp.journal_lines WHERE tenant_id = $1 AND entry_id = $2",
+        )
+        .bind(tenant)
+        .bind(result.entry_id)
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+        assert_eq!(lines, 2);
+        let events: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM isp.outbox_events WHERE tenant_id = $1 \
+             AND topic = 'journal.entry_posted' AND payload->>'entry_id' = $2",
+        )
+        .bind(tenant)
+        .bind(result.entry_id.to_string())
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+        assert_eq!(events, 1);
+        tx.commit().await.unwrap();
     }
 }
