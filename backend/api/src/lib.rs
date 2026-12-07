@@ -22,7 +22,7 @@ use axum::{middleware as axum_middleware, Extension, Router};
 
 use crate::routes::{
     auth as auth_routes, health, invitations, journal as journal_routes, platform, platform_staff,
-    platform_support, tenant,
+    platform_support, routers, tenant,
 };
 use crate::state::AppState;
 
@@ -113,6 +113,10 @@ pub fn app(state: AppState) -> Router {
             "/journal/entries/{entry_id}/reverse",
             post(journal_routes::reverse_entry),
         )
+        .route("/routers", get(routers::list).post(routers::register))
+        .route("/routers/{id}", get(routers::get).patch(routers::update))
+        .route("/routers/{id}/credentials", put(routers::rotate_credentials))
+        .route("/routers/{id}/retire", post(routers::retire))
         .route("/secrets", get(journal_routes::list_secrets))
         .route("/secrets/{name}", put(journal_routes::put_secret))
         .layer(axum_middleware::from_fn_with_state(

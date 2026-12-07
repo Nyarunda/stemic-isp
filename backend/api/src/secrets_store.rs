@@ -53,6 +53,12 @@ async fn active_data_key(
     keyring: &Keyring,
     tenant_id: Uuid,
 ) -> ApiResult<(i32, Key)> {
+    // Serialize first-key creation across all credential writers for this ISP.
+    // A separate advisory lock namespace avoids upgrading a shared tenant lock.
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 1937011370))")
+        .bind(tenant_id.to_string())
+        .execute(&mut *conn)
+        .await?;
     let existing: Option<(i32, Vec<u8>, i32)> = sqlx::query_as(
         "SELECT version, wrapped_key, kek_version FROM isp.tenant_data_keys \
          WHERE tenant_id = $1 AND retired_at IS NULL",
@@ -148,7 +154,7 @@ pub struct SecretSummary {
 
 pub async fn list(conn: &mut PgConnection, tenant_id: Uuid) -> ApiResult<Vec<SecretSummary>> {
     Ok(sqlx::query_as::<_, SecretSummary>(
-        "SELECT name, dek_version, updated_at FROM isp.secrets WHERE tenant_id = $1 ORDER BY name",
+        "SELECT name, dek_version, updated_at FROM isp.secrets WHERE tenant_id = $1 AND name NOT LIKE 'router.%' ORDER BY name",
     )
     .bind(tenant_id)
     .fetch_all(conn)
