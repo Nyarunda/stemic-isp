@@ -860,6 +860,7 @@ dependencies = [
  "sqlx",
  "tokio",
  "url",
+ "zeroize",
 ]
 
 [[package]]

@@ -27,6 +27,10 @@ pub enum AgentError {
     DatabaseNotPrimary,
     InvalidCredentials,
     CleanupUncertain,
+    InitialCheckAndCleanupFailed {
+        initial: FailureCode,
+        cleanup: FailureCode,
+    },
     DatabaseBusy,
     LockLost,
     Timeout,
@@ -35,6 +39,66 @@ pub enum AgentError {
     InvalidOwnership,
     InvalidOperation,
     Stopped,
+}
+
+/// Non-recursive, redacted classification for preserving both failures.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FailureCode {
+    Host,
+    Database,
+    Credentials,
+    Cleanup,
+    Timeout,
+    LockLost,
+    Observation,
+    Ownership,
+    Operation,
+    Stopped,
+}
+
+impl AgentError {
+    fn code(self) -> FailureCode {
+        match self {
+            Self::HostBusy | Self::HostInvalid => FailureCode::Host,
+            Self::DatabaseUnavailable | Self::DatabaseNotPrimary | Self::DatabaseBusy => {
+                FailureCode::Database
+            }
+            Self::InvalidCredentials => FailureCode::Credentials,
+            Self::CleanupUncertain | Self::InitialCheckAndCleanupFailed { .. } => {
+                FailureCode::Cleanup
+            }
+            Self::LockLost => FailureCode::LockLost,
+            Self::Timeout => FailureCode::Timeout,
+            Self::ObservationFailed => FailureCode::Observation,
+            Self::ForeignInterface | Self::InvalidOwnership => FailureCode::Ownership,
+            Self::InvalidOperation => FailureCode::Operation,
+            Self::Stopped => FailureCode::Stopped,
+        }
+    }
+}
+
+/// Quarantine a guard if explicit cleanup is uncertain or cancelled.
+/// This deliberately retains a bounded resource for the process lifetime.
+/// A supervisor must terminate the stopped process; never retry in-process.
+/// No destructor releases the guard without confirmed cleanup.
+struct ShutdownGuard<H>(Option<H>);
+
+impl<H> ShutdownGuard<H> {
+    fn new(host: H) -> Self {
+        Self(Some(host))
+    }
+
+    fn confirmed(mut self) {
+        drop(self.0.take());
+    }
+}
+
+impl<H> Drop for ShutdownGuard<H> {
+    fn drop(&mut self) {
+        if let Some(host) = self.0.take() {
+            std::mem::forget(host);
+        }
+    }
 }
 
 /// Verification never reconnects or reacquires. A cancelled or failed
@@ -221,8 +285,13 @@ impl<B: LockBackend> DryRun<B> {
             stopped: false,
         };
         if let Err(error) = run.check().await {
-            run.shutdown().await?;
-            return Err(error);
+            return match run.shutdown().await {
+                Ok(()) => Err(error),
+                Err(cleanup) => Err(AgentError::InitialCheckAndCleanupFailed {
+                    initial: error.code(),
+                    cleanup: cleanup.code(),
+                }),
+            };
         }
         Ok(run)
     }
@@ -252,11 +321,15 @@ impl<B: LockBackend> DryRun<B> {
         Ok(operation.summary())
     }
 
-    /// Consuming shutdown releases the original DB session before the host.
+    /// Consuming shutdown releases the host only after confirmed DB cleanup.
+    /// An error or cancellation quarantines the host until process termination.
     pub async fn shutdown(self) -> Result<(), AgentError> {
         let Self { database, host, .. } = self;
+        let guard = ShutdownGuard::new(host);
         let result = database.release(CALL_DEADLINE).await;
-        drop(host);
+        if result.is_ok() {
+            guard.confirmed();
+        }
         result
     }
 }
@@ -280,6 +353,8 @@ mod tests {
         host_lost: bool,
         db_lost: bool,
         db_failure: Option<AgentError>,
+        cleanup_failure: bool,
+        cleanup_stall: bool,
         observation_failure: Option<AgentError>,
         foreign_kind: bool,
         foreign_name: bool,
@@ -318,8 +393,19 @@ mod tests {
     impl DatabaseLease for Guard {
         async fn release(self, deadline: Duration) -> Result<(), AgentError> {
             assert_eq!(deadline, CALL_DEADLINE);
+            let (fail, stall) = {
+                let state = self.state.borrow();
+                (state.cleanup_failure, state.cleanup_stall)
+            };
+            if stall {
+                std::future::pending::<()>().await;
+            }
             drop(self);
-            Ok(())
+            if fail {
+                Err(AgentError::CleanupUncertain)
+            } else {
+                Ok(())
+            }
         }
     }
 
@@ -445,6 +531,52 @@ mod tests {
         assert!(!mock.0.borrow().host_held);
         assert!(!mock.0.borrow().db_held);
         let _next = start(mock).await;
+    }
+
+    #[tokio::test]
+    async fn uncertain_shutdown_quarantines_generic_host() {
+        let mock = Mock::default();
+        let run = start(mock.clone()).await;
+        mock.0.borrow_mut().cleanup_failure = true;
+        assert_eq!(run.shutdown().await, Err(AgentError::CleanupUncertain));
+        assert!(mock.0.borrow().host_held);
+        assert!(matches!(
+            DryRun::start(mock, record()).await,
+            Err(AgentError::HostBusy)
+        ));
+    }
+
+    #[tokio::test]
+    async fn cancelled_shutdown_quarantines_generic_host() {
+        let mock = Mock::default();
+        let run = start(mock.clone()).await;
+        mock.0.borrow_mut().cleanup_stall = true;
+        assert!(tokio::time::timeout(Duration::from_millis(20), run.shutdown())
+            .await
+            .is_err());
+        assert!(mock.0.borrow().host_held);
+        assert!(matches!(
+            DryRun::start(mock, record()).await,
+            Err(AgentError::HostBusy)
+        ));
+    }
+
+    #[tokio::test]
+    async fn initial_check_and_cleanup_failures_are_both_reported() {
+        let mock = Mock::default();
+        {
+            let mut state = mock.0.borrow_mut();
+            state.foreign_key = true;
+            state.cleanup_failure = true;
+        }
+        assert!(matches!(
+            DryRun::start(mock.clone(), record()).await,
+            Err(AgentError::InitialCheckAndCleanupFailed {
+                initial: FailureCode::Ownership,
+                cleanup: FailureCode::Cleanup,
+            })
+        ));
+        assert!(mock.0.borrow().host_held);
     }
 
     #[tokio::test]
