@@ -2,6 +2,7 @@
 //! No I/O lives here, so everything is unit-testable without a database.
 #![forbid(unsafe_code)]
 
+pub mod billing;
 pub mod gateway;
 pub mod provisioning;
 pub mod wireguard;
