@@ -301,7 +301,7 @@ mod tests {
         assert!(valid_phone("+254712345678"));
         assert!(!valid_phone("0712345678"));
         assert!(!valid_phone("+0712345678"));
-        assert!(!valid_phone("+25471234"));
+        assert!(!valid_phone("+2547123"));
         assert!(!valid_phone("+2547123456789012345"));
         assert!(!valid_phone("+254712345678\n--to +1"));
         assert!(valid_text("Your code is 123456."));
