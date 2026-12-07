@@ -10,7 +10,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 fn config(router: &MockRouter) -> RouterConfig {
-    RouterConfig::new(router.addr(), USER, Password::new(PASSWORD))
+    RouterConfig::insecure_plaintext(router.addr(), USER, Password::new(PASSWORD))
 }
 
 #[tokio::test]
@@ -218,7 +218,11 @@ async fn unreachable_router_backs_off_exponentially() {
         .local_addr()
         .unwrap()
         .port();
-    let mut cfg = RouterConfig::new(format!("127.0.0.1:{port}"), USER, Password::new(PASSWORD));
+    let mut cfg = RouterConfig::insecure_plaintext(
+        format!("127.0.0.1:{port}"),
+        USER,
+        Password::new(PASSWORD),
+    );
     cfg.connect_timeout = Duration::from_millis(500);
     let router = Router::new(cfg);
     let cmd = Command::new("/system/resource/print").unwrap();

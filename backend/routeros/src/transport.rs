@@ -1,9 +1,5 @@
-//! Network transport.
-//!
-//! Plain TCP for now (API port 8728). API-SSL (8729) with certificate
-//! validation is the next increment; until then the plain transport is for
-//! laboratory routers and the mock router only, because the login password
-//! crosses the network unencrypted.
+//! TCP connection set-up. TLS (API-SSL) is layered on top by [`crate::tls`];
+//! the plain API is only for the mock router and isolated laboratories.
 
 use crate::error::{Error, Result};
 use std::time::Duration;

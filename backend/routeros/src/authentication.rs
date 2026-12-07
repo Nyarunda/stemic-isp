@@ -5,8 +5,8 @@
 //! challenge response instead. That scheme is obsolete and weak, so it is
 //! refused unless explicitly allowed for a router that cannot be upgraded.
 //!
-//! The password travels in clear on the plain API port (8728); production
-//! connections must use API-SSL (8729) once the TLS transport is in place.
+//! Over API-SSL (the default transport) the password is encrypted; over the
+//! plain API (8728) it is not, which is why that transport is opt-in.
 
 use crate::command::Command;
 use crate::connection::Connection;

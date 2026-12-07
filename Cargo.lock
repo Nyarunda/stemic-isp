@@ -829,9 +829,12 @@ name = "isp-routeros"
 version = "0.1.0"
 dependencies = [
  "md-5",
+ "rustls",
+ "sha2",
  "thiserror",
  "tokio",
  "tracing",
+ "webpki-roots 1.0.12",
 ]
 
 [[package]]

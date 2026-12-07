@@ -353,7 +353,12 @@ async fn write_loop<W: AsyncWrite>(
 ) {
     tokio::pin!(writer);
     while let Some(sentence) = queue.recv().await {
-        if let Err(error) = writer.write_all(&sentence).await {
+        // Flush each command: a TLS stream may hold records until flushed.
+        let written = async {
+            writer.write_all(&sentence).await?;
+            writer.flush().await
+        };
+        if let Err(error) = written.await {
             tracing::debug!(%error, "router connection write failed");
             break;
         }

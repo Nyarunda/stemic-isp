@@ -6,6 +6,8 @@
 //! * [`command`] / [`response`]: building commands, parsing replies.
 //! * [`connection`]: one tagged, multiplexed session with per-router
 //!   concurrency limits, timeouts, cancellation and backpressure.
+//! * [`tls`]: API-SSL with validated certificates (public CA, own CA or a
+//!   pinned router certificate).
 //! * [`authentication`]: login for RouterOS 6.43+ and v7.
 //! * [`client`]: a managed router that reconnects with backoff.
 //!
@@ -19,11 +21,13 @@ pub mod command;
 pub mod connection;
 pub mod error;
 pub mod response;
+pub mod tls;
 pub mod transport;
 
 pub use authentication::Password;
-pub use client::{connect, Router, RouterConfig};
+pub use client::{connect, Router, RouterConfig, Transport};
 pub use command::Command;
 pub use connection::{Connection, ConnectionConfig, ReplyStream, Response};
 pub use error::{CodecError, CommandError, Error, Result, Trap};
 pub use response::{Reply, ReplyKind, Row};
+pub use tls::TlsTrust;
