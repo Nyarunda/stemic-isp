@@ -40,6 +40,7 @@ impl Default for MockOptions {
 
 /// The test router certificate (`tests/tls/router.pem`, for `localhost` and
 /// `127.0.0.1`, signed by `tests/tls/ca.pem`). Test-only key material.
+#[allow(deprecated)] // ring provider; see `isp_routeros::tls`
 pub fn test_tls_config() -> Arc<rustls::ServerConfig> {
     use rustls::pki_types::pem::PemObject;
     use rustls::pki_types::{CertificateDer, PrivateKeyDer};

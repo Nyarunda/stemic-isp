@@ -75,6 +75,12 @@ impl TlsTrust {
     }
 }
 
+/// The ring provider: the same one sqlx already compiles, pure Rust plus
+/// ring's audited assembly, no C toolchain. rustls marks it deprecated only
+/// because it lacks post-quantum key exchange; RouterOS does not offer that
+/// either, so nothing is lost today. Switching to aws-lc-rs is a one-line
+/// change here if routers and policy require it.
+#[allow(deprecated)]
 fn provider() -> Arc<CryptoProvider> {
     Arc::new(rustls::crypto::ring::default_provider())
 }
