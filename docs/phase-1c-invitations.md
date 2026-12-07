@@ -27,7 +27,8 @@ shell and no inherited application secrets. Only the validated intended
 recipient is in the To header. A successful exit means the relay accepted the
 message, not inbox delivery. The operator is responsible for relay access
 controls, TLS, spool permissions and retention. Two concurrent submissions
-maximum per process, ten-second child-exit deadline, no database connection
+maximum per process (a burst waits up to five seconds for a slot before the
+invitation is marked failed), ten-second child-exit deadline, no database connection
 held while mailing. Failure or interrupted submission leaves an auditable
 pending/failed invitation. Resend invalidates the old token and creates a
 new token; queued-but-late old emails cannot be used. No raw token in
@@ -41,7 +42,7 @@ database, API production response, audit or URL query.
 | GET | /api/platform/tenant-invitations | Platform owner invitation history |
 | POST | /api/platform/tenant-invitations/{id}/resend | Rotate first-owner token |
 | POST | /api/platform/tenant-invitations/{id}/revoke | Revoke first-owner invite |
-| POST | /api/platform/tenants/{id}/owner-invitation | Recover ownerless ISP after revocation |
+| POST | /api/platform/tenants/{id}/owner-invitation | Invite a new owner for an ISP with no active owner |
 | POST | /api/invitations | Issue a staff invitation |
 | GET | /api/invitations | Scoped staff invitation history |
 | POST | /api/invitations/{id}/resend | Rotate staff token |
@@ -64,8 +65,11 @@ Awaiting owner. First-owner acceptance atomically activates the tenant;
 there is no usable tenant membership before acceptance. Future commercial provisioning and
 router activation must also gate on an accepted active owner with MFA.
 Recovery may only issue a new owner invite if the ISP is active or pending_owner, has no
-members and no unrevoked unaccepted owner invite. This is not account
-password recovery or a shortcut for transferring ownership.
+active owner (every owner membership or account is suspended, disabled or gone) and no
+unrevoked unaccepted owner invite. An ISP whose other staff are still active stays active
+during recovery; one with no active members returns to pending_owner. Both the ISP creation
+(`platform.tenant_create`) and the recovery (`platform.owner_recovery`) are audited. This is
+not account password recovery or a shortcut for transferring ownership.
 
 ## Integrity
 

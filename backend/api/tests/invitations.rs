@@ -502,3 +502,125 @@ async fn production_mail_submission_never_returns_the_token() {
     app.register_invitation(token).await;
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+#[tokio::test]
+async fn active_isp_that_lost_its_owner_can_be_recovered_without_locking_out_staff() {
+    let Some(app) = common::setup().await else {
+        return;
+    };
+    let platform = app.platform_session().await;
+    let (tenant, owner) = app.create_isp(&platform).await;
+    let owner_cookie = app.owner_session(&owner).await;
+    let admin = format!("{}@isp.test", unique("admin"));
+    app.invite_member(&owner_cookie, &admin, "admin").await;
+    let recovery_path = format!("/api/platform/tenants/{tenant}/owner-invitation");
+    let new_owner = format!("{}@isp.test", unique("new-owner"));
+    let body = json!({"email": new_owner, "display_name": "New Owner"});
+
+    // While the owner is active, recovery is refused.
+    assert_eq!(
+        app.post(&recovery_path, Some(&platform), body.clone())
+            .await
+            .status,
+        StatusCode::CONFLICT
+    );
+
+    // The owner's account is disabled (left the company, lost access).
+    sqlx::query("UPDATE isp.users SET status = 'disabled' WHERE email = $1")
+        .bind(&owner)
+        .execute(&app.migrator_pool)
+        .await
+        .unwrap();
+    let recovered = app
+        .post(&recovery_path, Some(&platform), body.clone())
+        .await;
+    assert_eq!(
+        recovered.status,
+        StatusCode::CREATED,
+        "{:?}",
+        recovered.body
+    );
+
+    // The ISP stays active, so its remaining staff keep working.
+    let tenant_scope = Scope {
+        tenant_id: Some(tenant),
+        ..Scope::default()
+    };
+    let mut tx = begin_scoped(&app.app_pool, &tenant_scope).await.unwrap();
+    let status: String = sqlx::query_scalar("SELECT status FROM isp.tenants WHERE id = $1")
+        .bind(tenant)
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    assert_eq!(status, "active");
+    let admin_cookie = app.login_with_mfa(&admin, None).await.0;
+    assert_eq!(
+        app.get("/api/users", &admin_cookie).await.status,
+        StatusCode::OK
+    );
+
+    // The new owner accepts and becomes an active owner; recovery closes.
+    app.register_invitation(recovered.body["token"].as_str().unwrap())
+        .await;
+    let mut tx = begin_scoped(&app.app_pool, &tenant_scope).await.unwrap();
+    let role: String = sqlx::query_scalar(
+        "SELECT m.role_key FROM isp.memberships m JOIN isp.users u ON u.id = m.user_id \
+         WHERE m.tenant_id = $1 AND u.email = $2 AND m.status = 'active'",
+    )
+    .bind(tenant)
+    .bind(&new_owner)
+    .fetch_one(&mut *tx)
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+    assert_eq!(role, "owner");
+    assert_eq!(
+        app.post(&recovery_path, Some(&platform), body).await.status,
+        StatusCode::CONFLICT
+    );
+}
+
+#[tokio::test]
+async fn duplicate_invitation_says_how_to_resolve_it() {
+    let Some(app) = common::setup().await else {
+        return;
+    };
+    let platform = app.platform_session().await;
+    let (_tenant, owner) = app.create_isp(&platform).await;
+    let cookie = app.owner_session(&owner).await;
+    let email = format!("{}@isp.test", unique("staff"));
+    let invite = json!({"email": email, "display_name": "Staff", "role": "support"});
+    let first = app
+        .post("/api/invitations", Some(&cookie), invite.clone())
+        .await;
+    assert_eq!(first.status, StatusCode::CREATED, "{:?}", first.body);
+    let again = app
+        .post("/api/invitations", Some(&cookie), invite.clone())
+        .await;
+    assert_eq!(again.status, StatusCode::CONFLICT);
+    assert!(again.body["message"]
+        .as_str()
+        .unwrap()
+        .contains("resend or revoke"));
+
+    let id: Uuid = first.body["invitation"]["id"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    sqlx::query(
+        "UPDATE isp.invitations SET created_at = now() - interval '2 days', \
+         expires_at = now() - interval '1 day' WHERE id = $1",
+    )
+    .bind(id)
+    .execute(&app.migrator_pool)
+    .await
+    .unwrap();
+    let expired = app.post("/api/invitations", Some(&cookie), invite).await;
+    assert_eq!(expired.status, StatusCode::CONFLICT);
+    assert!(expired.body["message"]
+        .as_str()
+        .unwrap()
+        .contains("resend it instead"));
+}

@@ -7,6 +7,9 @@ use std::time::{Duration, Instant};
 
 use crate::state::AppState;
 
+/// Longest an invitation waits for one of the relay submission slots.
+const MAX_SLOT_WAIT: Duration = Duration::from_secs(5);
+
 pub fn valid_mailbox(value: &str) -> bool {
     if value.len() > 254 || !value.is_ascii() {
         return false;
@@ -35,8 +38,21 @@ pub fn valid_mailbox(value: &str) -> bool {
 }
 
 pub fn valid_https_origin(value: &str) -> bool {
-    let Some(host) = value.strip_prefix("https://") else {
+    let Some(authority) = value.strip_prefix("https://") else {
         return false;
+    };
+    // An optional explicit port, e.g. https://isp.example.com:8443.
+    let host = match authority.rsplit_once(':') {
+        Some((host, port)) => {
+            if port.is_empty()
+                || !port.bytes().all(|b| b.is_ascii_digit())
+                || !port.parse::<u16>().is_ok_and(|p| p != 0)
+            {
+                return false;
+            }
+            host
+        }
+        None => authority,
     };
     !host.is_empty()
         && host.len() <= 253
@@ -124,7 +140,9 @@ pub async fn deliver(state: &AppState, email: &str, token: &str) -> bool {
     let Some(body) = message(from, email, &state.config.app_origin, token) else {
         return false;
     };
-    let Ok(permit) = state.invitation_mail_slots.clone().try_acquire_owned() else {
+    // A short burst waits for a submission slot instead of being marked failed.
+    let slot = state.invitation_mail_slots.clone().acquire_owned();
+    let Ok(Ok(permit)) = tokio::time::timeout(MAX_SLOT_WAIT, slot).await else {
         return false;
     };
     let path = state.config.invitation_sendmail_path.clone();
@@ -154,6 +172,11 @@ mod tests {
             "https://isp.example.com@attacker.example"
         ));
         assert!(valid_https_origin("https://isp.example.com"));
+        assert!(valid_https_origin("https://isp.example.com:8443"));
+        assert!(!valid_https_origin("https://isp.example.com:"));
+        assert!(!valid_https_origin("https://isp.example.com:0"));
+        assert!(!valid_https_origin("https://isp.example.com:99999"));
+        assert!(!valid_https_origin("https://isp.example.com:84/x"));
         assert!(valid_local_origin("http://127.0.0.1:5173"));
         assert!(!valid_local_origin("http://localhost.evil.example:5173"));
         assert!(!valid_local_origin("http://127.0.0.1:5173/path"));

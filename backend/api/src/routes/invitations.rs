@@ -214,6 +214,16 @@ async fn session_valid(
     Ok(())
 }
 
+async fn has_active_owner(conn: &mut PgConnection, tenant_id: Uuid) -> ApiResult<bool> {
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM isp.memberships m JOIN isp.users u ON u.id = m.user_id \
+         WHERE m.tenant_id = $1 AND m.role_key = 'owner' AND m.status = 'active' AND u.status = 'active')",
+    )
+    .bind(tenant_id)
+    .fetch_one(conn)
+    .await?)
+}
+
 async fn role_rank(conn: &mut PgConnection, role: &str) -> ApiResult<i32> {
     sqlx::query_scalar("SELECT rank FROM isp.roles WHERE key = $1")
         .bind(role)
@@ -237,6 +247,29 @@ async fn issue(
     state: &AppState,
     params: IssueParams<'_>,
 ) -> ApiResult<PendingDelivery> {
+    // One open invitation per email and ISP. Say which action resolves it
+    // instead of a generic uniqueness conflict.
+    let open: Option<bool> = sqlx::query_scalar(
+        "SELECT expires_at <= clock_timestamp() FROM isp.invitations \
+         WHERE tenant_id = $1 AND email = $2 AND accepted_at IS NULL AND revoked_at IS NULL",
+    )
+    .bind(params.tenant_id)
+    .bind(params.email)
+    .fetch_optional(&mut *conn)
+    .await?;
+    match open {
+        Some(true) => {
+            return Err(ApiError::Conflict(
+                "an expired invitation exists for this email; resend it instead".into(),
+            ))
+        }
+        Some(false) => {
+            return Err(ApiError::Conflict(
+                "an invitation is already pending for this email; resend or revoke it".into(),
+            ))
+        }
+        None => {}
+    }
     let id = Uuid::new_v4();
     let secret = token::generate();
     // Explicit revocation is required before replacing a pending invitation.
@@ -348,10 +381,21 @@ pub async fn invite_owner(
         "INSERT INTO isp.tenants (id, slug, display_name, status) VALUES ($1,$2,$3,'pending_owner')",
     )
         .bind(tenant_id)
-        .bind(slug)
-        .bind(name)
+        .bind(&slug)
+        .bind(&name)
         .execute(&mut *tx)
         .await?;
+    audit::record(
+        &mut tx,
+        &AuditEvent::new("platform.tenant_create", Outcome::Success)
+            .tenant(tenant_id)
+            .actor(ctx.user_id)
+            .platform()
+            .target("tenant", tenant_id)
+            .ip(meta.ip.as_deref())
+            .details(json!({ "slug": slug, "display_name": name })),
+    )
+    .await?;
     let issued = issue(
         &mut tx,
         &state,
@@ -595,13 +639,8 @@ async fn manage_invitation(
         .ok_or(ApiError::NotFound)?;
         tenant_lock(&mut tx, tenant_id).await?;
         session_valid(&mut tx, ctx, true).await?;
-        let has_member: bool =
-            sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM isp.memberships WHERE tenant_id=$1)")
-                .bind(tenant_id)
-                .fetch_one(&mut *tx)
-                .await?;
-        if has_member {
-            return Err(ApiError::Conflict("ISP already has a member".into()));
+        if has_active_owner(&mut tx, tenant_id).await? {
+            return Err(ApiError::Conflict("ISP already has an active owner".into()));
         }
         rank = i32::MAX;
     } else {
@@ -787,24 +826,41 @@ pub async fn recover_owner(
     let mut tx = db::begin_scoped(&state.pool, &ctx.platform_scope()).await?;
     tenant_lock(&mut tx, tenant_id).await?;
     session_valid(&mut tx, &ctx, true).await?;
-    let ownerless: bool = sqlx::query_scalar(
+    // Recovery is for an ISP whose owners are all gone, suspended or
+    // disabled, with no owner invitation already outstanding.
+    let eligible: bool = sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM isp.tenants t WHERE t.id=$1 AND t.status IN ('active','pending_owner') \
-         AND NOT EXISTS (SELECT 1 FROM isp.memberships m WHERE m.tenant_id=t.id) \
          AND NOT EXISTS (SELECT 1 FROM isp.invitations i WHERE i.tenant_id=t.id \
              AND i.issued_as_platform AND i.revoked_at IS NULL AND i.accepted_at IS NULL))",
     )
     .bind(tenant_id)
     .fetch_one(&mut *tx)
     .await?;
-    if !ownerless {
+    if !eligible || has_active_owner(&mut tx, tenant_id).await? {
         return Err(ApiError::Conflict(
             "ISP is not awaiting a new owner invitation".into(),
         ));
     }
-    sqlx::query("UPDATE isp.tenants SET status='pending_owner' WHERE id=$1")
-        .bind(tenant_id)
-        .execute(&mut *tx)
-        .await?;
+    // An ISP with no active members waits for its owner; one whose staff are
+    // still working stays active while the new owner is invited.
+    sqlx::query(
+        "UPDATE isp.tenants SET status='pending_owner' WHERE id=$1 AND NOT EXISTS \
+         (SELECT 1 FROM isp.memberships m JOIN isp.users u ON u.id=m.user_id \
+          WHERE m.tenant_id=$1 AND m.status='active' AND u.status='active')",
+    )
+    .bind(tenant_id)
+    .execute(&mut *tx)
+    .await?;
+    audit::record(
+        &mut tx,
+        &AuditEvent::new("platform.owner_recovery", Outcome::Success)
+            .tenant(tenant_id)
+            .actor(ctx.user_id)
+            .platform()
+            .target("tenant", tenant_id)
+            .ip(meta.ip.as_deref()),
+    )
+    .await?;
     let pending = issue(
         &mut tx,
         &state,
