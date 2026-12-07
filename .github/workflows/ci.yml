@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, "phase-*/**"]
   pull_request:
 
 permissions:
@@ -12,9 +12,12 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
+env:
+  CARGO_TERM_COLOR: always
+
 jobs:
   backend:
-    name: Rust, PostgreSQL and API smoke test
+    name: Rust, migrations, integration tests and API smoke test
     runs-on: ubuntu-latest
     services:
       db:
@@ -34,13 +37,18 @@ jobs:
       PGHOST: localhost
       PGPORT: "5432"
       PGPASSWORD: ci_owner_only
-      POSTGRES_USER: isp_owner
-      POSTGRES_DB: isp
-      APP_DB_PASSWORD: ci_app_only
-      MIGRATIONS_DIR: migrations
+      PGUSER: isp_owner
+      PGDATABASE: isp
       DATABASE_URL: postgres://isp_app:ci_app_only@localhost:5432/isp
+      MIGRATION_DATABASE_URL: postgres://isp_migrator:ci_migrator_only@localhost:5432/isp
+      TEST_DATABASE_URL: postgres://isp_app:ci_app_only@localhost:5432/isp
+      TEST_MIGRATION_URL: postgres://isp_migrator:ci_migrator_only@localhost:5432/isp
       API_BIND: 127.0.0.1:8080
-      CARGO_TERM_COLOR: always
+      APP_ORIGIN: http://127.0.0.1:5173
+      COOKIE_SECURE: "false"
+      # CI-only throwaway master key (32 zero-free bytes, base64).
+      ISP_MASTER_KEYS: "1:Q0ktb25seS1tYXN0ZXIta2V5LW5vdC1mb3ItcHJvZCE="
+      ISP_ACTIVE_MASTER_KEY: "1"
     steps:
       - uses: actions/checkout@v4
 
@@ -49,37 +57,126 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
 
+      - name: Lockfile (printed when not yet committed)
+        run: |
+          if git ls-files --error-unmatch Cargo.lock >/dev/null 2>&1; then
+            echo "Cargo.lock is committed; building with --locked"
+            echo "CARGO_LOCKED=--locked" >> "$GITHUB_ENV"
+          else
+            cargo generate-lockfile
+            echo "::group::Cargo.lock (commit this file)"
+            cat Cargo.lock
+            echo "::endgroup::"
+          fi
+
       - name: Format
         run: cargo fmt --all --check
 
       - name: Clippy
-        run: cargo clippy --workspace --all-targets -- -D warnings
+        run: cargo clippy --workspace --all-targets $CARGO_LOCKED -- -D warnings
 
-      - name: Unit tests
-        run: cargo test --workspace
+      - name: Build
+        run: cargo build --workspace --all-targets $CARGO_LOCKED
 
-      - name: Create app role and apply migrations
-        run: bash infrastructure/postgres/init.sh
-
-      - name: Tenant isolation test
+      - name: Bootstrap roles and schema (database admin)
         run: |
-          psql -v ON_ERROR_STOP=1 -U isp_owner -d isp -f tests/tenant_isolation.sql | tee isolation.log
+          psql -v ON_ERROR_STOP=1 -v migrator_password=ci_migrator_only -v app_password=ci_app_only \
+            -f infrastructure/postgres/bootstrap.sql
+
+      - name: Apply migrations (isp_migrator)
+        run: ./target/debug/isp-migrate
+
+      - name: Migrations are idempotent
+        run: ./target/debug/isp-migrate | tee second-run.log && ! grep -q pending second-run.log
+
+      - name: Runtime role is not privileged
+        run: |
+          psql -v ON_ERROR_STOP=1 -tAc "SELECT rolsuper OR rolbypassrls OR rolcreaterole OR rolcreatedb FROM pg_roles WHERE rolname = 'isp_app'" | grep -qx f
+          psql -v ON_ERROR_STOP=1 -tAc "SELECT rolsuper OR rolbypassrls FROM pg_roles WHERE rolname = 'isp_migrator'" | grep -qx f
+
+      - name: Unit and integration tests
+        run: cargo test --workspace $CARGO_LOCKED -- --nocapture
+
+      - name: SQL tenant isolation test
+        run: |
+          psql -v ON_ERROR_STOP=1 -f tests/tenant_isolation.sql | tee isolation.log
           grep -q "PASS: initial tenant RLS smoke test" isolation.log
 
-      - name: API smoke test (liveness, readiness, degraded mode)
+      - name: API smoke test and baseline measurements
         run: |
-          cargo build -p isp-api
-          ./target/debug/isp-api &
+          cargo build --release -p isp-api $CARGO_LOCKED
+          ISP_ADMIN_PASSWORD='baseline admin password 1' ./target/release/isp-migrate \
+            create-platform-admin --email baseline@stemic.test --name Baseline
+          ./target/release/isp-api &
           api=$!
           for _ in $(seq 1 30); do curl -fsS http://127.0.0.1:8080/health/live >/dev/null && break; sleep 1; done
           curl -fsS http://127.0.0.1:8080/health/live | grep -q '"status":"ok"'
           curl -fsS http://127.0.0.1:8080/health/ready | grep -q '"status":"ready"'
-          # Graceful shutdown on SIGTERM must exit cleanly.
+          python3 scripts/baseline.py --pid "$api" --email baseline@stemic.test --password 'baseline admin password 1' | tee baseline.txt
           kill -TERM "$api"
           wait "$api"
 
+      - name: Dependency vulnerability scan
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-audit
+      - run: cargo audit
+
+  upgrade:
+    name: Upgrade a Phase 1A database
+    runs-on: ubuntu-latest
+    services:
+      db:
+        image: postgres:17
+        env:
+          POSTGRES_DB: isp
+          POSTGRES_USER: isp_owner
+          POSTGRES_PASSWORD: ci_owner_only
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U isp_owner -d isp"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 12
+    env:
+      PGHOST: localhost
+      PGPORT: "5432"
+      PGPASSWORD: ci_owner_only
+      PGUSER: isp_owner
+      PGDATABASE: isp
+      MIGRATION_DATABASE_URL: postgres://isp_migrator:ci_migrator_only@localhost:5432/isp
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Install pinned Rust toolchain
+        run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - name: Create a Phase 1A database exactly as the original init script did
+        run: |
+          git show b5e1b3e:migrations/0001_foundation.sql > /tmp/phase1a-0001.sql
+          git show e944b41:migrations/0002_tenant_context.sql > /tmp/phase1a-0002.sql
+          psql -v ON_ERROR_STOP=1 -c "CREATE ROLE isp_app LOGIN NOSUPERUSER NOBYPASSRLS PASSWORD 'old_app'"
+          psql -v ON_ERROR_STOP=1 -f /tmp/phase1a-0001.sql
+          psql -v ON_ERROR_STOP=1 -f /tmp/phase1a-0002.sql
+          psql -v ON_ERROR_STOP=1 -c "INSERT INTO isp.tenants (slug, display_name) VALUES ('existing-isp', 'Existing ISP')"
+      - name: Bootstrap (hands existing objects to isp_migrator)
+        run: |
+          psql -v ON_ERROR_STOP=1 -v migrator_password=ci_migrator_only -v app_password=ci_app_only \
+            -f infrastructure/postgres/bootstrap.sql
+      - name: Migrate (adopts versions 1-2, applies 3-7)
+        run: |
+          cargo run -q --bin isp-migrate | tee upgrade.log
+          grep -q "baseline: recorded existing migration 1" upgrade.log
+          grep -q "baseline: recorded existing migration 2" upgrade.log
+          ! grep -q pending upgrade.log
+          test "$(psql -tAc 'SELECT max(version) FROM isp.schema_version')" = "7"
+          test "$(psql -tAc "SELECT count(*) FROM isp.tenants WHERE slug = 'existing-isp'")" = "1"
+          psql -v ON_ERROR_STOP=1 -f tests/tenant_isolation.sql | grep -q PASS
+
   frontend:
-    name: Vue build
+    name: Vue type-check and build
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -90,6 +187,16 @@ jobs:
         with:
           node-version: 22
       - name: Install dependencies
-        run: npm install --no-audit --no-fund
+        run: |
+          if [ -f package-lock.json ]; then
+            npm ci --no-audit --no-fund
+          else
+            npm install --no-audit --no-fund
+            echo "::group::package-lock.json (commit this file)"
+            cat package-lock.json
+            echo "::endgroup::"
+          fi
       - name: Type-check and build
         run: npm run build
+      - name: Dependency vulnerability scan
+        run: npm audit --audit-level=high
