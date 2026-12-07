@@ -126,7 +126,11 @@ async fn a_rejected_password_is_tried_once_and_then_left_alone_until_resumed() {
         assert_eq!(again.transition, None);
     }
     assert_eq!(mock.stats.connections.load(Ordering::SeqCst), connections);
-    assert_eq!(mock.stats.logins.load(Ordering::SeqCst), 0, "never accepted");
+    assert_eq!(
+        mock.stats.logins.load(Ordering::SeqCst),
+        0,
+        "never accepted"
+    );
 
     // After the credential is replaced and the router resumed, it recovers.
     let fixed = Lifecycle::new(config(mock.addr(), PASSWORD), Policy::default());
