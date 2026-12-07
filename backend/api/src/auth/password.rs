@@ -62,17 +62,34 @@ fn verify_blocking(stored_hash: &str, password: &str) -> bool {
     }
 }
 
+/// Pending hashing requests allowed per worker (running plus waiting).
+const QUEUE_PER_WORKER: usize = 8;
+/// Longest a request waits for a hashing worker before being refused.
+const MAX_QUEUE_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+
 /// Bounds concurrent hashing work across the process.
+///
+/// `workers` caps how many Argon2 computations run at once (CPU and memory).
+/// `queue` caps how many requests may be running or waiting; beyond that,
+/// requests are refused at once instead of piling up. A short burst of
+/// sign-ins waits briefly instead of failing. Both permits move into the
+/// blocking task, so a cancelled HTTP request cannot free a slot while its
+/// hash is still computing.
 #[derive(Clone)]
 pub struct PasswordHasherPool {
     permits: Arc<Semaphore>,
+    queue: Arc<Semaphore>,
 }
 
 impl PasswordHasherPool {
     pub fn new(concurrency: usize) -> Self {
+        // Compute the dummy hash before serving requests, not on the first
+        // unknown-account login.
         let _ = dummy_hash();
+        let workers = concurrency.max(1);
         Self {
-            permits: Arc::new(Semaphore::new(concurrency.max(1))),
+            permits: Arc::new(Semaphore::new(workers)),
+            queue: Arc::new(Semaphore::new(workers * QUEUE_PER_WORKER)),
         }
     }
 
@@ -80,13 +97,18 @@ impl PasswordHasherPool {
         &self,
         job: impl FnOnce() -> T + Send + 'static,
     ) -> ApiResult<T> {
-        let permit = self
-            .permits
+        let queued = self
+            .queue
             .clone()
             .try_acquire_owned()
             .map_err(|_| ApiError::RateLimited)?;
+        let permit = tokio::time::timeout(MAX_QUEUE_WAIT, self.permits.clone().acquire_owned())
+            .await
+            .map_err(|_| ApiError::RateLimited)?
+            .map_err(|_| ApiError::Internal("hasher closed".into()))?;
         tokio::task::spawn_blocking(move || {
             let _permit = permit;
+            let _queued = queued;
             job()
         })
         .await
@@ -120,7 +142,7 @@ mod tests {
         let pool = PasswordHasherPool::new(1);
         let worker = pool.clone();
         let (started_tx, started_rx) = tokio::sync::oneshot::channel();
-        let (finish_tx, finish_rx) = std::sync::mpsc::channel();
+        let (finish_tx, finish_rx) = std::sync::mpsc::channel::<()>();
         let task = tokio::spawn(async move {
             worker
                 .run_blocking(move || {
@@ -133,19 +155,62 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
+        // Cancel the HTTP-side future while the blocking job is still running.
         task.abort();
         let _ = task.await;
-        let rejected = matches!(pool.run_blocking(|| ()).await, Err(ApiError::RateLimited));
-        finish_tx.send(()).unwrap();
-        assert!(rejected);
-        let permit = tokio::time::timeout(
-            std::time::Duration::from_secs(5),
-            pool.permits.clone().acquire_owned(),
+        // The worker slot must still be taken: a new job waits instead of starting.
+        let waited = tokio::time::timeout(
+            std::time::Duration::from_millis(200),
+            pool.run_blocking(|| ()),
         )
-        .await
-        .unwrap()
-        .unwrap();
-        drop(permit);
+        .await;
+        assert!(
+            waited.is_err(),
+            "a cancelled request released its worker slot early"
+        );
+        finish_tx.send(()).unwrap();
+        // Once the job really finishes, work proceeds again.
+        tokio::time::timeout(std::time::Duration::from_secs(5), pool.run_blocking(|| ()))
+            .await
+            .unwrap()
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn full_queue_is_refused_immediately() {
+        let pool = PasswordHasherPool::new(1);
+        let (finish_tx, finish_rx) = std::sync::mpsc::channel::<()>();
+        let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+        let running = {
+            let pool = pool.clone();
+            tokio::spawn(async move {
+                pool.run_blocking(move || {
+                    let _ = started_tx.send(());
+                    let _ = finish_rx.recv();
+                })
+                .await
+            })
+        };
+        started_rx.await.unwrap();
+        // Fill the rest of the queue with waiters.
+        let mut waiters = Vec::new();
+        for _ in 1..QUEUE_PER_WORKER {
+            let pool = pool.clone();
+            waiters.push(tokio::spawn(async move { pool.run_blocking(|| ()).await }));
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        let started = std::time::Instant::now();
+        let refused = pool.run_blocking(|| ()).await;
+        assert!(matches!(refused, Err(ApiError::RateLimited)));
+        assert!(
+            started.elapsed() < std::time::Duration::from_millis(100),
+            "refusal must not wait"
+        );
+        finish_tx.send(()).unwrap();
+        running.await.unwrap().unwrap();
+        for waiter in waiters {
+            waiter.await.unwrap().unwrap();
+        }
     }
 
     #[test]
