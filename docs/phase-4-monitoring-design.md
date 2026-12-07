@@ -85,5 +85,29 @@ Lab test compares baseline router CPU with polling enabled; target
 average increase under 2 percentage points, not a measured claim.
 Validate smallest target hardware and RouterOS versions, including
 interface field compatibility. Tune defaults from evidence.
+
+### Physical hardware acceptance protocol
+
+Use an approved isolated lab with at least a low-end hEX RB750Gr3
+and a larger router, representative supported RouterOS versions, and
+repeatable idle and traffic-loaded workloads. For each workload,
+compare baseline (polling disabled) with normal and low-resource
+schedules, using alternating matched runs of at least 30 minutes
+after warm-up, three repeats where practical. Measure router CPU
+(mean and p95), free memory, throughput, packet loss, forwarding
+latency, API response sizes, command counts and timeouts using the
+same independent measurement method in every run. Include the cost
+of the measurement itself in the baseline. Record model, firmware,
+traffic mix, interface count and collector version, not credentials.
+Exercise 512-interface and 256-KiB limits with mocks first; validate
+actual field support and response bounds on hardware. Compare a
+disconnected or overloaded device with healthy peers to confirm
+backoff and fairness. A model passes only if the mean CPU increase
+is below 2 percentage points and there is no material forwarding
+regression or resource pressure; establish workload-specific limits
+before activation. If a model fails, lengthen intervals, narrow
+fields or disable that metric, then rerun. Publish measured results
+and approve per-model defaults before deployment; no hardware result
+is claimed yet.
 No schema or code until this design is approved; no live poll until
 the separately approved lab, executor and firewall activation gates.
