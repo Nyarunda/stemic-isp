@@ -1,0 +1,570 @@
+//! Service setup and service plans. Database writes only: a plan describes
+//! what an ISP sells; it never contacts a router or charges anyone. Prices
+//! are integer minor units (KES cents).
+
+use axum::extract::{Path, State};
+use axum::http::StatusCode;
+use axum::Json;
+use isp_domain::Permission;
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+use sqlx::PgConnection;
+use time::OffsetDateTime;
+use uuid::Uuid;
+
+use crate::audit::{self, AuditEvent, Outcome};
+use crate::auth::{self, AuthContext, ClientMeta};
+use crate::db;
+use crate::error::{ApiError, ApiResult};
+use crate::state::AppState;
+
+// ----- service setup -----
+
+#[derive(Serialize, sqlx::FromRow)]
+pub struct ServicesView {
+    pub pppoe_enabled: bool,
+    pub hotspot_enabled: bool,
+}
+
+async fn load_services(conn: &mut PgConnection, tenant_id: Uuid) -> ApiResult<ServicesView> {
+    let row = sqlx::query_as::<_, ServicesView>(
+        "SELECT pppoe_enabled, hotspot_enabled FROM isp.service_settings WHERE tenant_id=$1",
+    )
+    .bind(tenant_id)
+    .fetch_optional(conn)
+    .await?;
+    // No row means the ISP has not run setup: nothing is enabled.
+    Ok(row.unwrap_or(ServicesView {
+        pppoe_enabled: false,
+        hotspot_enabled: false,
+    }))
+}
+
+pub async fn get_services(
+    State(state): State<AppState>,
+    ctx: AuthContext,
+) -> ApiResult<Json<ServicesView>> {
+    let tenant = ctx.require_tenant(Permission::TenantRead)?;
+    let mut tx = db::begin_scoped(&state.pool, &ctx.tenant_scope(tenant)).await?;
+    let view = load_services(&mut tx, tenant.tenant_id).await?;
+    tx.commit().await?;
+    Ok(Json(view))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ServicesRequest {
+    pub pppoe_enabled: bool,
+    pub hotspot_enabled: bool,
+}
+
+pub async fn put_services(
+    State(state): State<AppState>,
+    meta: ClientMeta,
+    ctx: AuthContext,
+    Json(request): Json<ServicesRequest>,
+) -> ApiResult<Json<ServicesView>> {
+    let tenant = ctx.require_tenant(Permission::TenantManage)?;
+    let mut tx = db::begin_scoped(&state.pool, &ctx.tenant_scope(tenant)).await?;
+    auth::revalidate_tenant_mutation(
+        &mut tx,
+        &ctx,
+        tenant.tenant_id,
+        Permission::TenantManage,
+        true,
+    )
+    .await?;
+    // Switching a service off hides its plans from sale; it deletes nothing.
+    let view = sqlx::query_as::<_, ServicesView>(
+        "INSERT INTO isp.service_settings (tenant_id, pppoe_enabled, hotspot_enabled, updated_by) \
+         VALUES ($1, $2, $3, $4) \
+         ON CONFLICT (tenant_id) DO UPDATE SET pppoe_enabled = EXCLUDED.pppoe_enabled, \
+             hotspot_enabled = EXCLUDED.hotspot_enabled, updated_by = EXCLUDED.updated_by, \
+             updated_at = now() \
+         RETURNING pppoe_enabled, hotspot_enabled",
+    )
+    .bind(tenant.tenant_id)
+    .bind(request.pppoe_enabled)
+    .bind(request.hotspot_enabled)
+    .bind(ctx.user_id)
+    .fetch_one(&mut *tx)
+    .await?;
+    audit::record(
+        &mut tx,
+        &AuditEvent::new("services.update", Outcome::Success)
+            .tenant(tenant.tenant_id)
+            .actor(ctx.user_id)
+            .ip(meta.ip.as_deref())
+            .details(json!({
+                "pppoe_enabled": view.pppoe_enabled,
+                "hotspot_enabled": view.hotspot_enabled
+            })),
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(Json(view))
+}
+
+// ----- plans -----
+
+#[derive(Serialize, sqlx::FromRow)]
+pub struct PlanView {
+    pub id: Uuid,
+    pub name: String,
+    pub kind: String,
+    pub price_minor: i64,
+    pub period_months: Option<i16>,
+    pub duration_minutes: Option<i32>,
+    pub down_kbps: i32,
+    pub up_kbps: i32,
+    pub data_cap_mb: Option<i32>,
+    pub fup_down_kbps: Option<i32>,
+    pub fup_up_kbps: Option<i32>,
+    pub grace_days: i16,
+    pub grace_down_kbps: Option<i32>,
+    pub grace_up_kbps: Option<i32>,
+    pub revision: i64,
+    #[serde(with = "time::serde::rfc3339::option")]
+    pub retired_at: Option<OffsetDateTime>,
+    #[serde(with = "time::serde::rfc3339")]
+    pub updated_at: OffsetDateTime,
+}
+
+const FIELDS: &str = "id, name, kind, price_minor, period_months, duration_minutes, down_kbps, \
+    up_kbps, data_cap_mb, fup_down_kbps, fup_up_kbps, grace_days, grace_down_kbps, grace_up_kbps, \
+    revision, retired_at, updated_at";
+
+/// The editable terms of a plan. The kind is chosen at creation and fixed.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Terms {
+    pub name: String,
+    pub price_minor: i64,
+    #[serde(default)]
+    pub period_months: Option<i16>,
+    #[serde(default)]
+    pub duration_minutes: Option<i32>,
+    pub down_kbps: i32,
+    pub up_kbps: i32,
+    #[serde(default)]
+    pub data_cap_mb: Option<i32>,
+    #[serde(default)]
+    pub fup_down_kbps: Option<i32>,
+    #[serde(default)]
+    pub fup_up_kbps: Option<i32>,
+    #[serde(default)]
+    pub grace_days: i16,
+    #[serde(default)]
+    pub grace_down_kbps: Option<i32>,
+    #[serde(default)]
+    pub grace_up_kbps: Option<i32>,
+}
+
+fn bad(message: &str) -> ApiError {
+    ApiError::BadRequest(message.into())
+}
+
+impl Terms {
+    /// Mirrors the database constraints so the message is specific.
+    pub fn validate(&self, kind: &str) -> ApiResult<()> {
+        let name = self.name.trim();
+        if name.is_empty() || name.chars().count() > 100 || name.chars().any(char::is_control) {
+            return Err(bad("plan name must be 1 to 100 characters"));
+        }
+        if !(0..=1_000_000_000).contains(&self.price_minor) {
+            return Err(bad("price is out of range"));
+        }
+        let speed = |value: i32| (64..=10_000_000).contains(&value);
+        if !speed(self.down_kbps) || !speed(self.up_kbps) {
+            return Err(bad("speeds must be between 64 kbps and 10 Gbps"));
+        }
+        match kind {
+            "pppoe" => {
+                if !self.period_months.is_some_and(|m| (1..=12).contains(&m)) {
+                    return Err(bad("a monthly plan needs a period of 1 to 12 months"));
+                }
+                if self.duration_minutes.is_some() {
+                    return Err(bad("a monthly plan has no hotspot duration"));
+                }
+            }
+            "hotspot" => {
+                if !self
+                    .duration_minutes
+                    .is_some_and(|m| (1..=525_600).contains(&m))
+                {
+                    return Err(bad(
+                        "a hotspot plan needs a duration of 1 minute to 365 days",
+                    ));
+                }
+                if self.period_months.is_some() {
+                    return Err(bad("a hotspot plan has no monthly period"));
+                }
+                if self.grace_days != 0
+                    || self.grace_down_kbps.is_some()
+                    || self.grace_up_kbps.is_some()
+                {
+                    return Err(bad("a hotspot plan has no grace period"));
+                }
+            }
+            _ => return Err(bad("kind must be pppoe or hotspot")),
+        }
+        if !(0..=30).contains(&self.grace_days) {
+            return Err(bad("grace period must be 0 to 30 days"));
+        }
+        if self
+            .data_cap_mb
+            .is_some_and(|cap| !(1..=100_000_000).contains(&cap))
+        {
+            return Err(bad("data cap is out of range"));
+        }
+        let lower =
+            |reduced: Option<i32>, normal: i32| reduced.is_some_and(|r| (64..normal).contains(&r));
+        match (self.data_cap_mb, self.fup_down_kbps, self.fup_up_kbps) {
+            (None, None, None) => {}
+            (Some(_), down, up) if lower(down, self.down_kbps) && lower(up, self.up_kbps) => {}
+            (Some(_), _, _) => {
+                return Err(bad(
+                    "after the data cap the speeds must be set, and lower than the plan speeds",
+                ))
+            }
+            _ => return Err(bad("set a data cap to use reduced speeds after it")),
+        }
+        match (self.grace_down_kbps, self.grace_up_kbps) {
+            (None, None) => {}
+            (down, up) if lower(down, self.down_kbps) && lower(up, self.up_kbps) => {}
+            _ => {
+                return Err(bad(
+                    "reduced grace speeds must be set for both directions, and lower than the plan speeds",
+                ))
+            }
+        }
+        Ok(())
+    }
+}
+
+pub async fn list(
+    State(state): State<AppState>,
+    ctx: AuthContext,
+) -> ApiResult<Json<Vec<PlanView>>> {
+    let tenant = ctx.require_tenant(Permission::PlansRead)?;
+    let mut tx = db::begin_scoped(&state.pool, &ctx.tenant_scope(tenant)).await?;
+    let rows = sqlx::query_as::<_, PlanView>(&format!(
+        "SELECT {FIELDS} FROM isp.service_plans WHERE tenant_id=$1 \
+         ORDER BY retired_at IS NOT NULL, lower(name), id LIMIT 500"
+    ))
+    .bind(tenant.tenant_id)
+    .fetch_all(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(Json(rows))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CreateRequest {
+    pub kind: String,
+    pub terms: Terms,
+}
+
+pub async fn create(
+    State(state): State<AppState>,
+    meta: ClientMeta,
+    ctx: AuthContext,
+    Json(request): Json<CreateRequest>,
+) -> ApiResult<(StatusCode, Json<PlanView>)> {
+    let tenant = ctx.require_tenant(Permission::PlansManage)?;
+    request.terms.validate(&request.kind)?;
+    let id = Uuid::new_v4();
+    let mut tx = db::begin_scoped(&state.pool, &ctx.tenant_scope(tenant)).await?;
+    auth::revalidate_tenant_mutation(
+        &mut tx,
+        &ctx,
+        tenant.tenant_id,
+        Permission::PlansManage,
+        true,
+    )
+    .await?;
+    let services = load_services(&mut tx, tenant.tenant_id).await?;
+    let enabled = if request.kind == "pppoe" {
+        services.pppoe_enabled
+    } else {
+        services.hotspot_enabled
+    };
+    if !enabled {
+        return Err(ApiError::Conflict(
+            "turn this service on in service setup before adding plans".into(),
+        ));
+    }
+    let t = &request.terms;
+    let row = sqlx::query_as::<_, PlanView>(&format!(
+        "INSERT INTO isp.service_plans (tenant_id, id, name, kind, price_minor, period_months, \
+             duration_minutes, down_kbps, up_kbps, data_cap_mb, fup_down_kbps, fup_up_kbps, \
+             grace_days, grace_down_kbps, grace_up_kbps, created_by) \
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16) RETURNING {FIELDS}"
+    ))
+    .bind(tenant.tenant_id)
+    .bind(id)
+    .bind(t.name.trim())
+    .bind(&request.kind)
+    .bind(t.price_minor)
+    .bind(t.period_months)
+    .bind(t.duration_minutes)
+    .bind(t.down_kbps)
+    .bind(t.up_kbps)
+    .bind(t.data_cap_mb)
+    .bind(t.fup_down_kbps)
+    .bind(t.fup_up_kbps)
+    .bind(t.grace_days)
+    .bind(t.grace_down_kbps)
+    .bind(t.grace_up_kbps)
+    .bind(ctx.user_id)
+    .fetch_one(&mut *tx)
+    .await?;
+    audit::record(
+        &mut tx,
+        &AuditEvent::new("plans.create", Outcome::Success)
+            .tenant(tenant.tenant_id)
+            .actor(ctx.user_id)
+            .target("plan", id)
+            .ip(meta.ip.as_deref())
+            .details(json!({ "kind": request.kind })),
+    )
+    .await?;
+    tx.commit().await?;
+    Ok((StatusCode::CREATED, Json(row)))
+}
+
+/// Locks the plan and returns its kind; refuses a stale revision or a plan
+/// that was retired.
+async fn require_current(
+    conn: &mut PgConnection,
+    tenant_id: Uuid,
+    id: Uuid,
+    revision: i64,
+) -> ApiResult<String> {
+    let current: Option<(i64, Option<OffsetDateTime>, String)> = sqlx::query_as(
+        "SELECT revision, retired_at, kind FROM isp.service_plans \
+         WHERE tenant_id=$1 AND id=$2 FOR UPDATE",
+    )
+    .bind(tenant_id)
+    .bind(id)
+    .fetch_optional(conn)
+    .await?;
+    let (actual, retired, kind) = current.ok_or(ApiError::NotFound)?;
+    if actual != revision || retired.is_some() {
+        return Err(ApiError::Conflict(
+            "plan changed or retired; refresh the list".into(),
+        ));
+    }
+    Ok(kind)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UpdateRequest {
+    pub revision: i64,
+    pub terms: Terms,
+}
+
+pub async fn update(
+    State(state): State<AppState>,
+    meta: ClientMeta,
+    ctx: AuthContext,
+    Path(id): Path<Uuid>,
+    Json(request): Json<UpdateRequest>,
+) -> ApiResult<Json<PlanView>> {
+    let tenant = ctx.require_tenant(Permission::PlansManage)?;
+    let mut tx = db::begin_scoped(&state.pool, &ctx.tenant_scope(tenant)).await?;
+    auth::revalidate_tenant_mutation(
+        &mut tx,
+        &ctx,
+        tenant.tenant_id,
+        Permission::PlansManage,
+        true,
+    )
+    .await?;
+    let kind = require_current(&mut tx, tenant.tenant_id, id, request.revision).await?;
+    request.terms.validate(&kind)?;
+    let t = &request.terms;
+    let row = sqlx::query_as::<_, PlanView>(&format!(
+        "UPDATE isp.service_plans SET name=$3, price_minor=$4, period_months=$5, \
+             duration_minutes=$6, down_kbps=$7, up_kbps=$8, data_cap_mb=$9, fup_down_kbps=$10, \
+             fup_up_kbps=$11, grace_days=$12, grace_down_kbps=$13, grace_up_kbps=$14, \
+             revision=revision+1, updated_at=now() \
+         WHERE tenant_id=$1 AND id=$2 RETURNING {FIELDS}"
+    ))
+    .bind(tenant.tenant_id)
+    .bind(id)
+    .bind(t.name.trim())
+    .bind(t.price_minor)
+    .bind(t.period_months)
+    .bind(t.duration_minutes)
+    .bind(t.down_kbps)
+    .bind(t.up_kbps)
+    .bind(t.data_cap_mb)
+    .bind(t.fup_down_kbps)
+    .bind(t.fup_up_kbps)
+    .bind(t.grace_days)
+    .bind(t.grace_down_kbps)
+    .bind(t.grace_up_kbps)
+    .fetch_one(&mut *tx)
+    .await?;
+    audit::record(
+        &mut tx,
+        &AuditEvent::new("plans.update", Outcome::Success)
+            .tenant(tenant.tenant_id)
+            .actor(ctx.user_id)
+            .target("plan", id)
+            .ip(meta.ip.as_deref())
+            .details(json!({ "revision": row.revision })),
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(Json(row))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RetireRequest {
+    pub revision: i64,
+}
+
+pub async fn retire(
+    State(state): State<AppState>,
+    meta: ClientMeta,
+    ctx: AuthContext,
+    Path(id): Path<Uuid>,
+    Json(request): Json<RetireRequest>,
+) -> ApiResult<Json<PlanView>> {
+    let tenant = ctx.require_tenant(Permission::PlansManage)?;
+    let mut tx = db::begin_scoped(&state.pool, &ctx.tenant_scope(tenant)).await?;
+    auth::revalidate_tenant_mutation(
+        &mut tx,
+        &ctx,
+        tenant.tenant_id,
+        Permission::PlansManage,
+        true,
+    )
+    .await?;
+    require_current(&mut tx, tenant.tenant_id, id, request.revision).await?;
+    let row = sqlx::query_as::<_, PlanView>(&format!(
+        "UPDATE isp.service_plans SET retired_at=now(), revision=revision+1, updated_at=now() \
+         WHERE tenant_id=$1 AND id=$2 RETURNING {FIELDS}"
+    ))
+    .bind(tenant.tenant_id)
+    .bind(id)
+    .fetch_one(&mut *tx)
+    .await?;
+    audit::record(
+        &mut tx,
+        &AuditEvent::new("plans.retire", Outcome::Success)
+            .tenant(tenant.tenant_id)
+            .actor(ctx.user_id)
+            .target("plan", id)
+            .ip(meta.ip.as_deref()),
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(Json(row))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn monthly() -> Terms {
+        Terms {
+            name: "Home 5 Mbps".into(),
+            price_minor: 150_000,
+            period_months: Some(1),
+            duration_minutes: None,
+            down_kbps: 5_000,
+            up_kbps: 2_000,
+            data_cap_mb: None,
+            fup_down_kbps: None,
+            fup_up_kbps: None,
+            grace_days: 3,
+            grace_down_kbps: None,
+            grace_up_kbps: None,
+        }
+    }
+
+    fn hotspot() -> Terms {
+        Terms {
+            name: "1 hour".into(),
+            price_minor: 2_000,
+            period_months: None,
+            duration_minutes: Some(60),
+            grace_days: 0,
+            ..monthly()
+        }
+    }
+
+    #[test]
+    fn valid_plans_pass() {
+        assert!(monthly().validate("pppoe").is_ok());
+        assert!(hotspot().validate("hotspot").is_ok());
+    }
+
+    #[test]
+    fn kinds_do_not_mix_fields() {
+        assert!(hotspot().validate("pppoe").is_err());
+        assert!(monthly().validate("hotspot").is_err());
+        let mut both = monthly();
+        both.duration_minutes = Some(30);
+        assert!(both.validate("pppoe").is_err());
+        let mut grace = hotspot();
+        grace.grace_days = 1;
+        assert!(grace.validate("hotspot").is_err());
+        assert!(monthly().validate("dialup").is_err());
+    }
+
+    #[test]
+    fn money_and_speed_limits() {
+        let mut plan = monthly();
+        plan.price_minor = -1;
+        assert!(plan.validate("pppoe").is_err());
+        let mut plan = monthly();
+        plan.down_kbps = 63;
+        assert!(plan.validate("pppoe").is_err());
+        let mut plan = monthly();
+        plan.name = "  ".into();
+        assert!(plan.validate("pppoe").is_err());
+        let mut plan = monthly();
+        plan.period_months = Some(13);
+        assert!(plan.validate("pppoe").is_err());
+        let mut plan = monthly();
+        plan.grace_days = 31;
+        assert!(plan.validate("pppoe").is_err());
+    }
+
+    #[test]
+    fn fair_use_needs_a_cap_and_lower_speeds() {
+        let mut plan = monthly();
+        plan.data_cap_mb = Some(100_000);
+        assert!(
+            plan.validate("pppoe").is_err(),
+            "cap without reduced speeds"
+        );
+        plan.fup_down_kbps = Some(1_000);
+        plan.fup_up_kbps = Some(500);
+        assert!(plan.validate("pppoe").is_ok());
+        plan.fup_down_kbps = Some(5_000);
+        assert!(plan.validate("pppoe").is_err(), "not lower than the plan");
+        let mut orphan = monthly();
+        orphan.fup_down_kbps = Some(1_000);
+        orphan.fup_up_kbps = Some(500);
+        assert!(orphan.validate("pppoe").is_err(), "speeds without a cap");
+    }
+
+    #[test]
+    fn grace_speed_is_both_directions_and_lower() {
+        let mut plan = monthly();
+        plan.grace_down_kbps = Some(1_000);
+        assert!(plan.validate("pppoe").is_err());
+        plan.grace_up_kbps = Some(500);
+        assert!(plan.validate("pppoe").is_ok());
+        plan.grace_up_kbps = Some(2_000);
+        assert!(plan.validate("pppoe").is_err());
+    }
+}
