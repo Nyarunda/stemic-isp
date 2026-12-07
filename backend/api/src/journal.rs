@@ -127,7 +127,9 @@ pub async fn post(
 ) -> ApiResult<Posted> {
     validate(entry)?;
     if reverses.is_none() && entry.idempotency_key.starts_with("reversal:") {
-        return Err(ApiError::BadRequest("reserved journal key namespace".into()));
+        return Err(ApiError::BadRequest(
+            "reserved journal key namespace".into(),
+        ));
     }
     let total_minor = checked_total(entry)?;
     let request_fingerprint = fingerprint(entry, reverses)?;

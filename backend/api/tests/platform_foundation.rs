@@ -118,9 +118,13 @@ async fn sign_in_sessions_mfa_and_lockout() {
     );
     let replay = totp::code_for(&secret, enrollment_time).unwrap();
     assert_eq!(
-        app.post("/api/auth/mfa/verify", Some(&cookie), json!({"code":replay}))
-            .await
-            .status,
+        app.post(
+            "/api/auth/mfa/verify",
+            Some(&cookie),
+            json!({"code":replay})
+        )
+        .await
+        .status,
         StatusCode::UNAUTHORIZED
     );
     let code = totp::code_for(
@@ -165,9 +169,13 @@ async fn sign_in_sessions_mfa_and_lockout() {
     for _ in 0..5 {
         let pending = app.login(&admin, PASSWORD).await.cookie().unwrap();
         assert_eq!(
-            app.post("/api/auth/mfa/verify", Some(&pending), json!({"code":"bad"}))
-                .await
-                .status,
+            app.post(
+                "/api/auth/mfa/verify",
+                Some(&pending),
+                json!({"code":"bad"})
+            )
+            .await
+            .status,
             StatusCode::UNAUTHORIZED
         );
     }
@@ -751,8 +759,18 @@ async fn concurrent_owner_changes_keep_an_owner() {
     let a_path = format!("/api/users/{a_id}");
     let b_path = format!("/api/users/{b_id}");
     let (ab, ba) = tokio::join!(
-        app.call(Method::PATCH, &b_path, Some(&a), Some(json!({"role":"viewer"}))),
-        app.call(Method::PATCH, &a_path, Some(&b), Some(json!({"role":"viewer"})))
+        app.call(
+            Method::PATCH,
+            &b_path,
+            Some(&a),
+            Some(json!({"role":"viewer"}))
+        ),
+        app.call(
+            Method::PATCH,
+            &a_path,
+            Some(&b),
+            Some(json!({"role":"viewer"}))
+        )
     );
     assert!(!(ab.status.is_success() && ba.status.is_success()));
     let mut tx = begin_scoped(
@@ -767,12 +785,14 @@ async fn concurrent_owner_changes_keep_an_owner() {
     let owners: i64 = sqlx::query_scalar("SELECT count(*) FROM isp.memberships WHERE tenant_id=$1 AND role_key='owner' AND status='active'")
         .bind(tenant).fetch_one(&mut *tx).await.unwrap();
     assert!(owners >= 1);
-    let result = sqlx::query(
-        "UPDATE isp.users SET password_hash = '$argon2id$invalid' WHERE id = $1::uuid",
-    )
-    .bind(&a_id)
-    .execute(&mut *tx)
-    .await;
-    assert!(result.is_err(), "runtime must not change global credential hashes");
+    let result =
+        sqlx::query("UPDATE isp.users SET password_hash = '$argon2id$invalid' WHERE id = $1::uuid")
+            .bind(&a_id)
+            .execute(&mut *tx)
+            .await;
+    assert!(
+        result.is_err(),
+        "runtime must not change global credential hashes"
+    );
     tx.rollback().await.unwrap();
 }
