@@ -132,6 +132,17 @@ pub async fn replace(
     if !load_router(&mut tx, tenant.tenant_id, router).await? {
         return Err(ApiError::Conflict("router is retired".into()));
     }
+    // Bound each tenant's lifetime allocation budget; address reclamation
+    // requires an executor that can prove old routes and peers are absent.
+    let allocations: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM isp.wireguard_peers WHERE tenant_id=$1",
+    )
+    .bind(tenant.tenant_id)
+    .fetch_one(&mut *tx)
+    .await?;
+    if allocations >= 1024 {
+        return Err(ApiError::Conflict("tenant tunnel allocation budget exhausted".into()));
+    }
     let previous = load_peer(&mut tx, tenant.tenant_id, router).await?;
     if previous.as_ref().map(|p| p.id) != request.expected_peer_id {
         return Err(ApiError::Conflict("peer changed; refresh".into()));
