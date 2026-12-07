@@ -1,11 +1,13 @@
 //! Lab-only dry-run lock and ownership policy.
-//! An isolated host lock adapter exists on Linux but is not wired into the run.
-//! No real database, process, socket or network adapter exists.
+//! Linux lock-only adapters are available but not wired into the executable.
+//! No interface observation, process or router network adapter exists.
 //! This crate cannot apply a WireGuard change or open a router connection.
 #![forbid(unsafe_code)]
 
 #[cfg(target_os = "linux")]
 pub mod host_lock;
+#[cfg(target_os = "linux")]
+pub mod postgres_lock;
 
 use std::time::Duration;
 
@@ -13,13 +15,18 @@ use isp_domain::wireguard::{reconcile, DesiredPeer, PublicKey};
 
 /// Installation-wide, reserved advisory lock key. A real adapter must use
 /// a dedicated, pinned PostgreSQL session, never a pooled connection.
-pub const GATEWAY_LOCK_KEY: i64 = 0x5354_5747_0000_0001;
+pub const GATEWAY_LOCK_KEY: (i32, i32) = (0x5354_5747, 1);
 pub const HOST_LOCK_NAME: &str = "isp-wg-agent.lock";
 pub const CALL_DEADLINE: Duration = Duration::from_secs(5);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AgentError {
     HostBusy,
+    HostInvalid,
+    DatabaseUnavailable,
+    DatabaseNotPrimary,
+    InvalidCredentials,
+    CleanupUncertain,
     DatabaseBusy,
     LockLost,
     Timeout,
@@ -30,33 +37,39 @@ pub enum AgentError {
     Stopped,
 }
 
-/// A guard owns its original lock until dropped. Verification must not
-/// reconnect, reopen or reacquire the lock. Adapter methods must finish
-/// within the deadline or return Timeout and terminate any in-flight work.
+/// Verification never reconnects or reacquires. A cancelled or failed
+/// verification cannot authorize another operation.
+#[allow(async_fn_in_trait)]
 pub trait Lease {
-    fn verify(&mut self, deadline: Duration) -> Result<(), AgentError>;
+    async fn verify(&mut self, deadline: Duration) -> Result<(), AgentError>;
 }
 
-/// No mutating operation exists in this interface. The real host/DB adapter
-/// is a separate increment, gated by lab approval. Lock guards must release
-/// their own resources on Drop, including on partial acquisition failure.
+/// Normal cleanup is explicit; Drop is only a fail-closed fallback.
+#[allow(async_fn_in_trait)]
+pub trait DatabaseLease: Lease {
+    async fn release(self, deadline: Duration) -> Result<(), AgentError>;
+}
+
+/// No mutating operation exists. Implementations that spawn work must
+/// retain the host guard until the connection-owning task has terminated.
+#[allow(async_fn_in_trait)]
 pub trait LockBackend {
     type HostLease: Lease;
-    type DatabaseLease: Lease;
+    type DatabaseLease: DatabaseLease;
 
-    fn try_host_lock(
+    async fn try_host_lock(
         &mut self,
         name: &'static str,
         deadline: Duration,
     ) -> Result<Self::HostLease, AgentError>;
 
-    fn try_database_lock(
+    async fn try_database_lock(
         &mut self,
-        key: i64,
+        key: (i32, i32),
         deadline: Duration,
     ) -> Result<Self::DatabaseLease, AgentError>;
 
-    fn observe_interface(
+    async fn observe_interface(
         &mut self,
         name: &str,
         deadline: Duration,
@@ -183,9 +196,9 @@ impl Operation {
     }
 }
 
-/// A run holds both original guards. Field order releases the DB guard
-/// before the host guard on Drop. No automatic reacquisition is possible.
-/// A failed check permanently stops this run; only a new run can retry.
+/// Owns both original guards. Failed or cancelled checks stop the run.
+/// The real backend additionally retains a host guard inside the DB task
+/// so cancellation cannot drop the last host descriptor too early.
 pub struct DryRun<B: LockBackend> {
     database: B::DatabaseLease,
     host: B::HostLease,
@@ -195,9 +208,9 @@ pub struct DryRun<B: LockBackend> {
 }
 
 impl<B: LockBackend> DryRun<B> {
-    pub fn start(mut backend: B, ownership: OwnershipRecord) -> Result<Self, AgentError> {
-        let host = backend.try_host_lock(HOST_LOCK_NAME, CALL_DEADLINE)?;
-        let database = backend.try_database_lock(GATEWAY_LOCK_KEY, CALL_DEADLINE)?;
+    pub async fn start(mut backend: B, ownership: OwnershipRecord) -> Result<Self, AgentError> {
+        let host = backend.try_host_lock(HOST_LOCK_NAME, CALL_DEADLINE).await?;
+        let database = backend.try_database_lock(GATEWAY_LOCK_KEY, CALL_DEADLINE).await?;
         let mut run = Self {
             database,
             host,
@@ -205,35 +218,44 @@ impl<B: LockBackend> DryRun<B> {
             ownership,
             stopped: false,
         };
-        run.check()?;
+        if let Err(error) = run.check().await {
+            run.shutdown().await?;
+            return Err(error);
+        }
         Ok(run)
     }
 
-    fn check(&mut self) -> Result<(), AgentError> {
+    async fn check(&mut self) -> Result<(), AgentError> {
         if self.stopped {
             return Err(AgentError::Stopped);
         }
-        let result = (|| {
-            self.host.verify(CALL_DEADLINE)?;
-            self.database.verify(CALL_DEADLINE)?;
-            let observed = self
-                .backend
-                .observe_interface(&self.ownership.name, CALL_DEADLINE)?;
-            self.ownership.verify(&observed)?;
-            // Observation may have consumed time or lost the DB session.
-            self.host.verify(CALL_DEADLINE)?;
-            self.database.verify(CALL_DEADLINE)
-        })();
-        if result.is_err() {
-            self.stopped = true;
-        }
-        result
+        // Also covers cancellation while any of the awaits is pending.
+        self.stopped = true;
+        self.host.verify(CALL_DEADLINE).await?;
+        self.database.verify(CALL_DEADLINE).await?;
+        let observed = self
+            .backend
+            .observe_interface(&self.ownership.name, CALL_DEADLINE)
+            .await?;
+        self.ownership.verify(&observed)?;
+        self.host.verify(CALL_DEADLINE).await?;
+        self.database.verify(CALL_DEADLINE).await?;
+        self.stopped = false;
+        Ok(())
     }
 
     /// Returns a redacted preview only; there is no apply or command method.
-    pub fn preview(&mut self, operation: &Operation) -> Result<DryRunSummary, AgentError> {
-        self.check()?;
+    pub async fn preview(&mut self, operation: &Operation) -> Result<DryRunSummary, AgentError> {
+        self.check().await?;
         Ok(operation.summary())
+    }
+
+    /// Consuming shutdown releases the original DB session before the host.
+    pub async fn shutdown(self) -> Result<(), AgentError> {
+        let Self { database, host, .. } = self;
+        let result = database.release(CALL_DEADLINE).await;
+        drop(host);
+        result
     }
 }
 
@@ -275,7 +297,7 @@ mod tests {
     }
 
     impl Lease for Guard {
-        fn verify(&mut self, deadline: Duration) -> Result<(), AgentError> {
+        async fn verify(&mut self, deadline: Duration) -> Result<(), AgentError> {
             assert_eq!(deadline, CALL_DEADLINE);
             let state = self.state.borrow();
             let held = if self.host {
@@ -288,6 +310,14 @@ mod tests {
             } else {
                 Err(AgentError::LockLost)
             }
+        }
+    }
+
+    impl DatabaseLease for Guard {
+        async fn release(self, deadline: Duration) -> Result<(), AgentError> {
+            assert_eq!(deadline, CALL_DEADLINE);
+            drop(self);
+            Ok(())
         }
     }
 
@@ -306,7 +336,7 @@ mod tests {
         type HostLease = Guard;
         type DatabaseLease = Guard;
 
-        fn try_host_lock(
+        async fn try_host_lock(
             &mut self,
             name: &'static str,
             deadline: Duration,
@@ -324,7 +354,7 @@ mod tests {
             })
         }
 
-        fn try_database_lock(&mut self, key: i64, deadline: Duration) -> Result<Guard, AgentError> {
+        async fn try_database_lock(&mut self, key: (i32, i32), deadline: Duration) -> Result<Guard, AgentError> {
             assert_eq!(key, GATEWAY_LOCK_KEY);
             assert_eq!(deadline, CALL_DEADLINE);
             let mut state = self.0.borrow_mut();
@@ -342,7 +372,7 @@ mod tests {
             })
         }
 
-        fn observe_interface(
+        async fn observe_interface(
             &mut self,
             name: &str,
             deadline: Duration,
@@ -389,47 +419,47 @@ mod tests {
         record
     }
 
-    fn start(mock: Mock) -> DryRun<Mock> {
-        let Ok(run) = DryRun::start(mock, record()) else {
+    async fn start(mock: Mock) -> DryRun<Mock> {
+        let Ok(run) = DryRun::start(mock, record()).await else {
             panic!("mock start failed");
         };
         run
     }
 
-    #[test]
-    fn second_process_is_refused_and_drop_releases_both_guards() {
+    #[tokio::test]
+    async fn second_process_is_refused_and_shutdown_releases_both_guards() {
         let mock = Mock::default();
-        let run = start(mock.clone());
+        let run = start(mock.clone()).await;
         assert!(matches!(
-            DryRun::start(mock.clone(), record()),
+            DryRun::start(mock.clone(), record()).await,
             Err(AgentError::HostBusy)
         ));
         assert!(mock.0.borrow().db_held);
-        drop(run);
+        assert_eq!(run.shutdown().await, Ok(()));
         assert!(!mock.0.borrow().host_held);
         assert!(!mock.0.borrow().db_held);
-        let _next = start(mock);
+        let _next = start(mock).await;
     }
 
-    #[test]
-    fn partial_lock_acquisition_releases_host_guard() {
+    #[tokio::test]
+    async fn partial_lock_acquisition_releases_host_guard() {
         for error in [AgentError::DatabaseBusy, AgentError::Timeout] {
             let mock = Mock::default();
             mock.0.borrow_mut().db_failure = Some(error);
             assert!(matches!(
-                DryRun::start(mock.clone(), record()),
+                DryRun::start(mock.clone(), record()).await,
                 Err(e) if e == error
             ));
             assert!(!mock.0.borrow().host_held);
             assert!(!mock.0.borrow().db_held);
             assert_eq!(mock.0.borrow().observations, 0);
             mock.0.borrow_mut().db_failure = None;
-            let _retry = start(mock);
+            let _retry = start(mock).await;
         }
     }
 
-    #[test]
-    fn ownership_refuses_every_foreign_identity_component() {
+    #[tokio::test]
+    async fn ownership_refuses_every_foreign_identity_component() {
         for mutate in [
             (|s: &mut State| s.foreign_kind = true) as fn(&mut State),
             |s| s.foreign_name = true,
@@ -440,7 +470,7 @@ mod tests {
             let mock = Mock::default();
             mutate(&mut mock.0.borrow_mut());
             assert!(matches!(
-                DryRun::start(mock.clone(), record()),
+                DryRun::start(mock.clone(), record()).await,
                 Err(AgentError::ForeignInterface)
             ));
             assert!(!mock.0.borrow().host_held);
@@ -448,18 +478,18 @@ mod tests {
         }
     }
 
-    #[test]
-    fn wrong_kind_or_key_during_run_is_foreign_and_stops_preview() {
+    #[tokio::test]
+    async fn wrong_kind_or_key_during_run_is_foreign_and_stops_preview() {
         for change_key in [false, true] {
             let mock = Mock::default();
-            let mut run = start(mock.clone());
+            let mut run = start(mock.clone()).await;
             {
                 let mut state = mock.0.borrow_mut();
                 state.foreign_kind = !change_key;
                 state.foreign_key = change_key;
             }
             assert_eq!(
-                run.preview(&Operation::show()),
+                run.preview(&Operation::show()).await,
                 Err(AgentError::ForeignInterface)
             );
             {
@@ -467,13 +497,13 @@ mod tests {
                 state.foreign_kind = false;
                 state.foreign_key = false;
             }
-            assert_eq!(run.preview(&Operation::show()), Err(AgentError::Stopped));
+            assert_eq!(run.preview(&Operation::show()).await, Err(AgentError::Stopped));
             assert_eq!(mock.0.borrow().observations, 2);
         }
     }
 
-    #[test]
-    fn invalid_record_is_rejected() {
+    #[tokio::test]
+    async fn invalid_record_is_rejected() {
         for (name, ns, index, key) in [
             ("eth0", NS, 7, [1; 32]),
             ("wg-../x", NS, 7, [1; 32]),
@@ -487,53 +517,53 @@ mod tests {
         }
     }
 
-    #[test]
-    fn lost_lock_stops_permanently_without_reacquisition() {
+    #[tokio::test]
+    async fn lost_lock_stops_permanently_without_reacquisition() {
         for lose_host in [true, false] {
             let mock = Mock::default();
-            let mut run = start(mock.clone());
+            let mut run = start(mock.clone()).await;
             {
                 let mut state = mock.0.borrow_mut();
                 state.host_lost = lose_host;
                 state.db_lost = !lose_host;
             }
-            assert_eq!(run.preview(&Operation::show()), Err(AgentError::LockLost));
+            assert_eq!(run.preview(&Operation::show()).await, Err(AgentError::LockLost));
             {
                 let mut state = mock.0.borrow_mut();
                 state.host_lost = false;
                 state.db_lost = false;
             }
-            assert_eq!(run.preview(&Operation::show()), Err(AgentError::Stopped));
+            assert_eq!(run.preview(&Operation::show()).await, Err(AgentError::Stopped));
             assert_eq!(mock.0.borrow().observations, 1);
         }
     }
 
-    #[test]
-    fn lock_lost_during_observation_blocks_preview() {
+    #[tokio::test]
+    async fn lock_lost_during_observation_blocks_preview() {
         let mock = Mock::default();
-        let mut run = start(mock.clone());
+        let mut run = start(mock.clone()).await;
         mock.0.borrow_mut().lose_db_during_observation = true;
-        assert_eq!(run.preview(&Operation::show()), Err(AgentError::LockLost));
-        assert_eq!(run.preview(&Operation::show()), Err(AgentError::Stopped));
+        assert_eq!(run.preview(&Operation::show()).await, Err(AgentError::LockLost));
+        assert_eq!(run.preview(&Operation::show()).await, Err(AgentError::Stopped));
     }
 
-    #[test]
-    fn timeout_or_partial_observation_failure_stops_run() {
+    #[tokio::test]
+    async fn timeout_or_partial_observation_failure_stops_run() {
         for error in [AgentError::Timeout, AgentError::ObservationFailed] {
             let mock = Mock::default();
-            let mut run = start(mock.clone());
-            assert_eq!(run.preview(&Operation::show()), Ok(DryRunSummary::Show));
+            let mut run = start(mock.clone()).await;
+            assert_eq!(run.preview(&Operation::show()).await, Ok(DryRunSummary::Show));
             mock.0.borrow_mut().observation_failure = Some(error);
-            assert_eq!(run.preview(&Operation::show()), Err(error));
+            assert_eq!(run.preview(&Operation::show()).await, Err(error));
             mock.0.borrow_mut().observation_failure = None;
-            assert_eq!(run.preview(&Operation::show()), Err(AgentError::Stopped));
+            assert_eq!(run.preview(&Operation::show()).await, Err(AgentError::Stopped));
         }
     }
 
-    #[test]
-    fn preview_rechecks_identity_and_emits_only_redacted_summary() {
+    #[tokio::test]
+    async fn preview_rechecks_identity_and_emits_only_redacted_summary() {
         let mock = Mock::default();
-        let mut run = start(mock.clone());
+        let mut run = start(mock.clone()).await;
         let Ok(add) = Operation::add(DesiredPeer {
             public_key: [2; 32],
             tunnel_ip: Ipv4Addr::new(100, 96, 0, 2),
@@ -543,8 +573,8 @@ mod tests {
         let Ok(remove) = Operation::remove([2; 32]) else {
             panic!("valid key rejected");
         };
-        assert_eq!(run.preview(&add), Ok(DryRunSummary::AddOne));
-        assert_eq!(run.preview(&remove), Ok(DryRunSummary::RemoveOne));
+        assert_eq!(run.preview(&add).await, Ok(DryRunSummary::AddOne));
+        assert_eq!(run.preview(&remove).await, Ok(DryRunSummary::RemoveOne));
         assert!(matches!(
             Operation::add(DesiredPeer {
                 public_key: [2; 32],
@@ -557,7 +587,7 @@ mod tests {
             Err(AgentError::InvalidOperation)
         ));
         mock.0.borrow_mut().foreign_index = true;
-        assert_eq!(run.preview(&add), Err(AgentError::ForeignInterface));
-        assert_eq!(run.preview(&remove), Err(AgentError::Stopped));
+        assert_eq!(run.preview(&add).await, Err(AgentError::ForeignInterface));
+        assert_eq!(run.preview(&remove).await, Err(AgentError::Stopped));
     }
 }
