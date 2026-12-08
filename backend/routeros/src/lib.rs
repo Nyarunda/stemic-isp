@@ -32,6 +32,7 @@ pub mod connection;
 pub mod error;
 pub mod lifecycle;
 pub mod reachability;
+pub mod readonly;
 pub mod response;
 pub mod rest;
 pub mod tls;
