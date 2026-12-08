@@ -343,8 +343,13 @@ pub async fn reverse_payment(
     .map_err(explain)?;
 
     // Any money left may pay the reopened invoices again, as a new attempt.
-    settlement::settle_customer(&mut tx, tenant.tenant_id, payment.customer_id, ctx.user_id)
-        .await?;
+    settlement::settle_customer(
+        &mut tx,
+        tenant.tenant_id,
+        payment.customer_id,
+        Some(ctx.user_id),
+    )
+    .await?;
     audit::record(
         &mut tx,
         &AuditEvent::new("payments.reverse", Outcome::Success)

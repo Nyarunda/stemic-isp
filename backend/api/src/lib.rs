@@ -5,6 +5,7 @@
 
 pub mod audit;
 pub mod auth;
+pub mod billing_clock;
 pub mod client_ip;
 pub mod config;
 pub mod db;

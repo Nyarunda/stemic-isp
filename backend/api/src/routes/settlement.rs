@@ -69,7 +69,7 @@ pub async fn settle_customer(
     conn: &mut PgConnection,
     tenant_id: Uuid,
     customer_id: Uuid,
-    actor: Uuid,
+    actor: Option<Uuid>,
 ) -> ApiResult<Vec<SettlementView>> {
     // The wallet row lock serialises every money movement of this customer.
     let balance: i64 = sqlx::query_scalar(
@@ -197,7 +197,7 @@ pub async fn settle_customer(
         let posted = journal::post(
             &mut *conn,
             tenant_id,
-            Some(actor),
+            actor,
             &NewEntry {
                 idempotency_key: journal_key,
                 currency: "KES".into(),
@@ -271,19 +271,18 @@ pub async fn settle_customer(
             .execute(&mut *conn)
             .await?;
         }
-        audit::record(
-            &mut *conn,
-            &AuditEvent::new("invoices.settle", Outcome::Success)
-                .tenant(tenant_id)
-                .actor(actor)
-                .target("settlement", settlement_id)
-                .details(json!({
-                    "invoice_id": invoice.id,
-                    "gross_minor": invoice.gross_minor,
-                    "attempt_no": attempt_no,
-                })),
-        )
-        .await?;
+        let mut event = AuditEvent::new("invoices.settle", Outcome::Success)
+            .tenant(tenant_id)
+            .target("settlement", settlement_id)
+            .details(json!({
+                "invoice_id": invoice.id,
+                "gross_minor": invoice.gross_minor,
+                "attempt_no": attempt_no,
+            }));
+        if let Some(user_id) = actor {
+            event = event.actor(user_id);
+        }
+        audit::record(&mut *conn, &event).await?;
         made.push(SettlementView {
             id: settlement_id,
             invoice_id: invoice.id,
@@ -297,7 +296,46 @@ pub async fn settle_customer(
             period_ends_at: ends_at,
         });
     }
+    if !made.is_empty() {
+        lift_payment_suspension(conn, tenant_id, customer_id).await?;
+    }
     Ok(made)
+}
+
+/// Lifts a suspension for non-payment once paid service covers this moment.
+/// Administrative and security suspensions are never touched here.
+pub async fn lift_payment_suspension(
+    conn: &mut PgConnection,
+    tenant_id: Uuid,
+    customer_id: Uuid,
+) -> ApiResult<bool> {
+    let lifted = sqlx::query(
+        "UPDATE isp.customers c SET status = 'active', suspension_kind = NULL, \
+                suspended_at = NULL, suspended_by = NULL, suspension_reason = NULL \
+          WHERE c.tenant_id = $1 AND c.id = $2 AND c.status = 'suspended' \
+            AND c.suspension_kind = 'payment' \
+            AND now() < (SELECT max(e.eff_ends_at) FROM isp.effective_periods e \
+                           JOIN isp.subscriptions s ON s.tenant_id = e.tenant_id \
+                            AND s.id = e.subscription_id \
+                          WHERE s.tenant_id = c.tenant_id AND s.customer_id = c.id \
+                            AND s.status = 'active')",
+    )
+    .bind(tenant_id)
+    .bind(customer_id)
+    .execute(&mut *conn)
+    .await?
+    .rows_affected();
+    if lifted == 1 {
+        audit::record(
+            &mut *conn,
+            &AuditEvent::new("customers.unsuspend", Outcome::Success)
+                .tenant(tenant_id)
+                .target("customer", customer_id)
+                .details(json!({ "kind": "payment", "by": "system" })),
+        )
+        .await?;
+    }
+    Ok(lifted == 1)
 }
 
 fn internal(message: &str) -> ApiError {
@@ -327,7 +365,7 @@ pub async fn settle(
         false,
     )
     .await?;
-    let made = settle_customer(&mut tx, tenant.tenant_id, customer_id, ctx.user_id).await?;
+    let made = settle_customer(&mut tx, tenant.tenant_id, customer_id, Some(ctx.user_id)).await?;
     tx.commit().await?;
     Ok(Json(made))
 }

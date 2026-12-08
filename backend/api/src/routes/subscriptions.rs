@@ -327,10 +327,15 @@ pub async fn issue_invoice(
     .fetch_optional(&mut *tx)
     .await?;
     locked.ok_or(ApiError::NotFound)?;
-    let invoice_id =
-        insert_regular_invoice(&mut tx, tenant.tenant_id, subscription_id, ctx.user_id).await?;
+    let invoice_id = insert_regular_invoice(
+        &mut tx,
+        tenant.tenant_id,
+        subscription_id,
+        Some(ctx.user_id),
+    )
+    .await?;
     // A customer with credit in the wallet pays the new invoice at once.
-    settlement::settle_customer(&mut tx, tenant.tenant_id, customer_id, ctx.user_id).await?;
+    settlement::settle_customer(&mut tx, tenant.tenant_id, customer_id, Some(ctx.user_id)).await?;
     let invoice = fetch_invoice(&mut tx, tenant.tenant_id, invoice_id).await?;
     audit::record(
         &mut tx,
@@ -349,11 +354,11 @@ pub async fn issue_invoice(
     Ok((StatusCode::CREATED, Json(invoice)))
 }
 
-async fn insert_regular_invoice(
+pub(crate) async fn insert_regular_invoice(
     conn: &mut PgConnection,
     tenant_id: Uuid,
     subscription_id: Uuid,
-    user_id: Uuid,
+    user_id: Option<Uuid>,
 ) -> ApiResult<Uuid> {
     let id = Uuid::new_v4();
     let inserted = sqlx::query(

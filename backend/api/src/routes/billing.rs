@@ -279,7 +279,8 @@ pub async fn record_payment(
         .execute(&mut *tx)
         .await?;
         // Money in the wallet pays the oldest open invoices straight away.
-        settlement::settle_customer(&mut tx, tenant.tenant_id, customer_id, ctx.user_id).await?;
+        settlement::settle_customer(&mut tx, tenant.tenant_id, customer_id, Some(ctx.user_id))
+            .await?;
         audit::record(
             &mut tx,
             &AuditEvent::new("payments.record", Outcome::Success)
@@ -587,7 +588,7 @@ pub async fn adjust_wallet(
         .await
         .map_err(adjustment_error)?;
         if request.amount_minor > 0 {
-            settlement::settle_customer(&mut tx, tenant.tenant_id, customer_id, ctx.user_id)
+            settlement::settle_customer(&mut tx, tenant.tenant_id, customer_id, Some(ctx.user_id))
                 .await?;
         }
         audit::record(
