@@ -178,6 +178,111 @@ pub async fn hotspot_by_plan(
     Ok(Json(rows))
 }
 
+/// Agent voucher money in the range, each stream on its own so nothing is
+/// counted twice. Revenue recognised at redemption (`redeemed_net_minor`) is
+/// already part of `revenue_minor` in the main report; breakage is not, so
+/// `recognised_minor` here is the two added together and the main figure must
+/// not be added to it. The `expected_*` figures are recomputed from the voucher
+/// tables and must equal what the journal says, or `reconciled` is false.
+#[derive(Serialize, sqlx::FromRow)]
+pub struct VoucherReport {
+    /// Batches issued: float paid in, held as deferred revenue (face value).
+    pub sold_vouchers: i64,
+    pub sales_minor: i64,
+    /// Redemptions: revenue (net of tax), tax, deferred revenue released, and
+    /// the commission credited to the agent's float.
+    pub redeemed_vouchers: i64,
+    pub redeemed_net_minor: i64,
+    pub redeemed_tax_minor: i64,
+    pub released_minor: i64,
+    pub commission_minor: i64,
+    /// Expired and never redeemed: kept by the ISP, no tax.
+    pub expired_vouchers: i64,
+    pub breakage_minor: i64,
+    /// Revenue recognised from vouchers in the range: redemption plus breakage.
+    pub recognised_minor: i64,
+    /// As of now: deferred revenue in the books and from the voucher tables.
+    pub deferred_minor: i64,
+    pub deferred_expected_minor: i64,
+    pub expected_sales_minor: i64,
+    pub expected_redeemed_net_minor: i64,
+    pub expected_breakage_minor: i64,
+}
+
+#[derive(Serialize)]
+pub struct VoucherReportView {
+    #[serde(flatten)]
+    pub report: VoucherReport,
+    pub reconciled: bool,
+}
+
+const VOUCHER_REPORT_SQL: &str = "\
+WITH tz AS (SELECT coalesce((SELECT time_zone FROM isp.service_settings WHERE tenant_id = $1), \
+                            'Africa/Nairobi') AS z), \
+     w AS (SELECT ($2::text::date)::timestamp AT TIME ZONE z AS s, \
+                  (($3::text::date) + 1)::timestamp AT TIME ZONE z AS e FROM tz), \
+     ln AS (SELECT j.idempotency_key AS k, x.code, l.debit_minor AS d, l.credit_minor AS c \
+              FROM isp.journal_lines l \
+              JOIN isp.journal_entries j ON j.tenant_id = l.tenant_id AND j.id = l.entry_id \
+              JOIN isp.accounts x ON x.tenant_id = l.tenant_id AND x.id = l.account_id \
+             CROSS JOIN w \
+             WHERE l.tenant_id = $1 AND j.posted_at >= w.s AND j.posted_at < w.e \
+               AND (j.idempotency_key LIKE 'voucher-batch:%' OR j.idempotency_key LIKE 'voucher:%' \
+                    OR j.idempotency_key LIKE 'voucher-expiry:%')), \
+     ent AS (SELECT DISTINCT k FROM ln) \
+SELECT \
+  (SELECT coalesce(sum(b.quantity), 0)::bigint FROM isp.voucher_batches b \
+     JOIN ent ON ent.k = 'voucher-batch:' || b.id::text WHERE b.tenant_id = $1) AS sold_vouchers, \
+  coalesce((SELECT sum(c - d) FROM ln WHERE k LIKE 'voucher-batch:%' AND code = '2400'), 0)::bigint AS sales_minor, \
+  (SELECT count(*) FROM ent WHERE k LIKE 'voucher:%')::bigint AS redeemed_vouchers, \
+  coalesce((SELECT sum(c - d) FROM ln WHERE k LIKE 'voucher:%' AND code = '4100'), 0)::bigint AS redeemed_net_minor, \
+  coalesce((SELECT sum(c - d) FROM ln WHERE k LIKE 'voucher:%' AND code = '2200'), 0)::bigint AS redeemed_tax_minor, \
+  coalesce((SELECT sum(d - c) FROM ln WHERE k LIKE 'voucher:%' AND code = '2400'), 0)::bigint AS released_minor, \
+  coalesce((SELECT sum(d - c) FROM ln WHERE k LIKE 'voucher:%' AND code = '5200'), 0)::bigint AS commission_minor, \
+  (SELECT count(*) FROM isp.vouchers v JOIN ent ON ent.k = 'voucher-expiry:' || v.batch_id::text \
+    WHERE v.tenant_id = $1 AND v.state = 'expired')::bigint AS expired_vouchers, \
+  coalesce((SELECT sum(c - d) FROM ln WHERE k LIKE 'voucher-expiry:%' AND code = '4950'), 0)::bigint AS breakage_minor, \
+  coalesce((SELECT sum(c - d) FROM ln WHERE (k LIKE 'voucher:%' AND code = '4100') \
+                                         OR (k LIKE 'voucher-expiry:%' AND code = '4950')), 0)::bigint AS recognised_minor, \
+  (SELECT coalesce(sum(l.credit_minor - l.debit_minor), 0)::bigint FROM isp.journal_lines l \
+     JOIN isp.accounts x ON x.tenant_id = l.tenant_id AND x.id = l.account_id \
+    WHERE l.tenant_id = $1 AND x.code = '2400') AS deferred_minor, \
+  (SELECT coalesce(sum(b.face_minor), 0)::bigint FROM isp.vouchers v \
+     JOIN isp.voucher_batches b ON b.tenant_id = v.tenant_id AND b.id = v.batch_id \
+    WHERE v.tenant_id = $1 AND v.state = 'issued') AS deferred_expected_minor, \
+  (SELECT coalesce(sum(b.face_minor * b.quantity), 0)::bigint FROM isp.voucher_batches b \
+     JOIN ent ON ent.k = 'voucher-batch:' || b.id::text WHERE b.tenant_id = $1) AS expected_sales_minor, \
+  (SELECT coalesce(sum(b.net_minor), 0)::bigint FROM isp.vouchers v \
+     JOIN isp.voucher_batches b ON b.tenant_id = v.tenant_id AND b.id = v.batch_id \
+     JOIN ent ON ent.k = 'voucher:' || v.id::text \
+    WHERE v.tenant_id = $1 AND v.state = 'redeemed') AS expected_redeemed_net_minor, \
+  (SELECT coalesce(sum(b.face_minor), 0)::bigint FROM isp.vouchers v \
+     JOIN isp.voucher_batches b ON b.tenant_id = v.tenant_id AND b.id = v.batch_id \
+     JOIN ent ON ent.k = 'voucher-expiry:' || v.batch_id::text \
+    WHERE v.tenant_id = $1 AND v.state = 'expired') AS expected_breakage_minor";
+
+pub async fn voucher_report(
+    State(state): State<AppState>,
+    ctx: AuthContext,
+    Query(query): Query<ReportQuery>,
+) -> ApiResult<Json<VoucherReportView>> {
+    let tenant = ctx.require_tenant(Permission::BillingRead)?;
+    check_range(&query)?;
+    let mut tx = db::begin_scoped(&state.pool, &ctx.tenant_scope(tenant)).await?;
+    let report = sqlx::query_as::<_, VoucherReport>(VOUCHER_REPORT_SQL)
+        .bind(tenant.tenant_id)
+        .bind(&query.from)
+        .bind(&query.to)
+        .fetch_one(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    let reconciled = report.sales_minor == report.expected_sales_minor
+        && report.redeemed_net_minor == report.expected_redeemed_net_minor
+        && report.breakage_minor == report.expected_breakage_minor
+        && report.deferred_minor == report.deferred_expected_minor;
+    Ok(Json(VoucherReportView { report, reconciled }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::valid_date;

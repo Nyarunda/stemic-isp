@@ -106,7 +106,7 @@ WHERE o.idempotency_key LIKE 'cap-order-%';
 INSERT INTO isp.hotspot_access_mock_jobs(tenant_id,pass_id)
 SELECT tenant_id,pass_id FROM isp.hotspot_access_intents
 WHERE tenant_id IN (SELECT md5('cap-tenant-'||n)::uuid FROM generate_series(1,10) n);
-DO $
+DO $capacity$
 BEGIN
     IF (SELECT queued_count FROM isp.hotspot_mock_queue_capacity)<>1000 THEN
         RAISE EXCEPTION 'global capacity counter mismatch'; END IF;
@@ -116,11 +116,11 @@ BEGIN
         WHERE tenant_id=md5('cap-tenant-11')::uuid;
         RAISE EXCEPTION 'global capacity exceeded';
     EXCEPTION WHEN SQLSTATE 'P0033' THEN NULL; END;
-END $;
+END $capacity$;
 SET LOCAL ROLE isp_migrator;
 SELECT set_config('app.tenant_id','00000000-0000-0000-0000-000000028001',true);
 SELECT set_config('app.system_worker','on',true);
-DO $
+DO $capacity$
 DECLARE p uuid := '00000000-0000-0000-0000-000000028701';
     d bytea := decode(repeat('11',32),'hex');
 BEGIN
@@ -129,9 +129,9 @@ BEGIN
         OR EXISTS(SELECT 1 FROM isp.hotspot_access_device_bindings WHERE pass_id=p)
         OR EXISTS(SELECT 1 FROM isp.hotspot_access_mock_jobs WHERE pass_id=p)
         THEN RAISE EXCEPTION 'full admission must be atomic'; END IF;
-END $;
+END $capacity$;
 SELECT set_config('app.tenant_id',md5('cap-tenant-1')::uuid::text,true);
-DO $
+DO $capacity$
 BEGIN
     IF isp.hotspot_mock_tick(1)<>1 THEN RAISE EXCEPTION 'release failed'; END IF;
     IF (SELECT queued_count FROM isp.hotspot_mock_queue_capacity)<>999 THEN
@@ -141,9 +141,9 @@ BEGIN
             WHERE state='blocked_fencing';
         RAISE EXCEPTION 'terminal job reopened';
     EXCEPTION WHEN check_violation THEN NULL; END;
-END $;
+END $capacity$;
 SELECT set_config('app.tenant_id','00000000-0000-0000-0000-000000028001',true);
-DO $
+DO $capacity$
 DECLARE p uuid := '00000000-0000-0000-0000-000000028701';
     d bytea := decode(repeat('11',32),'hex');
 BEGIN
@@ -151,14 +151,14 @@ BEGIN
         OR isp.hotspot_mock_stage(p,d,1)<>'queued'
         OR (SELECT queued_count FROM isp.hotspot_mock_queue_capacity)<>1000
         THEN RAISE EXCEPTION 'slot reuse or replay failed'; END IF;
-END $;
+END $capacity$;
 ROLLBACK;
-DO $
+DO $capacity$
 BEGIN
     IF (SELECT queued_count FROM isp.hotspot_mock_queue_capacity)<>0
         OR has_table_privilege('isp_app','isp.hotspot_mock_queue_capacity','SELECT')
         THEN RAISE EXCEPTION 'rollback or capacity privacy failed'; END IF;
-END $;
+END $capacity$;
 
 BEGIN;
 SET LOCAL ROLE isp_migrator;

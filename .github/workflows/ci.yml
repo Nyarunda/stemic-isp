@@ -228,6 +228,14 @@ jobs:
       - name: Dependency vulnerability scan
         run: cargo audit
 
+      - name: Install cargo-deny
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-deny
+
+      - name: Dependency licences, bans and sources
+        run: cargo deny --all-features check licenses bans sources
+
   upgrade:
     name: Upgrade a Phase 1A database
     runs-on: ubuntu-latest

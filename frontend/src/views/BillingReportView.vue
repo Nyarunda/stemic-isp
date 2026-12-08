@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
-import { api, formatKes, type BillingReport, type HotspotPlanSales } from '../api'
+import { api, formatKes, type BillingReport, type HotspotPlanSales, type VoucherReport } from '../api'
 import { session } from '../session'
 
 function isoDay(date: Date): string {
@@ -15,6 +15,7 @@ const from = ref(isoDay(new Date(now.getFullYear(), now.getMonth(), 1)))
 const to = ref(isoDay(now))
 const report = ref<BillingReport | null>(null)
 const hotspot = ref<HotspotPlanSales[]>([])
+const vouchers = ref<VoucherReport | null>(null)
 const hotspotTotal = computed(() => hotspot.value.reduce((sum, row) => ({
   passes: sum.passes + row.passes, gross: sum.gross + row.gross_minor, net: sum.net + row.net_minor, tax: sum.tax + row.tax_minor,
 }), { passes: 0, gross: 0, net: 0, tax: 0 }))
@@ -28,15 +29,17 @@ async function load() {
   error.value = ''
   try {
     const range = `from=${from.value}&to=${to.value}`
-    const [result, sold] = await Promise.all([
+    const [result, sold, voucherReport] = await Promise.all([
       api<BillingReport>('GET', `/reports/billing?${range}`),
       api<HotspotPlanSales[]>('GET', `/reports/billing/hotspot-by-plan?${range}`),
+      api<VoucherReport>('GET', `/reports/billing/vouchers?${range}`),
     ])
-    if (generation === current) { report.value = result; hotspot.value = sold }
+    if (generation === current) { report.value = result; hotspot.value = sold; vouchers.value = voucherReport }
   } catch (e) {
     if (generation === current) {
       report.value = null
       hotspot.value = []
+      vouchers.value = null
       error.value = e instanceof Error ? e.message : String(e)
     }
   } finally {
@@ -99,6 +102,28 @@ watch(() => session.me?.active_tenant?.id, () => { void load() })
           </tbody>
         </table>
         <p v-if="!hotspot.length" class="empty">No hotspot passes were sold in this range.</p>
+      </div>
+    </div>
+    <div v-if="vouchers" class="card card-flush" data-testid="voucher-report">
+      <div class="card-header">
+        <h2>Agent vouchers</h2>
+        <p class="description">Sales are agent money held as deferred revenue. Revenue is recognised when a voucher is redeemed (already inside Revenue above) or, if it expires unused, as breakage income (not inside Revenue above, and without tax). Do not add the two.</p>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <tbody>
+            <tr><th scope="row">Vouchers sold</th><td>{{ vouchers.sold_vouchers }} · {{ formatKes(vouchers.sales_minor) }}</td></tr>
+            <tr><th scope="row">Redeemed</th><td>{{ vouchers.redeemed_vouchers }} · {{ formatKes(vouchers.released_minor) }} released from deferred revenue</td></tr>
+            <tr><th scope="row">Redemption revenue (excluding tax)</th><td>{{ formatKes(vouchers.redeemed_net_minor) }}</td></tr>
+            <tr><th scope="row">Tax on redemptions</th><td>{{ formatKes(vouchers.redeemed_tax_minor) }}</td></tr>
+            <tr><th scope="row">Agent commission</th><td>{{ formatKes(vouchers.commission_minor) }}</td></tr>
+            <tr><th scope="row">Expired unredeemed</th><td>{{ vouchers.expired_vouchers }}</td></tr>
+            <tr><th scope="row">Breakage income</th><td>{{ formatKes(vouchers.breakage_minor) }}</td></tr>
+            <tr><th scope="row">Voucher revenue recognised</th><td>{{ formatKes(vouchers.recognised_minor) }}</td></tr>
+            <tr><th scope="row">Deferred revenue outstanding (now)</th><td>{{ formatKes(vouchers.deferred_minor) }}</td></tr>
+            <tr><th scope="row">Reconciliation</th><td>{{ vouchers.reconciled ? 'Books agree with vouchers' : 'Books and vouchers differ — investigate' }}</td></tr>
+          </tbody>
+        </table>
       </div>
     </div>
   </div>
