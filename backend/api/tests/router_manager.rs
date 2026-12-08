@@ -238,7 +238,6 @@ async fn tenant_scoped_read_manager_and_redaction() {
     }
 }
 
-
 async fn registered_router(app: &TestApp, cookie: &str) -> Uuid {
     let created = app
         .post(
@@ -257,11 +256,7 @@ async fn registered_router(app: &TestApp, cookie: &str) -> Uuid {
     created.body["id"].as_str().unwrap().parse().unwrap()
 }
 
-fn start_read(
-    app: &TestApp,
-    cookie: &str,
-    router: Uuid,
-) -> tokio::task::JoinHandle<StatusCode> {
+fn start_read(app: &TestApp, cookie: &str, router: Uuid) -> tokio::task::JoinHandle<StatusCode> {
     let request = Request::builder()
         .method(Method::POST)
         .uri(format!("/api/routers/{router}/test-connection"))
