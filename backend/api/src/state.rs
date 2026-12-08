@@ -16,6 +16,8 @@ pub struct AppState {
     pub portal_limit: Arc<AuthRateLimiter>,
     pub invitation_mail_slots: Arc<tokio::sync::Semaphore>,
     pub sms: Arc<crate::sms::Sms>,
+    pub router_mock: Option<crate::router_manager::MockTarget>,
+    pub router_read_slots: Arc<tokio::sync::Semaphore>,
 }
 
 impl AppState {
@@ -30,6 +32,8 @@ impl AppState {
             portal_limit: Arc::new(AuthRateLimiter::new()),
             invitation_mail_slots: Arc::new(tokio::sync::Semaphore::new(2)),
             sms,
+            router_mock: None,
+            router_read_slots: Arc::new(tokio::sync::Semaphore::new(8)),
         }
     }
 }
