@@ -20,6 +20,7 @@ use crate::audit::{self, AuditEvent, Outcome};
 use crate::auth::{self, AuthContext, ClientMeta};
 use crate::db;
 use crate::error::{ApiError, ApiResult};
+use crate::routes::settlement;
 use crate::state::AppState;
 
 /// Refusals the schema raises for rules a user can break, with its wording.
@@ -297,6 +298,25 @@ pub async fn issue_invoice(
         false,
     )
     .await?;
+    // Lock order everywhere is wallet, then subscription, so issuing cannot
+    // deadlock with a payment or a settlement of the same customer.
+    let customer_id: Uuid = sqlx::query_scalar(
+        "SELECT customer_id FROM isp.subscriptions \
+         WHERE tenant_id = $1 AND id = $2 AND status = 'active'",
+    )
+    .bind(tenant.tenant_id)
+    .bind(subscription_id)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or(ApiError::NotFound)?;
+    sqlx::query_scalar::<_, i64>(
+        "SELECT balance_minor FROM isp.wallets \
+         WHERE tenant_id = $1 AND customer_id = $2 FOR UPDATE",
+    )
+    .bind(tenant.tenant_id)
+    .bind(customer_id)
+    .fetch_one(&mut *tx)
+    .await?;
     // Serialise issuing for this subscription so sequence numbers continue.
     let locked: Option<Uuid> = sqlx::query_scalar(
         "SELECT id FROM isp.subscriptions \
@@ -309,6 +329,8 @@ pub async fn issue_invoice(
     locked.ok_or(ApiError::NotFound)?;
     let invoice_id =
         insert_regular_invoice(&mut tx, tenant.tenant_id, subscription_id, ctx.user_id).await?;
+    // A customer with credit in the wallet pays the new invoice at once.
+    settlement::settle_customer(&mut tx, tenant.tenant_id, customer_id, ctx.user_id).await?;
     let invoice = fetch_invoice(&mut tx, tenant.tenant_id, invoice_id).await?;
     audit::record(
         &mut tx,

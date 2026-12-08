@@ -26,6 +26,7 @@ use crate::auth::{self, AuthContext, ClientMeta};
 use crate::db;
 use crate::error::{ApiError, ApiResult};
 use crate::journal::{self, NewEntry, NewLine};
+use crate::routes::settlement;
 use crate::state::AppState;
 
 fn bad(message: &str) -> ApiError {
@@ -277,6 +278,8 @@ pub async fn record_payment(
         .bind(payment_id)
         .execute(&mut *tx)
         .await?;
+        // Money in the wallet pays the oldest open invoices straight away.
+        settlement::settle_customer(&mut tx, tenant.tenant_id, customer_id, ctx.user_id).await?;
         audit::record(
             &mut tx,
             &AuditEvent::new("payments.record", Outcome::Success)
@@ -583,6 +586,10 @@ pub async fn adjust_wallet(
         .execute(&mut *tx)
         .await
         .map_err(adjustment_error)?;
+        if request.amount_minor > 0 {
+            settlement::settle_customer(&mut tx, tenant.tenant_id, customer_id, ctx.user_id)
+                .await?;
+        }
         audit::record(
             &mut tx,
             &AuditEvent::new("wallet.adjust", Outcome::Success)
