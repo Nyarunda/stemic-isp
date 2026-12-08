@@ -230,7 +230,7 @@ jobs:
         run: |
           psql -v ON_ERROR_STOP=1 -v migrator_password=ci_migrator_only -v app_password=ci_app_only \
             -f infrastructure/postgres/bootstrap.sql
-      - name: Migrate (adopts versions 1-2, applies 3-20)
+      - name: Migrate (adopts versions 1-2, applies 3-24)
         run: |
           cargo run -q --bin isp-migrate | tee upgrade.log
           grep -q "baseline: recorded existing migration 1" upgrade.log
