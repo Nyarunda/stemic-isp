@@ -4,6 +4,7 @@
 //! This crate cannot apply a WireGuard change or open a router connection.
 #![forbid(unsafe_code)]
 
+pub mod fencing;
 #[cfg(target_os = "linux")]
 pub mod host_lock;
 #[cfg(target_os = "linux")]
