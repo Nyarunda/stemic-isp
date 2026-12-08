@@ -615,9 +615,11 @@ mod tests {
                 fail_after_persist: fail_after,
                 ..Source::default()
             };
-            assert!(Session::admit(journal, binding(), &mut source, &mut MockOnly)
-                .await
-                .is_err());
+            assert!(
+                Session::admit(journal, binding(), &mut source, &mut MockOnly)
+                    .await
+                    .is_err()
+            );
             assert_eq!(epoch.get(), expected);
         }
     }
@@ -701,9 +703,7 @@ mod tests {
             .expect("admit");
             client.write_all(&frame()).await.expect("request");
             assert_eq!(
-                session
-                    .serve_one(&mut server, &mut source, &mut gate)
-                    .await,
+                session.serve_one(&mut server, &mut source, &mut gate).await,
                 Err(HelperError::Evidence)
             );
             drop(server);
