@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 use isp_domain::wireguard::{reconcile, DesiredPeer, ObservedPeer, Plan, PublicKey};
 
 const MAX_PROOF_AGE: Duration = Duration::from_secs(5);
+const SUPERVISOR_LEASE_AGE: Duration = Duration::from_secs(5);
 
 /// Opaque model identifiers stand in for authenticated installation, resource,
 /// primary, session, controller, connection and challenge identities.
@@ -22,6 +23,7 @@ pub struct MockBinding {
     pub controller: u128,
     pub connection: u128,
     pub challenge: u128,
+    pub supervisor: u128,
 }
 
 impl MockBinding {
@@ -34,6 +36,7 @@ impl MockBinding {
             self.controller,
             self.connection,
             self.challenge,
+            self.supervisor,
         ]
         .into_iter()
         .all(|id| id != 0)
@@ -110,8 +113,20 @@ pub struct MockEvidence {
     pub primary_verified: bool,
     pub original_locks: bool,
     pub owned_interface: bool,
+    pub supervisor_lease: MockSupervisorLease,
+    /// Required for admission, not for an already active operation.
     pub independently_quarantined: bool,
     pub prior_work_drained: bool,
+}
+
+/// Independent supervisor's simulated heartbeat. The supervisor identity
+/// is part of the admitted binding, so a reboot/new incarnation cannot
+/// silently renew the old lease. Not data from the request envelope.
+pub struct MockSupervisorLease {
+    pub binding: MockBinding,
+    pub epoch: i64,
+    pub renewed_at: Instant,
+    pub valid: bool,
 }
 
 /// Complete, independently acquired snapshots, not a caller's chosen plan.
@@ -174,6 +189,7 @@ pub enum FenceError {
     StaleEpoch,
     InvalidEvidence,
     StaleProof,
+    SupervisorLeaseLost,
     PersistenceUncertain,
     Busy,
     InvalidSequence,
@@ -206,6 +222,7 @@ pub struct MockFencer {
     last_revision: i64,
     in_flight: Option<InFlight>,
     cleanup_confirmed: bool,
+    supervisor_renewed_at: Option<Instant>,
 }
 
 fn fresh(captured: Instant, now: Instant) -> bool {
@@ -232,6 +249,7 @@ impl MockFencer {
             last_revision: 0,
             in_flight: None,
             cleanup_confirmed: false,
+            supervisor_renewed_at: None,
         })
     }
 
@@ -257,6 +275,65 @@ impl MockFencer {
         Err(error)
     }
 
+    /// Independent watchdog tick; an expired lease is never revived by
+    /// a later heartbeat. The caller must schedule ticks in a real adapter.
+    pub fn check_supervisor_deadline(&mut self, now: Instant) -> Result<(), FenceError> {
+        if self.phase == FencePhase::Stopped {
+            return Err(FenceError::Stopped);
+        }
+        if !matches!(self.phase, FencePhase::Admitting | FencePhase::Active) {
+            return Err(FenceError::InvalidPhase);
+        }
+        if !self.supervisor_renewed_at.is_some_and(|renewed| {
+            now.checked_duration_since(renewed)
+                .is_some_and(|age| age < SUPERVISOR_LEASE_AGE)
+        }) {
+            return self.fail(FenceError::SupervisorLeaseLost);
+        }
+        Ok(())
+    }
+
+    fn verify_supervisor(
+        &mut self,
+        lease: &MockSupervisorLease,
+        epoch: i64,
+        now: Instant,
+    ) -> Result<(), FenceError> {
+        if self.supervisor_renewed_at.is_some() {
+            self.check_supervisor_deadline(now)?;
+        }
+        if !lease.valid
+            || lease.binding != self.binding
+            || lease.epoch != epoch
+            || !now
+                .checked_duration_since(lease.renewed_at)
+                .is_some_and(|age| age < SUPERVISOR_LEASE_AGE)
+            || self
+                .supervisor_renewed_at
+                .is_some_and(|previous| lease.renewed_at < previous)
+        {
+            return self.fail(FenceError::SupervisorLeaseLost);
+        }
+        self.supervisor_renewed_at = Some(lease.renewed_at);
+        Ok(())
+    }
+
+    /// Simulate a heartbeat during idle or in-flight work. The model does
+    /// not open or close paths, or schedule an actual watchdog.
+    pub fn renew_supervisor(
+        &mut self,
+        lease: &MockSupervisorLease,
+        now: Instant,
+    ) -> Result<(), FenceError> {
+        if self.phase == FencePhase::Stopped {
+            return Err(FenceError::Stopped);
+        }
+        if self.phase != FencePhase::Active {
+            return Err(FenceError::InvalidPhase);
+        }
+        self.verify_supervisor(lease, self.epoch, now)
+    }
+
     fn verify(
         &mut self,
         evidence: &MockEvidence,
@@ -272,7 +349,6 @@ impl MockFencer {
             || !evidence.primary_verified
             || !evidence.original_locks
             || !evidence.owned_interface
-            || !evidence.independently_quarantined
         {
             return self.fail(FenceError::InvalidEvidence);
         }
@@ -284,6 +360,7 @@ impl MockFencer {
         if evidence.revision <= 0 || evidence.revision < self.last_revision {
             return self.fail(FenceError::RevisionChanged);
         }
+        self.verify_supervisor(&evidence.supervisor_lease, epoch, now)?;
         self.last_verification = evidence.verification_sequence;
         self.last_revision = evidence.revision;
         Ok(())
@@ -305,7 +382,7 @@ impl MockFencer {
             return self.fail(FenceError::StaleEpoch);
         }
         self.verify(evidence, now, evidence.epoch)?;
-        if !evidence.prior_work_drained {
+        if !evidence.independently_quarantined || !evidence.prior_work_drained {
             return self.fail(FenceError::CompletionUncertain);
         }
         self.epoch = evidence.epoch;
@@ -333,7 +410,7 @@ impl MockFencer {
             return self.fail(FenceError::StaleEpoch);
         }
         self.verify(evidence, now, self.epoch)?;
-        if !evidence.prior_work_drained {
+        if !evidence.independently_quarantined || !evidence.prior_work_drained {
             return self.fail(FenceError::CompletionUncertain);
         }
         if outcome == MockPersist::FailedBeforeWrite {
@@ -402,33 +479,38 @@ impl MockFencer {
             return Err(FenceError::Stopped);
         }
         if self.phase != FencePhase::Active {
-            return self.fail(FenceError::InvalidPhase);
+            return Err(FenceError::InvalidPhase);
         }
+        self.check_supervisor_deadline(now)?;
+        // Reject untrusted envelope errors before acquiring/consuming proof.
+        // Independent watchdog and completion paths own authority loss.
         if self.in_flight.is_some() {
-            return self.fail(FenceError::Busy);
+            return Err(FenceError::Busy);
+        }
+        if request.binding != self.binding || request.epoch != self.epoch {
+            return Err(FenceError::InvalidIdentity);
+        }
+        if self.last_sequence.checked_add(1) != Some(request.sequence) {
+            return Err(FenceError::InvalidSequence);
         }
         self.check_journal(journal)?;
         self.verify(evidence, now, self.epoch)?;
-        if request.binding != self.binding || request.epoch != self.epoch {
-            return self.fail(FenceError::InvalidIdentity);
-        }
-        if self.last_sequence.checked_add(1) != Some(request.sequence) {
-            return self.fail(FenceError::InvalidSequence);
-        }
+        let plan = self.check_snapshot(snapshot, evidence.revision, now)?;
+        // Trusted evidence and snapshot mismatches are fatal; a stale
+        // request's revision or observation binding is only a rejection.
         if request.revision != evidence.revision {
-            return self.fail(FenceError::RevisionChanged);
+            return Err(FenceError::RevisionChanged);
         }
         if request.observation_sequence != snapshot.observation_sequence {
-            return self.fail(FenceError::InvalidSnapshot);
+            return Err(FenceError::InvalidSnapshot);
         }
-        let plan = self.check_snapshot(snapshot, evidence.revision, now)?;
         let allowed = match (&request.command, plan) {
             (MockCommand::Add(peer), Plan::Add(peers)) => peers.contains(peer),
             (MockCommand::Remove(key), Plan::Remove(keys)) => keys.contains(key),
             _ => false,
         };
         if !allowed {
-            return self.fail(FenceError::UnauthorizedOperation);
+            return Err(FenceError::UnauthorizedOperation);
         }
         self.last_sequence = request.sequence;
         self.in_flight = Some(InFlight {
@@ -538,6 +620,7 @@ mod tests {
             controller: 5,
             connection: 6,
             challenge: 7,
+            supervisor: 8,
         }
     }
 
@@ -554,6 +637,12 @@ mod tests {
             primary_verified: true,
             original_locks: true,
             owned_interface: true,
+            supervisor_lease: MockSupervisorLease {
+                binding: binding(),
+                epoch,
+                renewed_at: now,
+                valid: true,
+            },
             independently_quarantined: true,
             prior_work_drained: true,
         }
@@ -639,7 +728,11 @@ mod tests {
             }
             assert_eq!(
                 f.prepare_admission(&e, now),
-                Err(FenceError::InvalidEvidence)
+                Err(if invalid == 6 {
+                    FenceError::CompletionUncertain
+                } else {
+                    FenceError::InvalidEvidence
+                })
             );
             assert_eq!(f.phase(), FencePhase::Stopped);
             assert_eq!(j.record().high_water(), 0);
@@ -699,6 +792,7 @@ mod tests {
             let mut f = MockFencer::new(new_binding, j.record()).expect("restart");
             let mut e = evidence(now, epoch, 1);
             e.binding = new_binding;
+            e.supervisor_lease.binding = new_binding;
             e.prior_work_drained = false;
             assert_eq!(
                 f.prepare_admission(&e, now),
@@ -712,6 +806,7 @@ mod tests {
         let mut f = MockFencer::new(new_binding, j.record()).expect("restart");
         let mut e = evidence(now, 2, 1);
         e.binding = new_binding;
+        e.supervisor_lease.binding = new_binding;
         f.prepare_admission(&e, now).expect("new epoch");
         e.verification_sequence = 2;
         f.persist_admission(&mut j, &e, now, MockPersist::Confirmed)
@@ -781,6 +876,8 @@ mod tests {
             ),
             Err(FenceError::UnauthorizedOperation)
         ));
+        assert_eq!(f.phase(), FencePhase::Active);
+        assert!(!f.has_in_flight());
     }
 
     #[test]
@@ -823,12 +920,19 @@ mod tests {
                 }
             };
             assert!(matches!(f.begin_operation(&j, &r, &e, &s, now), Err(x) if x == expected));
-            assert_eq!(f.phase(), FencePhase::Stopped);
+            assert_eq!(
+                f.phase(),
+                if case < 2 {
+                    FencePhase::Active
+                } else {
+                    FencePhase::Stopped
+                }
+            );
         }
     }
 
     #[test]
-    fn overlapping_request_stops_but_retains_in_flight_until_drain() {
+    fn overlapping_request_is_nonfatal_but_stop_retains_in_flight_until_drain() {
         let now = Instant::now();
         let (mut f, j) = active(now);
         let wanted = [peer(1, 2)];
@@ -852,8 +956,10 @@ mod tests {
             ),
             Err(FenceError::Busy)
         ));
+        assert_eq!(f.phase(), FencePhase::Active);
         assert!(f.has_in_flight());
         assert!(!f.can_release_guards());
+        f.stop();
         assert_eq!(
             f.finish_operation(
                 &j,
@@ -882,6 +988,130 @@ mod tests {
             f.prepare_admission(&evidence(now, 2, 6), now),
             Err(FenceError::Stopped)
         );
+    }
+
+    #[test]
+    fn rejected_request_does_not_consume_operation_sequence() {
+        let now = Instant::now();
+        let (mut f, j) = active(now);
+        let wanted = [peer(1, 2)];
+        let mut r = request(2, 1, MockCommand::Add(wanted[0].clone()));
+        assert!(matches!(
+            f.begin_operation(
+                &j,
+                &r,
+                &evidence(now, 1, 3),
+                &snapshot(now, 1, &wanted, &[]),
+                now
+            ),
+            Err(FenceError::InvalidSequence)
+        ));
+        r.sequence = 1;
+        r.revision = 2;
+        assert!(matches!(
+            f.begin_operation(
+                &j,
+                &r,
+                &evidence(now, 1, 3),
+                &snapshot(now, 1, &wanted, &[]),
+                now
+            ),
+            Err(FenceError::RevisionChanged)
+        ));
+        r.revision = 1;
+        r.observation_sequence = 2;
+        let mut e = evidence(now, 1, 4);
+        e.independently_quarantined = false;
+        assert!(f
+            .begin_operation(&j, &r, &e, &snapshot(now, 2, &wanted, &[]), now)
+            .is_ok());
+        assert_eq!(f.phase(), FencePhase::Active);
+    }
+
+    #[test]
+    fn supervisor_lease_expiry_is_permanent_even_during_idle() {
+        let now = Instant::now();
+        let (mut f, _) = active(now);
+        let later = now + Duration::from_secs(4);
+        let e = evidence(later, 1, 3);
+        assert_eq!(f.renew_supervisor(&e.supervisor_lease, later), Ok(()));
+        assert_eq!(f.check_supervisor_deadline(later), Ok(()));
+        let expired = later + SUPERVISOR_LEASE_AGE;
+        assert_eq!(
+            f.check_supervisor_deadline(expired),
+            Err(FenceError::SupervisorLeaseLost)
+        );
+        let e = evidence(expired, 1, 4);
+        assert_eq!(
+            f.renew_supervisor(&e.supervisor_lease, expired),
+            Err(FenceError::Stopped)
+        );
+        assert!(!f.can_release_guards());
+    }
+
+    #[test]
+    fn invalid_or_rebooted_supervisor_refuses_admission_and_operations() {
+        let now = Instant::now();
+        for case in 0..4 {
+            let (mut f, _) = fixture();
+            let mut e = evidence(now, 1, 1);
+            match case {
+                0 => e.supervisor_lease.valid = false,
+                1 => e.supervisor_lease.binding.supervisor += 1,
+                2 => e.supervisor_lease.renewed_at = now + Duration::from_secs(1),
+                _ => e.supervisor_lease.renewed_at = now - SUPERVISOR_LEASE_AGE,
+            }
+            assert_eq!(
+                f.prepare_admission(&e, now),
+                Err(FenceError::SupervisorLeaseLost)
+            );
+            let (mut f, _) = active(now);
+            assert_eq!(
+                f.renew_supervisor(&e.supervisor_lease, now),
+                Err(FenceError::SupervisorLeaseLost)
+            );
+            assert_eq!(f.phase(), FencePhase::Stopped);
+        }
+    }
+
+    #[test]
+    fn deterministic_randomized_stale_epoch_and_stopped_invariants() {
+        let now = Instant::now();
+        let wanted = [peer(1, 2)];
+        let (mut f, j) = active(now);
+        let mut rng = 0x6a09_e667_f3bc_c909_u64;
+        for _ in 0..512 {
+            // Fixed-seed xorshift for reproducibility, not cryptography.
+            rng ^= rng << 13;
+            rng ^= rng >> 7;
+            rng ^= rng << 17;
+            let mut r = request(1, 1, MockCommand::Add(wanted[0].clone()));
+            r.epoch = -((rng % 1000) as i64);
+            assert!(matches!(
+                f.begin_operation(
+                    &j,
+                    &r,
+                    &evidence(now, 1, 3),
+                    &snapshot(now, 1, &wanted, &[]),
+                    now
+                ),
+                Err(FenceError::InvalidIdentity)
+            ));
+            assert_eq!(f.phase(), FencePhase::Active);
+        }
+        f.stop();
+        for seq in 1..=128 {
+            assert!(matches!(
+                f.begin_operation(
+                    &j,
+                    &request(seq, seq, MockCommand::Add(wanted[0].clone())),
+                    &evidence(now, 1, seq + 2),
+                    &snapshot(now, seq, &wanted, &[]),
+                    now
+                ),
+                Err(FenceError::Stopped)
+            ));
+        }
     }
 
     #[test]

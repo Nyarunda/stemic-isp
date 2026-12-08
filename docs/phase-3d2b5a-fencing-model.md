@@ -43,3 +43,25 @@ reviewed adapters. This model cannot stop an actual kernel call, revoke
 a socket, persist data or authorize a real operation. Do not wire it to
 live networking. Deadline values remain unmeasured. Actual fencing
 requires separate lab and owner activation approval.
+
+## Review follow-up: request isolation and supervisor lease
+
+Invalid caller identity/epoch, sequence, busy state, stale request
+revision/observation binding and unauthorized operation now reject without
+stopping an otherwise healthy incarnation. Invalid trusted journal,
+verification or snapshot evidence and uncertain completion still stop.
+The operation sequence is consumed only on dispatch. Trusted proof and
+observation counters may advance on plan-level rejection; retry requires
+fresh independent evidence. No request can renew the supervisor lease.
+
+Admission and confirmed drain still require actual modeled quarantine.
+Active checks require an independent supervisor lease bound to the same
+installation, epoch and supervisor incarnation; no requirement that an
+active path remain quarantined. Lease age must be strictly under five
+seconds, timestamps cannot regress or be in the future, and renewal after
+expiry cannot resurrect the run. Idle watchdog tick and heartbeat are
+explicit model methods, not scheduled timers. A stopped run retains
+in-flight bookkeeping until independent termination/quarantine proof.
+The actual supervisor must close flows independently of this model.
+No path-opening method, real supervisor, IPC or live mutation is added.
+Fixed-seed randomized tests cover stale requests and permanent stop.
