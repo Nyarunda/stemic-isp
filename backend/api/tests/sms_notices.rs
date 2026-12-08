@@ -263,45 +263,118 @@ async fn receipts_queue_with_the_payment_send_once_and_never_block_it() {
     assert_eq!((last.1.as_str(), last.2), ("failed", 3));
     std::fs::remove_file(sender.dir.join("fail")).unwrap();
 
-    // Staff see the failure (no text) and can send it again; other ISPs cannot.
-    let failed = app
-        .call(Method::GET, "/api/sms/failed", Some(&support), None)
+    // Staff see messages (no text), filter them, and can send a failed one again.
+    let all = app
+        .call(Method::GET, "/api/sms/messages", Some(&support), None)
         .await;
-    assert_eq!(failed.status, StatusCode::OK, "{:?}", failed.body);
-    let failed_rows = failed.body.as_array().unwrap();
-    assert_eq!(failed_rows.len(), 1);
-    assert!(failed_rows[0].get("body").is_none());
-    let notice_id = failed_rows[0]["id"].as_str().unwrap().to_string();
-    let denied = app
+    assert_eq!(all.status, StatusCode::OK, "{:?}", all.body);
+    assert!(all.body.as_array().unwrap().len() >= 2);
+    let failed = app
         .call(
-            Method::POST,
-            &format!("/api/sms/failed/{notice_id}/resend"),
+            Method::GET,
+            "/api/sms/messages?state=failed&kind=payment_receipt",
             Some(&support),
             None,
         )
         .await;
-    assert_eq!(denied.status, StatusCode::FORBIDDEN, "{:?}", denied.body);
-    let resent = app
+    let failed_rows = failed.body.as_array().unwrap();
+    assert_eq!(failed_rows.len(), 1, "{:?}", failed.body);
+    assert!(failed_rows[0].get("body").is_none());
+    assert_eq!(failed_rows[0]["last_error"], "provider");
+    assert_eq!(failed_rows[0]["can_resend"], true);
+    let notice_id = failed_rows[0]["id"].as_str().unwrap().to_string();
+    let bad_filter = app
         .call(
-            Method::POST,
-            &format!("/api/sms/failed/{notice_id}/resend"),
-            Some(&admin),
+            Method::GET,
+            "/api/sms/messages?state=nonsense",
+            Some(&support),
             None,
         )
         .await;
+    assert_eq!(bad_filter.status, StatusCode::BAD_REQUEST);
+    let none_old = app
+        .call(
+            Method::GET,
+            "/api/sms/messages?to=2001-01-01",
+            Some(&support),
+            None,
+        )
+        .await;
+    assert_eq!(none_old.body.as_array().unwrap().len(), 0);
+    let path = format!("/api/sms/messages/{notice_id}/resend");
+    let denied = app
+        .call(Method::POST, &path, Some(&support), Some(json!({})))
+        .await;
+    assert_eq!(denied.status, StatusCode::FORBIDDEN, "{:?}", denied.body);
+    // The provider gave no clear answer: it may have been delivered, so confirm first.
+    let unconfirmed = app
+        .call(Method::POST, &path, Some(&admin), Some(json!({})))
+        .await;
+    assert_eq!(unconfirmed.status, StatusCode::CONFLICT);
+    // An opted-out number is never messaged again.
+    call(
+        &app,
+        Method::PUT,
+        "/api/sms/opt-outs",
+        &admin,
+        json!({"phone": "0712345678", "opted_out": true}),
+    )
+    .await;
+    let blocked = app
+        .call(
+            Method::POST,
+            &path,
+            Some(&admin),
+            Some(json!({"confirm_possible_duplicate": true})),
+        )
+        .await;
+    assert_eq!(blocked.status, StatusCode::CONFLICT, "{:?}", blocked.body);
+    call(
+        &app,
+        Method::PUT,
+        "/api/sms/opt-outs",
+        &admin,
+        json!({"phone": "0712345678", "opted_out": false}),
+    )
+    .await;
+    let resent = app
+        .call(
+            Method::POST,
+            &path,
+            Some(&admin),
+            Some(json!({"confirm_possible_duplicate": true})),
+        )
+        .await;
     assert_eq!(resent.status, StatusCode::ACCEPTED, "{:?}", resent.body);
+    // Already queued: a second click cannot queue it twice.
     let again = app
         .call(
             Method::POST,
-            &format!("/api/sms/failed/{notice_id}/resend"),
+            &path,
             Some(&admin),
-            None,
+            Some(json!({"confirm_possible_duplicate": true})),
         )
         .await;
     assert_eq!(again.status, StatusCode::CONFLICT, "{:?}", again.body);
     assert_eq!(run_once(&app.state).await.unwrap().sent, 1);
     let states = notice_states(&app, tenant).await;
     assert_eq!(states.last().unwrap().1, "sent");
+    let sent = app
+        .call(
+            Method::GET,
+            "/api/sms/messages?state=sent",
+            Some(&support),
+            None,
+        )
+        .await;
+    let resent_row = sent
+        .body
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["id"] == notice_id)
+        .unwrap();
+    assert_eq!(resent_row["resends"], 1);
 
     // A hotspot pass bought on the portal queues its own confirmation.
     let services = call(
