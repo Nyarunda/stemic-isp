@@ -13,8 +13,29 @@ use zeroize::Zeroizing;
 
 use crate::AgentError;
 
-const VARIABLE: &str = "WG_AGENT_DATABASE_URL_FILE";
-const CREDENTIAL_PATH: &str = "/run/credentials/isp-wg-agent.service/database-url";
+struct Profile {
+    variable: &'static str,
+    path: &'static str,
+    service: &'static str,
+    role: &'static str,
+    application: &'static str,
+}
+
+const AGENT: Profile = Profile {
+    variable: "WG_AGENT_DATABASE_URL_FILE",
+    path: "/run/credentials/isp-wg-agent.service/database-url",
+    service: "isp-wg-agent.service",
+    role: "isp_wg_agent",
+    application: "isp-wg-agent",
+};
+
+const VERIFIER: Profile = Profile {
+    variable: "WG_VERIFIER_DATABASE_URL_FILE",
+    path: "/run/credentials/isp-wg-helper-lab.service/database-url",
+    service: "isp-wg-helper-lab.service",
+    role: "isp_wg_verifier",
+    application: "isp-wg-helper-lab",
+};
 const MAX_BYTES: u64 = 4096;
 const MAX_CA_BYTES: u64 = 128 * 1024;
 
@@ -49,8 +70,16 @@ fn directory(
 }
 
 pub(super) fn load() -> Result<PgConnectOptions, AgentError> {
-    let path = std::env::var_os(VARIABLE).ok_or(AgentError::InvalidCredentials)?;
-    if path != std::ffi::OsStr::new(CREDENTIAL_PATH) {
+    load_profile(&AGENT)
+}
+
+pub(super) fn load_verifier() -> Result<PgConnectOptions, AgentError> {
+    load_profile(&VERIFIER)
+}
+
+fn load_profile(profile: &Profile) -> Result<PgConnectOptions, AgentError> {
+    let path = std::env::var_os(profile.variable).ok_or(AgentError::InvalidCredentials)?;
+    if path != std::ffi::OsStr::new(profile.path) {
         return invalid();
     }
     // SQLx defaults can read PG* variables. Reject them instead of allowing
@@ -78,7 +107,7 @@ pub(super) fn load() -> Result<PgConnectOptions, AgentError> {
     }
     let run = directory(&root, "run", uid, false)?;
     let credentials = directory(&run, "credentials", uid, false)?;
-    let service = directory(&credentials, "isp-wg-agent.service", uid, true)?;
+    let service = directory(&credentials, profile.service, uid, true)?;
     let mut text = Zeroizing::new(String::new());
     protected_file(&service, "database-url", uid, MAX_BYTES)?
         .take(MAX_BYTES + 1)
@@ -94,7 +123,7 @@ pub(super) fn load() -> Result<PgConnectOptions, AgentError> {
         .map_err(|_| AgentError::InvalidCredentials)?;
     validate_ca(&ca)?;
     // Use bytes read from the verified descriptor, not a path reopened by SQLx.
-    Ok(parse(text.trim_end_matches(['\r', '\n']))?.ssl_root_cert_from_pem(ca))
+    Ok(parse_profile(text.trim_end_matches(['\r', '\n']), profile)?.ssl_root_cert_from_pem(ca))
 }
 
 fn protected_file(directory: &File, name: &str, uid: u32, limit: u64) -> Result<File, AgentError> {
@@ -148,7 +177,7 @@ fn decode(value: &str) -> Result<String, AgentError> {
     Ok(decoded.into_owned())
 }
 
-fn parse(text: &str) -> Result<PgConnectOptions, AgentError> {
+fn parse_profile(text: &str, profile: &Profile) -> Result<PgConnectOptions, AgentError> {
     if text.chars().any(char::is_control) || text.len() as u64 > MAX_BYTES {
         return invalid();
     }
@@ -164,7 +193,7 @@ fn parse(text: &str) -> Result<PgConnectOptions, AgentError> {
     let (user, encoded_password) = userinfo
         .split_once(':')
         .ok_or(AgentError::InvalidCredentials)?;
-    if user != "isp_wg_agent"
+    if user != profile.role
         || location.contains('@')
         || encoded_password.contains('/')
         || encoded_password.contains('?')
@@ -198,17 +227,21 @@ fn parse(text: &str) -> Result<PgConnectOptions, AgentError> {
     Ok(PgConnectOptions::new_without_pgpass()
         .host(host)
         .port(url.port().unwrap_or(5432))
-        .username("isp_wg_agent")
+        .username(profile.role)
         .password(password.as_str())
         .database(&database)
         .ssl_mode(PgSslMode::VerifyFull)
-        .application_name("isp-wg-agent")
+        .application_name(profile.application)
         .disable_statement_logging())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn parse(text: &str) -> Result<PgConnectOptions, AgentError> {
+        parse_profile(text, &AGENT)
+    }
 
     #[test]
     fn ca_input_is_bounded_and_requires_certificate_pem() {
@@ -217,6 +250,20 @@ mod tests {
         assert!(validate_ca(&vec![b'x'; MAX_CA_BYTES as usize + 1]).is_err());
         // Structural validation only; actual DER/trust validation is Rustls.
         assert!(validate_ca(b"-----BEGIN CERTIFICATE-----\nx\n-----END CERTIFICATE-----").is_ok());
+    }
+
+    #[test]
+    fn verifier_profile_cannot_use_agent_credentials_or_override_tls() {
+        let verifier = "postgres://isp_wg_verifier:fake@db.example.test/lab";
+        let agent = "postgres://isp_wg_agent:fake@db.example.test/lab";
+        assert!(parse_profile(verifier, &VERIFIER).is_ok());
+        assert!(parse_profile(agent, &VERIFIER).is_err());
+        assert!(parse_profile(verifier, &AGENT).is_err());
+        assert!(parse_profile(
+            "postgres://isp_wg_verifier:fake@db.example.test/lab?sslmode=disable",
+            &VERIFIER
+        )
+        .is_err());
     }
 
     #[test]

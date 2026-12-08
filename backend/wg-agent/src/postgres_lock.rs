@@ -18,6 +18,7 @@ use crate::{
 };
 
 mod credentials;
+pub mod epoch_verifier;
 
 const VERIFY_SQL: &str = r#"
 SELECT pg_backend_pid() = $1::int4,
