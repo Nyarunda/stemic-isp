@@ -1,6 +1,7 @@
 //! Read-only Router Manager. The executable has no target; only a test
 //! harness may inject a tenant/router-bound numeric loopback mock.
 
+mod adaptive;
 pub mod jobs;
 
 use std::net::SocketAddr;
@@ -55,6 +56,10 @@ struct Credential {
 pub struct Observation {
     #[serde(skip)]
     is_good: bool,
+    #[serde(skip)]
+    current_sample: bool,
+    #[serde(skip)]
+    timely_sample: bool,
     mock_only: bool,
     observation_id: Uuid,
     router_revision: i64,
@@ -93,6 +98,8 @@ async fn latest(
     let rows = sqlx::query_as::<_, Observation>(
         "SELECT is_good, true AS mock_only, observation_id, router_revision, trust_revision, \
          captured_at, expires_at, complete, \
+         (router_revision = r.revision AND r.retired_at IS NULL) AS current_sample, \
+         (captured_at <= statement_timestamp() AND expires_at > statement_timestamp()) AS timely_sample, \
          (complete AND captured_at <= statement_timestamp() AND expires_at > statement_timestamp() \
          AND router_revision = r.revision AND r.retired_at IS NULL) AS fresh, \
          false AS healthy, result, cpu_percent, memory_percent, \
@@ -163,6 +170,7 @@ pub struct Health {
     healthy: bool,
     fresh: bool,
     complete: bool,
+    status: adaptive::HealthStatus,
 }
 
 pub async fn health(
@@ -176,6 +184,18 @@ pub async fn health(
         healthy: row.as_ref().is_some_and(|o| o.attempt.healthy),
         fresh: row.as_ref().is_some_and(|o| o.attempt.fresh),
         complete: row.as_ref().is_some_and(|o| o.attempt.complete),
+        status: row.as_ref().map_or(adaptive::HealthStatus::Unknown, |o| {
+            let a = &o.attempt;
+            adaptive::classify(
+                a.current_sample,
+                a.timely_sample,
+                a.complete,
+                a.healthy,
+                &a.result,
+                a.cpu_percent,
+                a.memory_percent,
+            )
+        }),
     }))
 }
 

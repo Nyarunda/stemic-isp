@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 use tokio::task::JoinSet;
 
 use super::*;
+use super::adaptive;
 use crate::db::Scope;
 
 const MAX_TARGETS: usize = 1000;
@@ -26,6 +27,8 @@ pub struct TickReport {
     pub discarded: usize,
     pub skipped: usize,
     pub failed: usize,
+    pub attempted_tenants: usize,
+    pub low_resource: bool,
 }
 
 pub struct Scheduler {
@@ -33,6 +36,7 @@ pub struct Scheduler {
     targets: Vec<(Uuid, Vec<MockTarget>)>,
     cursor: usize,
     worker: Uuid,
+    force_low_resource: bool,
 }
 
 impl Scheduler {
@@ -55,6 +59,7 @@ impl Scheduler {
             targets: grouped.into_iter().collect(),
             cursor: 0,
             worker: Uuid::new_v4(),
+            force_low_resource: false,
         })
     }
 
@@ -78,19 +83,36 @@ impl Scheduler {
         Ok(())
     }
 
-    /// One bounded round-robin turn. One candidate per tenant, up to eight
-    /// tenants concurrently; the existing shared DB lease limits ALL reads.
+    /// Explicit mock harness override; not an API or production setting.
+    pub fn set_low_resource(&mut self, enabled: bool) {
+        self.force_low_resource = enabled;
+    }
+
+    /// One bounded round-robin turn, preserving local headroom for manual
+    /// reads. The shared database lease still limits all reads globally.
     /// JoinSet aborts children if the harness is cancelled.
     pub async fn tick(&mut self) -> TickReport {
-        let mut report = TickReport::default();
-        let count = self.targets.len().min(8);
+        let pool = &self.state.pool;
+        let busy = (pool.size() as usize).saturating_sub(pool.num_idle());
+        let (budget, low_resource) = adaptive::admission(
+            self.force_low_resource,
+            self.state.router_read_slots.available_permits(),
+            pool.options().get_max_connections() as usize,
+            busy,
+        );
+        let count = self.targets.len().min(budget);
+        let mut report = TickReport {
+            attempted_tenants: count,
+            low_resource,
+            ..TickReport::default()
+        };
         let mut tasks = JoinSet::new();
         for _ in 0..count {
             let (tenant, targets) = self.targets[self.cursor].clone();
             self.cursor = (self.cursor + 1) % self.targets.len();
             let state = self.state.clone();
             let worker = self.worker;
-            tasks.spawn(async move { process(&state, tenant, &targets, worker).await });
+            tasks.spawn(async move { process(&state, tenant, &targets, worker, low_resource).await });
         }
         while let Some(result) = tasks.join_next().await {
             match result {
@@ -133,6 +155,8 @@ struct Work {
     captured: OffsetDateTime,
     deadline: Instant,
     attempt: i32,
+    previous: Option<ReadObservation>,
+    low_resource: bool,
 }
 
 struct ClaimedRead {
@@ -165,7 +189,8 @@ async fn maintenance(conn: &mut PgConnection, tenant: Uuid) -> ApiResult<()> {
     let expired: Vec<Uuid> = sqlx::query_scalar(
         "UPDATE isp.router_jobs SET state=CASE WHEN attempt_count>=5 OR retry_deadline<=now() \
          THEN 'terminal' ELSE 'retry_wait' END, last_result='lease_expired', \
-         due_at=now()+interval '149 seconds', updated_at=now(), \
+         due_at=now()+(CASE WHEN attempt_count<=1 THEN 149 WHEN attempt_count=2 THEN 240 ELSE 270 END \
+         +get_byte(uuid_send(claim_id),0)%30)*interval '1 second', updated_at=now(), \
          claim_id=NULL,worker_id=NULL,lease_until=NULL \
          WHERE tenant_id=$1 AND state='leased' AND lease_until<=clock_timestamp() RETURNING router_id",
     )
@@ -227,6 +252,7 @@ async fn begin(
     tenant: Uuid,
     targets: &[MockTarget],
     worker: Uuid,
+    low_resource: bool,
 ) -> ApiResult<Option<ClaimedRead>> {
     let mut tx = db::begin_scoped(&state.pool, &scope(tenant)).await?;
     short_transaction(&mut tx).await?;
@@ -261,6 +287,7 @@ async fn begin(
         let now: OffsetDateTime = sqlx::query_scalar("SELECT clock_timestamp()")
             .fetch_one(&mut *tx)
             .await?;
+        let mut prior_sample = None;
         if let Some(previous) = latest(&mut tx, tenant, router).await? {
             let attempt = previous.attempt;
             let due = attempt.captured_at + retry_delay(attempt.observation_id, attempt.complete);
@@ -274,6 +301,15 @@ async fn begin(
                 .execute(&mut *tx)
                 .await?;
                 continue;
+            }
+            // Compare only a recent complete current-revision attempt.
+            // Failed latest attempts must not borrow stability from last good.
+            if attempt.complete
+                && attempt.current_sample
+                && attempt.captured_at <= now
+                && attempt.captured_at + Duration::minutes(10) >= now
+            {
+                prior_sample = sample_from_attempt(&attempt);
             }
         }
         let claim_id = Uuid::new_v4();
@@ -327,6 +363,8 @@ async fn begin(
                 captured: now,
                 deadline,
                 attempt: candidate.attempt_count + 1,
+                previous: prior_sample,
+                low_resource,
             },
             prepared,
         }));
@@ -335,9 +373,16 @@ async fn begin(
     Ok(None)
 }
 
-fn retry_seconds(attempt: i32, id: Uuid) -> i64 {
-    let base = if attempt <= 1 { 149 } else { 240 };
-    (base + i64::from(id.as_bytes()[0] % 30)).min(300)
+fn sample_from_attempt(attempt: &Observation) -> Option<ReadObservation> {
+    Some(ReadObservation {
+        cpu_percent: attempt.cpu_percent?,
+        memory_percent: attempt.memory_percent?,
+        version_major: attempt.version_major?,
+        version_minor: attempt.version_minor?,
+        version_patch: attempt.version_patch?,
+        interface_count: attempt.interface_count?,
+        package_count: attempt.package_count?,
+    })
 }
 
 async fn process(
@@ -345,11 +390,13 @@ async fn process(
     tenant: Uuid,
     targets: &[MockTarget],
     worker: Uuid,
+    low_resource: bool,
 ) -> ApiResult<Option<bool>> {
     let Ok(_permit) = state.router_read_slots.try_acquire() else {
         return Ok(None);
     };
-    let Some(ClaimedRead { work, prepared }) = begin(state, tenant, targets, worker).await? else {
+    let Some(ClaimedRead { work, prepared }) = begin(state, tenant, targets, worker, low_resource).await?
+    else {
         return Ok(None);
     };
     // Phase B: no SQL connection or transaction.
@@ -425,10 +472,7 @@ async fn finish(
     }
     let complete = valid && result.is_ok();
     let terminal = !valid
-        || matches!(
-            result,
-            Err(ReadFailure::Tls | ReadFailure::Authentication | ReadFailure::Blocked)
-        )
+        || result.as_ref().err().is_some_and(|failure| adaptive::permanent_failure(*failure))
         || work.attempt >= MAX_ATTEMPTS;
     let next = if complete {
         "queued"
@@ -439,10 +483,11 @@ async fn finish(
     };
     // The manual cooldown uses the actual observation ID. Schedule no
     // earlier than its maximum, so a tick need not spin on the cooldown.
-    let seconds = if complete {
-        89 + i64::from(work.claim.as_bytes()[0] % 30)
-    } else {
-        retry_seconds(work.attempt, work.claim).max(149)
+    let seconds = match result {
+        Ok(value) if complete => {
+            adaptive::success_seconds(value, work.previous, work.low_resource, work.claim)
+        }
+        _ => adaptive::failure_seconds(work.attempt, work.claim, work.low_resource),
     };
     sqlx::query(
         "UPDATE isp.router_jobs SET state=$5,last_result=$6,due_at=clock_timestamp()+$7*interval '1 second', \
@@ -485,7 +530,7 @@ async fn finish(
 async fn abandon(state: &AppState, tenant: Uuid, work: &Work, worker: Uuid) -> ApiResult<()> {
     let mut tx = db::begin_scoped(&state.pool, &scope(tenant)).await?;
     short_transaction(&mut tx).await?;
-    let delay = retry_seconds(work.attempt, work.claim).max(149);
+    let delay = adaptive::failure_seconds(work.attempt, work.claim, work.low_resource);
     let changed = sqlx::query(
         "UPDATE isp.router_jobs SET state=CASE WHEN attempt_count>=5 OR retry_deadline<=now() \
          THEN 'terminal' ELSE 'retry_wait' END,last_result='discarded', \
