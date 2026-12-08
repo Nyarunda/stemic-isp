@@ -75,7 +75,9 @@ fn check_endpoint(stream: &UnixStream, peer: &ExpectedPeer) -> Result<(), Helper
     }
     // Only an already accepted, supervisor-provisioned pathname socket.
     // Never bind, unlink, follow a symlink or accept a path from the wire.
-    let address = stream.local_addr().map_err(|_| HelperError::InvalidEndpoint)?;
+    let address = stream
+        .local_addr()
+        .map_err(|_| HelperError::InvalidEndpoint)?;
     if address.as_pathname() != Some(Path::new(SOCKET)) {
         return Err(HelperError::InvalidEndpoint);
     }
@@ -106,18 +108,24 @@ fn decode(bytes: &[u8; FRAME_SIZE], binding: MockBinding) -> Result<MockRequest,
     }
     let number = |offset: usize| -> Result<i64, HelperError> {
         let n = i64::from_be_bytes(
-            bytes[offset..offset + 8].try_into().map_err(|_| HelperError::Protocol)?,
+            bytes[offset..offset + 8]
+                .try_into()
+                .map_err(|_| HelperError::Protocol)?,
         );
         if n <= 0 {
             return Err(HelperError::Protocol);
         }
         Ok(n)
     };
-    let key: [u8; 32] = bytes[34..66].try_into().map_err(|_| HelperError::Protocol)?;
+    let key: [u8; 32] = bytes[34..66]
+        .try_into()
+        .map_err(|_| HelperError::Protocol)?;
     if key == [0; 32] {
         return Err(HelperError::Protocol);
     }
-    let ip: [u8; 4] = bytes[66..70].try_into().map_err(|_| HelperError::Protocol)?;
+    let ip: [u8; 4] = bytes[66..70]
+        .try_into()
+        .map_err(|_| HelperError::Protocol)?;
     let command = match bytes[1] {
         1 => MockCommand::Add(DesiredPeer {
             public_key: key,
@@ -204,7 +212,8 @@ impl Journal for LabJournal {
     }
 
     fn persist(&mut self, epoch: i64) -> Result<(), HelperError> {
-        self.persist_epoch(epoch).map_err(|_| HelperError::Journal)?;
+        self.persist_epoch(epoch)
+            .map_err(|_| HelperError::Journal)?;
         Ok(())
     }
 }
@@ -281,7 +290,9 @@ impl<J: Journal> Session<J> {
             Instant::now(),
         ) {
             Ok(token) => token,
-            Err(_) if self.model.phase() == crate::fencing::FencePhase::Active => return Ok(REJECT),
+            Err(_) if self.model.phase() == crate::fencing::FencePhase::Active => {
+                return Ok(REJECT)
+            }
             Err(_) => return Err(HelperError::Evidence),
         };
         // No dispatch adapter exists. The lab harness independently supplies
@@ -531,7 +542,10 @@ mod tests {
         assert_eq!(epoch.get(), 1);
         for expected in [ACK, REJECT] {
             client.write_all(&frame()).await.expect("request");
-            session.serve_one(&mut server, &mut source).await.expect("serve");
+            session
+                .serve_one(&mut server, &mut source)
+                .await
+                .expect("serve");
             let mut response = [0; 2];
             client.read_exact(&mut response).await.expect("response");
             assert_eq!(response, [VERSION, expected]);
@@ -543,7 +557,10 @@ mod tests {
         let (mut client, mut server) = UnixStream::pair().expect("socket pair");
         client.write_all(&frame()[..10]).await.expect("partial");
         drop(client);
-        assert_eq!(read_frame(&mut server).await, Err(HelperError::Disconnected));
+        assert_eq!(
+            read_frame(&mut server).await,
+            Err(HelperError::Disconnected)
+        );
     }
 
     #[tokio::test]
