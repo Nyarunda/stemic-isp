@@ -14,6 +14,7 @@ pub mod host_lock;
 #[cfg(target_os = "linux")]
 pub mod postgres_lock;
 pub mod reconciliation;
+pub mod watchdog;
 
 use std::time::Duration;
 
