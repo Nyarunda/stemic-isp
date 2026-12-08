@@ -73,7 +73,9 @@ impl ObservedSnapshot {
         }
         if sequence == 0
             || peers.len() > MAX_PEERS
-            || peers.iter().any(|peer| peer.allowed_ips.len() > MAX_ALLOWED_IPS)
+            || peers
+                .iter()
+                .any(|peer| peer.allowed_ips.len() > MAX_ALLOWED_IPS)
         {
             return Err(ReconcileError::InvalidSnapshot);
         }
