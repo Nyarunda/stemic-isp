@@ -159,7 +159,7 @@ pub async fn record_payment(
             &ctx,
             tenant.tenant_id,
             Permission::PaymentsRecord,
-            true,
+            false,
         )
         .await?;
 
@@ -476,7 +476,7 @@ pub async fn adjust_wallet(
             &ctx,
             tenant.tenant_id,
             Permission::WalletAdjust,
-            true,
+            false,
         )
         .await?;
         let existing = sqlx::query_as::<_, AdjustmentView>(&format!(

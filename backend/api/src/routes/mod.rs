@@ -10,6 +10,7 @@ pub mod platform;
 pub mod platform_staff;
 pub mod platform_support;
 pub mod routers;
+pub mod subscriptions;
 pub mod tenant;
 pub mod validate;
 pub mod wireguard;
