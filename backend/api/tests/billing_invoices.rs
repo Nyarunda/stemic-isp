@@ -7,12 +7,10 @@ mod common;
 
 use axum::http::{Method, StatusCode};
 use common::{unique, TestApp, PASSWORD};
-use isp_api::db::{self, Scope};
 use serde_json::{json, Value};
 use uuid::Uuid;
 
 struct Isp {
-    tenant: Uuid,
     owner: String,
     admin: String,
     support: String,
@@ -21,7 +19,7 @@ struct Isp {
 
 async fn isp(app: &TestApp) -> Isp {
     let platform = app.platform_session().await;
-    let (tenant, owner_email) = app.create_isp(&platform).await;
+    let (_tenant, owner_email) = app.create_isp(&platform).await;
     let owner = app.owner_session(&owner_email).await;
     let mut cookies = Vec::new();
     for role in ["admin", "support", "viewer"] {
@@ -31,7 +29,6 @@ async fn isp(app: &TestApp) -> Isp {
     }
     let mut cookies = cookies.into_iter();
     Isp {
-        tenant,
         owner,
         admin: cookies.next().unwrap(),
         support: cookies.next().unwrap(),
