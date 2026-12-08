@@ -166,9 +166,15 @@ BEGIN
     result := isp.wireguard_record_observation(2,2,(snapshot->>'revision')::bigint,
         clock_timestamp(),observation);
     IF (result->>'known_present')::int<>1 OR (result->>'changed')::int<>0
-        OR NOT isp.wireguard_router_path_ready(
-            '00000000-0000-0000-0000-000000000102','00000000-0000-0000-0000-000000000302')
-    THEN RAISE EXCEPTION 'non-superuser report/readiness failed'; END IF;
+    THEN RAISE EXCEPTION 'non-superuser report failed'; END IF;
+END
+$$;
+-- Readiness uses statement_timestamp(): verify in a fresh statement.
+DO $$
+BEGIN
+    IF NOT isp.wireguard_router_path_ready(
+        '00000000-0000-0000-0000-000000000102','00000000-0000-0000-0000-000000000302')
+    THEN RAISE EXCEPTION 'non-superuser readiness failed'; END IF;
 END
 $$;
 RESET ROLE;
