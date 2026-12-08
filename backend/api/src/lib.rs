@@ -29,7 +29,7 @@ use crate::routes::{
     auth as auth_routes, billing, billing_settings, customers, health, invitations,
     journal as journal_routes, phone, plans, platform, platform_staff, platform_support, portal,
     refunds, reports, reversal, routers, settlement, sms as sms_routes, subscriptions, tenant,
-    vouchers, wireguard,
+    voucher_voids, vouchers, wireguard,
 };
 use crate::state::AppState;
 
@@ -177,6 +177,14 @@ pub fn app(state: AppState) -> Router {
             "/agents/{id}/batches",
             get(vouchers::list_batches).post(vouchers::create_batch),
         )
+        .route(
+            "/agents/{id}/batches/{batch}/voids",
+            post(voucher_voids::request_void),
+        )
+        .route("/agents/{id}/voids", get(voucher_voids::list_voids))
+        .route("/voids/{id}/approve", post(voucher_voids::approve_void))
+        .route("/voids/{id}/reject", post(voucher_voids::reject_void))
+        .route("/voids/{id}/cancel", post(voucher_voids::cancel_void))
         .route(
             "/public/portal/{slug}/vouchers/redeem",
             post(vouchers::redeem),

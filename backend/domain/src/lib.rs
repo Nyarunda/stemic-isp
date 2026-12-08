@@ -36,10 +36,12 @@ pub enum Permission {
     PaymentsRefund,
     VouchersRead,
     VouchersManage,
+    VouchersVoid,
+    VouchersVoidApprove,
 }
 
 impl Permission {
-    pub const ALL: [Permission; 25] = [
+    pub const ALL: [Permission; 27] = [
         Permission::TenantRead,
         Permission::TenantManage,
         Permission::UsersRead,
@@ -65,6 +67,8 @@ impl Permission {
         Permission::PaymentsRefund,
         Permission::VouchersRead,
         Permission::VouchersManage,
+        Permission::VouchersVoid,
+        Permission::VouchersVoidApprove,
     ];
 
     pub const fn key(self) -> &'static str {
@@ -94,6 +98,8 @@ impl Permission {
             Permission::PaymentsRefund => "payments.refund",
             Permission::VouchersRead => "vouchers.read",
             Permission::VouchersManage => "vouchers.manage",
+            Permission::VouchersVoid => "vouchers.void",
+            Permission::VouchersVoidApprove => "vouchers.void_approve",
         }
     }
 

@@ -279,13 +279,13 @@ jobs:
         run: |
           psql -v ON_ERROR_STOP=1 -v migrator_password=ci_migrator_only -v app_password=ci_app_only \
             -f infrastructure/postgres/bootstrap.sql
-      - name: Migrate (adopts versions 1-2, applies 3-33)
+      - name: Migrate (adopts versions 1-2, applies 3-34)
         run: |
           cargo run -q --bin isp-migrate | tee upgrade.log
           grep -q "baseline: recorded existing migration 1" upgrade.log
           grep -q "baseline: recorded existing migration 2" upgrade.log
           ! grep -q pending upgrade.log
-          test "$(psql -tAc 'SELECT max(version) FROM isp.schema_version')" = "33"
+          test "$(psql -tAc 'SELECT max(version) FROM isp.schema_version')" = "34"
           test "$(psql -tAc "SELECT count(*) FROM isp.tenants WHERE slug = 'existing-isp'")" = "1"
           psql -v ON_ERROR_STOP=1 -f tests/tenant_isolation.sql | grep -q PASS
 
