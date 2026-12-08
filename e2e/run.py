@@ -181,6 +181,7 @@ def seed_isp_a(isp):
             status, order, _ = public.call("POST", f"/api/public/portal/{isp['slug']}/orders", {
                 "plan_id": plan_id, "phone": phone, "idempotency_key": key})
             if status == 429:
+                print("seed note: portal rate limit, waiting", flush=True)
                 time.sleep(3)
                 continue
             break
@@ -204,10 +205,13 @@ def seed_isp_b(isp):
 
 
 def seed():
+    print(f"seed: start {time.strftime('%X')}", flush=True)
     platform, _ = login_with_mfa(PLATFORM_EMAIL, PLATFORM_PASSWORD)
     a = make_isp(platform, "oxy-test", "OxyWiFi (test)")
     b = make_isp(platform, "other-test", "Other ISP (test)")
+    print(f"seed: ISPs created at {time.strftime('%X')}", flush=True)
     data_a = seed_isp_a(a)
+    print(f"seed: ISP A done at {time.strftime('%X')}", flush=True)
     seed_isp_b(b)
     return {"a": a, "b": b, "data": data_a}
 
@@ -358,7 +362,9 @@ def browser_tests(playwright, state):
                 open_page(page, path, ready)
                 text = visible_text(page)
                 expect("not found" not in text.lower() or title == "Audit log", "page shows a not-found message")
-                expect(page.locator("[role=alert]").count() == 0, "page shows an error: " + page.locator("[role=alert]").first.inner_text())
+                alerts = page.locator("[role=alert]")
+                if alerts.count():
+                    raise AssertionError("page shows an error: " + alerts.first.inner_text(timeout=2000))
                 expect(len(watch.failures) == before, "failed API calls: " + ", ".join(watch.failures[before:]))
                 no_overflow(page)
                 snap(page, viewport, f"owner-{title}")
@@ -534,6 +540,7 @@ def write_report(state):
     text = "\n".join(lines) + "\n"
     (OUT / "REPORT.md").write_text(text)
     (OUT / "results.json").write_text(json.dumps(results, indent=2))
+    print(text)
     summary = os.environ.get("GITHUB_STEP_SUMMARY")
     if summary:
         with open(summary, "a") as handle:
