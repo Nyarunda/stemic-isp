@@ -19,4 +19,5 @@ pub mod settlement;
 pub mod subscriptions;
 pub mod tenant;
 pub mod validate;
+pub mod vouchers;
 pub mod wireguard;
