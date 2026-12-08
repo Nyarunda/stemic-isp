@@ -163,6 +163,10 @@ pub fn app(state: AppState) -> Router {
             post(portal::mock_pay),
         )
         .route("/reports/billing", get(reports::billing_report))
+        .route(
+            "/reports/billing/hotspot-by-plan",
+            get(reports::hotspot_by_plan),
+        )
         .route("/payments", get(billing::list_payments))
         .route("/payments/{id}/reverse", post(reversal::reverse_payment))
         .route("/periods/{id}/refund", post(refunds::refund_period))

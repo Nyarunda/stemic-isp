@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { onMounted, ref, watch } from 'vue'
-import { api, formatKes, type BillingReport } from '../api'
+import { computed, onMounted, ref, watch } from 'vue'
+import { api, formatKes, type BillingReport, type HotspotPlanSales } from '../api'
 import { session } from '../session'
 
 function isoDay(date: Date): string {
@@ -14,6 +14,10 @@ const now = new Date()
 const from = ref(isoDay(new Date(now.getFullYear(), now.getMonth(), 1)))
 const to = ref(isoDay(now))
 const report = ref<BillingReport | null>(null)
+const hotspot = ref<HotspotPlanSales[]>([])
+const hotspotTotal = computed(() => hotspot.value.reduce((sum, row) => ({
+  passes: sum.passes + row.passes, gross: sum.gross + row.gross_minor, net: sum.net + row.net_minor, tax: sum.tax + row.tax_minor,
+}), { passes: 0, gross: 0, net: 0, tax: 0 }))
 const loading = ref(false)
 const error = ref('')
 let generation = 0
@@ -23,11 +27,16 @@ async function load() {
   loading.value = true
   error.value = ''
   try {
-    const result = await api<BillingReport>('GET', `/reports/billing?from=${from.value}&to=${to.value}`)
-    if (generation === current) report.value = result
+    const range = `from=${from.value}&to=${to.value}`
+    const [result, sold] = await Promise.all([
+      api<BillingReport>('GET', `/reports/billing?${range}`),
+      api<HotspotPlanSales[]>('GET', `/reports/billing/hotspot-by-plan?${range}`),
+    ])
+    if (generation === current) { report.value = result; hotspot.value = sold }
   } catch (e) {
     if (generation === current) {
       report.value = null
+      hotspot.value = []
       error.value = e instanceof Error ? e.message : String(e)
     }
   } finally {
@@ -70,6 +79,26 @@ watch(() => session.me?.active_tenant?.id, () => { void load() })
             <tr><th scope="row">Unpaid invoices (now)</th><td>{{ report.outstanding_invoices }} · {{ formatKes(report.outstanding_minor) }}</td></tr>
           </tbody>
         </table>
+      </div>
+    </div>
+    <div v-if="report" class="card card-flush">
+      <div class="card-header">
+        <h2>Hotspot sales by plan</h2>
+        <p class="description">Passes paid for in this range, as booked at payment. Reversals and refunds are in the figures above.</p>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Plan</th><th>Passes</th><th>Sales (with tax)</th><th>Excluding tax</th><th>Tax</th></tr></thead>
+          <tbody>
+            <tr v-for="row in hotspot" :key="row.plan_id">
+              <td>{{ row.plan_name }}</td><td>{{ row.passes }}</td><td>{{ formatKes(row.gross_minor) }}</td><td>{{ formatKes(row.net_minor) }}</td><td>{{ formatKes(row.tax_minor) }}</td>
+            </tr>
+            <tr v-if="hotspot.length">
+              <th scope="row">Total</th><th>{{ hotspotTotal.passes }}</th><th>{{ formatKes(hotspotTotal.gross) }}</th><th>{{ formatKes(hotspotTotal.net) }}</th><th>{{ formatKes(hotspotTotal.tax) }}</th>
+            </tr>
+          </tbody>
+        </table>
+        <p v-if="!hotspot.length" class="empty">No hotspot passes were sold in this range.</p>
       </div>
     </div>
   </div>

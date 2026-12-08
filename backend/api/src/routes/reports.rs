@@ -96,22 +96,28 @@ SELECT coalesce((SELECT credit_net FROM net WHERE code = '4100'), 0)::bigint AS 
                                                WHERE r.tenant_id = t.tenant_id \
                                                  AND r.settlement_id = t.id))) o";
 
-pub async fn billing_report(
-    State(state): State<AppState>,
-    ctx: AuthContext,
-    Query(query): Query<ReportQuery>,
-) -> ApiResult<Json<BillingReport>> {
-    let tenant = ctx.require_tenant(Permission::BillingRead)?;
+/// The range rules shared by the report endpoints: real dates, in order, and
+/// about a year at most so one request stays cheap.
+fn check_range(query: &ReportQuery) -> ApiResult<()> {
     let bad = |message: &str| ApiError::BadRequest(message.into());
     let from = valid_date(&query.from).ok_or_else(|| bad("from must be a date like 2026-01-31"))?;
     let to = valid_date(&query.to).ok_or_else(|| bad("to must be a date like 2026-01-31"))?;
     if from > to {
         return Err(bad("from must not be after to"));
     }
-    // About a year at most, so one request stays cheap.
     if to.0 - from.0 > 1 || (to.0 - from.0 == 1 && (to.1, to.2) > (from.1, from.2)) {
         return Err(bad("the range can be at most one year"));
     }
+    Ok(())
+}
+
+pub async fn billing_report(
+    State(state): State<AppState>,
+    ctx: AuthContext,
+    Query(query): Query<ReportQuery>,
+) -> ApiResult<Json<BillingReport>> {
+    let tenant = ctx.require_tenant(Permission::BillingRead)?;
+    check_range(&query)?;
     let mut tx = db::begin_scoped(&state.pool, &ctx.tenant_scope(tenant)).await?;
     let report = sqlx::query_as::<_, BillingReport>(REPORT_SQL)
         .bind(tenant.tenant_id)
@@ -121,6 +127,55 @@ pub async fn billing_report(
         .await?;
     tx.commit().await?;
     Ok(Json(report))
+}
+
+#[derive(Serialize, sqlx::FromRow)]
+pub struct HotspotPlanSales {
+    pub plan_id: uuid::Uuid,
+    /// The plan's name on its most recent sale in the range.
+    pub plan_name: String,
+    pub passes: i64,
+    pub gross_minor: i64,
+    pub net_minor: i64,
+    pub tax_minor: i64,
+}
+
+/// Hotspot passes sold per plan, by the day the payment arrived (the ISP's own
+/// days, range inclusive), as booked at payment. Reversals and refunds appear
+/// in the main report, not here. Biggest seller first.
+const HOTSPOT_BY_PLAN_SQL: &str = "\
+WITH tz AS (SELECT coalesce((SELECT time_zone FROM isp.service_settings WHERE tenant_id = $1), \
+                            'Africa/Nairobi') AS z), \
+     w AS (SELECT ($2::text::date)::timestamp AT TIME ZONE z AS s, \
+                  (($3::text::date) + 1)::timestamp AT TIME ZONE z AS e FROM tz) \
+SELECT o.plan_id, \
+       (array_agg(o.plan_name ORDER BY o.paid_at DESC))[1] AS plan_name, \
+       count(*)::bigint AS passes, \
+       sum(o.gross_minor)::bigint AS gross_minor, \
+       sum(o.net_minor)::bigint AS net_minor, \
+       sum(o.tax_minor)::bigint AS tax_minor \
+  FROM isp.hotspot_orders o, w \
+ WHERE o.tenant_id = $1 AND o.status = 'paid' AND o.paid_at >= w.s AND o.paid_at < w.e \
+ GROUP BY o.plan_id \
+ ORDER BY sum(o.gross_minor) DESC, o.plan_id \
+ LIMIT 500";
+
+pub async fn hotspot_by_plan(
+    State(state): State<AppState>,
+    ctx: AuthContext,
+    Query(query): Query<ReportQuery>,
+) -> ApiResult<Json<Vec<HotspotPlanSales>>> {
+    let tenant = ctx.require_tenant(Permission::BillingRead)?;
+    check_range(&query)?;
+    let mut tx = db::begin_scoped(&state.pool, &ctx.tenant_scope(tenant)).await?;
+    let rows = sqlx::query_as::<_, HotspotPlanSales>(HOTSPOT_BY_PLAN_SQL)
+        .bind(tenant.tenant_id)
+        .bind(&query.from)
+        .bind(&query.to)
+        .fetch_all(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(Json(rows))
 }
 
 #[cfg(test)]
