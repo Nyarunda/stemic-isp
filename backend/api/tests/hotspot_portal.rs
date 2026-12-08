@@ -570,3 +570,102 @@ async fn batch_speed_is_all_or_nothing_and_stays_inside_one_isp() {
     let theirs = app.get("/api/plans", &other.admin).await;
     assert_eq!(theirs.body[0]["down_kbps"], 5000);
 }
+
+#[tokio::test]
+async fn the_report_lists_paid_hotspot_sales_by_plan_with_tax_split() {
+    let Some(app) = common::setup().await else {
+        return;
+    };
+    let isp = isp(&app).await;
+    let other = isp_other(&app).await;
+    let configured = call(
+        &app,
+        Method::PUT,
+        "/api/billing/settings",
+        &isp.owner,
+        json!({"invoice_lead_days": 5, "max_prepaid_periods": 12,
+            "finance_adjust_limit_minor": 0, "auto_suspend_days": null,
+            "time_zone": "Africa/Nairobi", "tax_mode": "exclusive", "tax_rate_bp": 1600,
+            "tax_name": "VAT", "tax_registration": ""}),
+    )
+    .await;
+    assert_eq!(configured.status, StatusCode::OK, "{:?}", configured.body);
+    enable_services(&app, &isp).await;
+    let small = plan(&app, &isp, "hotspot", 10_000).await;
+    let large = plan(&app, &isp, "hotspot", 20_000).await;
+    let slug = open_hotspot(&app, &isp).await;
+    let base = format!("/api/public/portal/{slug}");
+
+    paid_order(&app, &base, small, "0712 100 001").await;
+    paid_order(&app, &base, large, "0712 100 002").await;
+    paid_order(&app, &base, large, "0712 100 003").await;
+    // Pending is not a sale.
+    let pending = public(
+        &app,
+        Method::POST,
+        &format!("{base}/orders"),
+        Some(order(small, "0712 100 004", &unique("pending-key"))),
+    )
+    .await;
+    assert_eq!(pending.status, StatusCode::CREATED, "{:?}", pending.body);
+
+    // A window around today, worked out by the database so the test never
+    // depends on the machine's date.
+    let mut tx = db::begin_scoped(
+        &app.app_pool,
+        &Scope {
+            tenant_id: Some(isp.tenant),
+            ..Scope::default()
+        },
+    )
+    .await
+    .unwrap();
+    let (from, to): (String, String) =
+        sqlx::query_as("SELECT (current_date - 1)::text, (current_date + 1)::text")
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap();
+    tx.commit().await.unwrap();
+
+    let path = format!("/api/reports/billing/hotspot-by-plan?from={from}&to={to}");
+    let report = app.get(&path, &isp.admin).await;
+    assert_eq!(report.status, StatusCode::OK, "{:?}", report.body);
+    let rows = report.body.as_array().unwrap();
+    assert_eq!(rows.len(), 2, "{rows:?}");
+    // Biggest seller first.
+    assert_eq!(rows[0]["plan_id"], large.to_string());
+    assert_eq!(rows[0]["passes"], 2);
+    assert_eq!(rows[0]["gross_minor"], 46_400);
+    assert_eq!(rows[0]["net_minor"], 40_000);
+    assert_eq!(rows[0]["tax_minor"], 6_400);
+    assert_eq!(rows[1]["plan_id"], small.to_string());
+    assert_eq!(rows[1]["passes"], 1);
+    assert_eq!(rows[1]["gross_minor"], 11_600);
+
+    // A range with no sales is empty; another ISP sees none of it.
+    let empty = app
+        .get(
+            "/api/reports/billing/hotspot-by-plan?from=2001-01-01&to=2001-01-02",
+            &isp.admin,
+        )
+        .await;
+    assert_eq!(empty.status, StatusCode::OK);
+    assert!(empty.body.as_array().unwrap().is_empty());
+    let theirs = app.get(&path, &other.admin).await;
+    assert_eq!(theirs.status, StatusCode::OK);
+    assert!(theirs.body.as_array().unwrap().is_empty());
+    // Same range rules as the main report.
+    for bad in [
+        "from=2026-02-30&to=2026-03-01",
+        "from=2026-03-02&to=2026-03-01",
+        "from=2025-01-01&to=2026-06-01",
+    ] {
+        let refused = app
+            .get(
+                &format!("/api/reports/billing/hotspot-by-plan?{bad}"),
+                &isp.admin,
+            )
+            .await;
+        assert_eq!(refused.status, StatusCode::BAD_REQUEST, "{bad}");
+    }
+}
