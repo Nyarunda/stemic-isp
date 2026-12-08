@@ -104,6 +104,9 @@ async fn enable_services(app: &TestApp, isp: &Isp) {
     )
     .await;
     assert_eq!(services.status, StatusCode::OK, "{:?}", services.body);
+}
+
+async fn open_hotspot(app: &TestApp, isp: &Isp) -> String {
     let saved = call(
         app,
         Method::PUT,
