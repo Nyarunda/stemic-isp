@@ -811,4 +811,31 @@ async fn operator_archive_is_scoped_and_prevents_automatic_reenrollment() {
     .await
     .unwrap();
     assert_ne!(current, job);
+
+    // A concurrently locked row must report 'busy' (0027), not raise 55P03.
+    let operator_scope = Scope {
+        tenant_id: Some(tenant),
+        ..Scope::default()
+    };
+    let mut holder = begin_scoped(&app.migrator_pool, &operator_scope)
+        .await
+        .unwrap();
+    sqlx::query("SELECT 1 FROM isp.router_jobs WHERE tenant_id=$1 AND router_id=$2 FOR UPDATE")
+        .bind(tenant)
+        .bind(router)
+        .fetch_all(&mut *holder)
+        .await
+        .unwrap();
+    let mut contender = begin_scoped(&app.migrator_pool, &operator_scope)
+        .await
+        .unwrap();
+    let status: String = sqlx::query_scalar("SELECT isp.router_job_archive($1,$2)")
+        .bind(router)
+        .bind(current)
+        .fetch_one(&mut *contender)
+        .await
+        .unwrap();
+    assert_eq!(status, "busy");
+    contender.rollback().await.unwrap();
+    holder.rollback().await.unwrap();
 }
