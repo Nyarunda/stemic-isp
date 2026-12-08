@@ -69,7 +69,7 @@ impl Scheduler {
                     .fetch_one(&mut *tx)
                     .await?;
                 match status.as_str() {
-                    "enrolled" | "existing" => tx.commit().await?,
+                    "enrolled" | "existing" | "archived" => tx.commit().await?,
                     "missing" => return Err(ApiError::NotFound),
                     _ => return Err(ApiError::Unavailable),
                 }
@@ -133,6 +133,10 @@ struct Work {
     captured: OffsetDateTime,
     deadline: Instant,
     attempt: i32,
+}
+
+struct ClaimedRead {
+    work: Work,
     prepared: Result<PreparedRead, ReadFailure>,
 }
 
@@ -223,7 +227,7 @@ async fn begin(
     tenant: Uuid,
     targets: &[MockTarget],
     worker: Uuid,
-) -> ApiResult<Option<Work>> {
+) -> ApiResult<Option<ClaimedRead>> {
     let mut tx = db::begin_scoped(&state.pool, &scope(tenant)).await?;
     short_transaction(&mut tx).await?;
     if !tenant_lock(&mut tx, tenant).await? || !active(&mut tx, tenant).await? {
@@ -314,14 +318,16 @@ async fn begin(
         )
         .await?;
         tx.commit().await?;
-        return Ok(Some(Work {
-            router,
-            revision: candidate.revision,
-            pin: candidate.tls_fingerprint,
-            claim: claim_id,
-            captured: now,
-            deadline,
-            attempt: candidate.attempt_count + 1,
+        return Ok(Some(ClaimedRead {
+            work: Work {
+                router,
+                revision: candidate.revision,
+                pin: candidate.tls_fingerprint,
+                claim: claim_id,
+                captured: now,
+                deadline,
+                attempt: candidate.attempt_count + 1,
+            },
             prepared,
         }));
     }
@@ -343,14 +349,29 @@ async fn process(
     let Ok(_permit) = state.router_read_slots.try_acquire() else {
         return Ok(None);
     };
-    let Some(work) = begin(state, tenant, targets, worker).await? else {
+    let Some(ClaimedRead { work, prepared }) = begin(state, tenant, targets, worker).await? else {
         return Ok(None);
     };
     // Phase B: no SQL connection or transaction.
-    let result = read(work.prepared, work.deadline).await;
+    let result = read(prepared, work.deadline).await;
+    let finished = finish(state, tenant, &work, worker, result).await;
+    if !matches!(&finished, Ok(Some(true))) && abandon(state, tenant, &work, worker).await.is_err() {
+        tracing::warn!("mock router job cleanup failed; lease will expire");
+    }
+    finished
+}
+
+async fn finish(
+    state: &AppState,
+    tenant: Uuid,
+    work: &Work,
+    worker: Uuid,
+    result: Result<ReadObservation, ReadFailure>,
+) -> ApiResult<Option<bool>> {
     let mut tx = db::begin_scoped(&state.pool, &scope(tenant)).await?;
     short_transaction(&mut tx).await?;
     if !tenant_lock(&mut tx, tenant).await? {
+        tx.rollback().await?;
         return Ok(Some(false));
     }
     let current: Option<(i64, String)> = sqlx::query_as(
@@ -381,8 +402,10 @@ async fn process(
         tx.rollback().await?;
         return Ok(Some(false));
     }
-    let valid =
-        active(&mut tx, tenant).await? && current.as_ref() == Some(&(work.revision, work.pin));
+    let valid = active(&mut tx, tenant).await?
+        && current
+            .as_ref()
+            .is_some_and(|(revision, pin)| *revision == work.revision && pin == &work.pin);
     let code = if valid {
         result.as_ref().err().map_or("ok", |failure| failure.code())
     } else {
@@ -454,4 +477,45 @@ async fn process(
     .await?;
     tx.commit().await?;
     Ok(Some(valid))
+}
+
+/// I/O has ended. Abandon only the exact unexpired job/worker claim without
+/// taking tenant or router locks. On failure, lease expiry is the fallback.
+async fn abandon(state: &AppState, tenant: Uuid, work: &Work, worker: Uuid) -> ApiResult<()> {
+    let mut tx = db::begin_scoped(&state.pool, &scope(tenant)).await?;
+    short_transaction(&mut tx).await?;
+    let delay = retry_seconds(work.attempt, work.claim).max(149);
+    let changed = sqlx::query(
+        "UPDATE isp.router_jobs SET state=CASE WHEN attempt_count>=5 OR retry_deadline<=now() \
+         THEN 'terminal' ELSE 'retry_wait' END,last_result='discarded', \
+         due_at=clock_timestamp()+$5*interval '1 second',updated_at=now(), \
+         claim_id=NULL,worker_id=NULL,lease_until=NULL \
+         WHERE tenant_id=$1 AND router_id=$2 AND state='leased' AND claim_id=$3 \
+         AND worker_id=$4 AND lease_until>clock_timestamp()",
+    )
+    .bind(tenant)
+    .bind(work.router)
+    .bind(work.claim)
+    .bind(worker)
+    .bind(delay as f64)
+    .execute(&mut *tx)
+    .await?
+    .rows_affected();
+    if changed == 1 {
+        let _: bool = sqlx::query_scalar("SELECT isp.router_read_finish($1,$2)")
+            .bind(work.router)
+            .bind(work.claim)
+            .fetch_one(&mut *tx)
+            .await?;
+        audit::record(
+            &mut tx,
+            &AuditEvent::new("routers.job_abandoned", Outcome::Failure)
+                .tenant(tenant)
+                .target("router", work.router)
+                .details(serde_json::json!({"result": "discarded"})),
+        )
+        .await?;
+    }
+    tx.commit().await?;
+    Ok(())
 }
