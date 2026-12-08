@@ -56,7 +56,7 @@ Chart additions: `1300 Agent float receivable/prepaid` is not needed under prepa
 | Voucher redeemed | 2400 Deferred voucher revenue | 4100 Revenue (net) and 2200 Tax payable |
 | Agent commission | 5200 Agent commission expense | 2400 (recognises the discount at redemption) |
 | Voucher expires unredeemed | 2400 | 4950 Breakage income (policy: ISP keeps it; owner to confirm) |
-| Batch voided | 2400 | 2300 Agent float |
+| Batch voided | 2400 | 2300 Agent float (see `phase-7-voucher-voiding-design.md`, design only) |
 
 Revenue is recognised **on redemption** (cash-basis rule extended: the agent's cash arrived earlier, but the service is delivered at redemption). Tax follows the ISP's tax mode at redemption. Open question for the owner: recognise tax at issue or redemption (recommended: redemption).
 

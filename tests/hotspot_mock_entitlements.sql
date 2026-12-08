@@ -124,10 +124,15 @@ DO $capacity$
 DECLARE p uuid := '00000000-0000-0000-0000-000000028701';
     d bytea := decode(repeat('11',32),'hex');
 BEGIN
-    IF isp.hotspot_mock_stage(p,d,1)<>'full'
-        OR EXISTS(SELECT 1 FROM isp.hotspot_access_intents WHERE pass_id=p)
+    -- Mutating functions and readback must use separate SQL statements.
+    -- A SELECT subquery in the same expression may retain the snapshot
+    -- taken before the volatile function's writes.
+    IF isp.hotspot_mock_stage(p,d,1) IS DISTINCT FROM 'full' THEN
+        RAISE EXCEPTION 'stage did not report global full'; END IF;
+    IF EXISTS(SELECT 1 FROM isp.hotspot_access_intents WHERE pass_id=p)
         OR EXISTS(SELECT 1 FROM isp.hotspot_access_device_bindings WHERE pass_id=p)
         OR EXISTS(SELECT 1 FROM isp.hotspot_access_mock_jobs WHERE pass_id=p)
+        OR (SELECT queued_count FROM isp.hotspot_mock_queue_capacity) IS DISTINCT FROM 1000
         THEN RAISE EXCEPTION 'full admission must be atomic'; END IF;
 END $capacity$;
 SELECT set_config('app.tenant_id',md5('cap-tenant-1')::uuid::text,true);
@@ -146,11 +151,29 @@ SELECT set_config('app.tenant_id','00000000-0000-0000-0000-000000028001',true);
 DO $capacity$
 DECLARE p uuid := '00000000-0000-0000-0000-000000028701';
     d bytea := decode(repeat('11',32),'hex');
+    stage_result text;
+    queued integer;
 BEGIN
-    IF isp.hotspot_mock_stage(p,d,1)<>'queued'
-        OR isp.hotspot_mock_stage(p,d,1)<>'queued'
-        OR (SELECT queued_count FROM isp.hotspot_mock_queue_capacity)<>1000
-        THEN RAISE EXCEPTION 'slot reuse or replay failed'; END IF;
+    -- Assert each effect and readback independently. Do not combine
+    -- mutating function calls and snapshot reads in one OR expression.
+    stage_result := isp.hotspot_mock_stage(p,d,1);
+    IF stage_result IS DISTINCT FROM 'queued' THEN
+        RAISE EXCEPTION 'slot reuse admission returned %',stage_result; END IF;
+    SELECT queued_count INTO queued FROM isp.hotspot_mock_queue_capacity;
+    IF queued IS DISTINCT FROM 1000 THEN
+        RAISE EXCEPTION 'slot reuse counter expected 1000, got %',queued; END IF;
+    IF (SELECT count(*) FROM isp.hotspot_access_intents WHERE pass_id=p)<>1
+        OR (SELECT count(*) FROM isp.hotspot_access_device_bindings WHERE pass_id=p)<>1
+        OR (SELECT count(*) FROM isp.hotspot_access_mock_jobs WHERE pass_id=p AND state='queued')<>1
+        THEN RAISE EXCEPTION 'slot reuse did not create exactly one intent, binding and queued job'; END IF;
+    stage_result := isp.hotspot_mock_stage(p,d,1);
+    IF stage_result IS DISTINCT FROM 'queued' THEN
+        RAISE EXCEPTION 'replay at global capacity returned %',stage_result; END IF;
+    SELECT queued_count INTO queued FROM isp.hotspot_mock_queue_capacity;
+    IF queued IS DISTINCT FROM 1000 THEN
+        RAISE EXCEPTION 'replay changed global capacity: %',queued; END IF;
+    IF (SELECT count(*) FROM isp.hotspot_access_mock_jobs WHERE pass_id=p AND state='queued')<>1
+        THEN RAISE EXCEPTION 'replay did not preserve unique queued job'; END IF;
 END $capacity$;
 ROLLBACK;
 DO $capacity$
