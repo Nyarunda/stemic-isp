@@ -12,8 +12,8 @@ use isp_api::router_manager::MockTarget;
 use mock::{test_tls_config, MockOptions, MockRouter, ReadFault, PASSWORD, USER};
 use serde_json::json;
 use std::io::{self, Write};
-use std::sync::{Arc, Mutex};
 use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex};
 use uuid::Uuid;
 
 const PIN: &str = include_str!("../../routeros/tests/tls/router.sha256");
@@ -144,8 +144,8 @@ async fn tenant_scoped_read_manager_and_redaction() {
     .await
     .unwrap();
     sqlx::query(
-        "UPDATE isp.router_observations SET captured_at=clock_timestamp()-interval '10 minutes', \
-         expires_at=clock_timestamp()-interval '8 minutes' WHERE tenant_id=$1 AND router_id=$2",
+        "UPDATE isp.router_observations SET captured_at=captured_at-interval '10 minutes', \
+         expires_at=expires_at-interval '10 minutes' WHERE tenant_id=$1 AND router_id=$2",
     )
     .bind(tenant)
     .bind(router)
