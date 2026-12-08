@@ -25,7 +25,7 @@ use axum::{middleware as axum_middleware, Extension, Router};
 use crate::routes::{
     auth as auth_routes, billing, billing_settings, customers, health, invitations,
     journal as journal_routes, phone, plans, platform, platform_staff, platform_support, portal,
-    refunds, reversal, routers, settlement, subscriptions, tenant, wireguard,
+    refunds, reports, reversal, routers, settlement, subscriptions, tenant, wireguard,
 };
 use crate::state::AppState;
 
@@ -159,6 +159,7 @@ pub fn app(state: AppState) -> Router {
             "/public/portal/{slug}/orders/{id}/mock-pay",
             post(portal::mock_pay),
         )
+        .route("/reports/billing", get(reports::billing_report))
         .route("/payments", get(billing::list_payments))
         .route("/payments/{id}/reverse", post(reversal::reverse_payment))
         .route("/periods/{id}/refund", post(refunds::refund_period))

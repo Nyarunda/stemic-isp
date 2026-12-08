@@ -17,6 +17,7 @@ const router = createRouter({
         { path: '', component: () => import('./views/DashboardView.vue') },
         { path: 'customers', component: () => import('./views/CustomersView.vue') },
         { path: 'customers/:id/billing', component: () => import('./views/CustomerBillingView.vue') },
+        { path: 'reports/billing', component: () => import('./views/BillingReportView.vue') },
         { path: 'billing/settings', component: () => import('./views/BillingSettingsView.vue') },
         { path: 'portal-settings', component: () => import('./views/PortalSettingsView.vue') },
         { path: 'plans', component: () => import('./views/PlansView.vue') },

@@ -207,3 +207,9 @@ export function formatDuration(minutes: number): string {
   if (minutes % 60 === 0) { const h = minutes / 60; return h === 1 ? '1 hour' : `${h} hours` }
   return `${minutes} minutes`
 }
+
+export interface BillingReport {
+  revenue_minor: number; tax_minor: number; cash_minor: number; mpesa_minor: number; bank_minor: number
+  refunds_minor: number; invoices_issued: number; wallet_liability_minor: number
+  outstanding_invoices: number; outstanding_minor: number
+}

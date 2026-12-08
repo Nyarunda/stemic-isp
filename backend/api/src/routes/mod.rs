@@ -12,6 +12,7 @@ pub mod platform_staff;
 pub mod platform_support;
 pub mod portal;
 pub mod refunds;
+pub mod reports;
 pub mod reversal;
 pub mod routers;
 pub mod settlement;
