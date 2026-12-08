@@ -513,13 +513,11 @@ async fn scheduled_mock_reads_share_leases_and_preserve_good_data() {
     tx.rollback().await.unwrap();
 
     // Move only the scheduled due time and attempt cooldown in test DB.
-    sqlx::query(
-        "UPDATE isp.router_jobs SET due_at=now()-interval '1 second' WHERE tenant_id=$1",
-    )
-    .bind(tenant)
-    .execute(&app.migrator_pool)
-    .await
-    .unwrap();
+    sqlx::query("UPDATE isp.router_jobs SET due_at=now()-interval '1 second' WHERE tenant_id=$1")
+        .bind(tenant)
+        .execute(&app.migrator_pool)
+        .await
+        .unwrap();
     let mut tx = begin_scoped(
         &app.app_pool,
         &Scope {
@@ -562,17 +560,20 @@ async fn scheduled_mock_reads_share_leases_and_preserve_good_data() {
     assert!(!failed.body.to_string().contains(PASSWORD));
     assert_eq!(scheduler.tick().await.skipped, 1);
     let retired = app
-        .post(&format!("{path}/retire"), Some(&cookie), json!({"revision":1}))
+        .post(
+            &format!("{path}/retire"),
+            Some(&cookie),
+            json!({"revision":1}),
+        )
         .await;
     assert_eq!(retired.status, StatusCode::OK);
     assert_eq!(scheduler.tick().await.skipped, 1);
-    let state: String = sqlx::query_scalar(
-        "SELECT state FROM isp.router_jobs WHERE tenant_id=$1 AND router_id=$2",
-    )
-    .bind(tenant)
-    .bind(router)
-    .fetch_one(&app.migrator_pool)
-    .await
-    .unwrap();
+    let state: String =
+        sqlx::query_scalar("SELECT state FROM isp.router_jobs WHERE tenant_id=$1 AND router_id=$2")
+            .bind(tenant)
+            .bind(router)
+            .fetch_one(&app.migrator_pool)
+            .await
+            .unwrap();
     assert_eq!(state, "cancelled");
 }
