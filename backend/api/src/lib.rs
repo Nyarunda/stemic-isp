@@ -159,6 +159,13 @@ pub fn app(state: AppState) -> Router {
         )
         .route("/public/portal/{slug}", get(portal::public_page))
         .route(
+            "/sms/settings",
+            get(sms_routes::get_settings).put(sms_routes::put_settings),
+        )
+        .route("/sms/provider", put(sms_routes::put_provider))
+        .route("/sms/test", post(sms_routes::send_test))
+        .route("/sms/opt-outs", put(sms_routes::put_opt_out))
+        .route(
             "/agents",
             get(vouchers::list_agents).post(vouchers::create_agent),
         )

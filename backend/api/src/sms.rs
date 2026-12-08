@@ -323,7 +323,7 @@ fn run_sender(
     };
     let written = child.stdin.take().is_some_and(|mut input| {
         // Dropping the handle closes stdin so the program sees end of input.
-        credentials.map_or(true, |block| input.write_all(block.as_bytes()).is_ok())
+        credentials.is_none_or(|block| input.write_all(block.as_bytes()).is_ok())
             && input.write_all(text.as_bytes()).is_ok()
     });
     if written {
