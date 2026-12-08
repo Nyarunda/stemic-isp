@@ -60,6 +60,8 @@ pub struct Observation {
     current_sample: bool,
     #[serde(skip)]
     timely_sample: bool,
+    #[serde(skip)]
+    polling_slow_reason: Option<String>,
     mock_only: bool,
     observation_id: Uuid,
     router_revision: i64,
@@ -102,7 +104,7 @@ async fn latest(
          (captured_at <= statement_timestamp() AND expires_at > statement_timestamp()) AS timely_sample, \
          (complete AND captured_at <= statement_timestamp() AND expires_at > statement_timestamp() \
          AND router_revision = r.revision AND r.retired_at IS NULL) AS fresh, \
-         false AS healthy, result, cpu_percent, memory_percent, \
+         false AS healthy, result, cpu_percent, memory_percent, polling_slow_reason, \
          version_major, version_minor, version_patch, interface_count, package_count \
          FROM (SELECT false AS is_good, a.* FROM isp.router_observations a \
                WHERE tenant_id=$1 AND router_id=$2 \
@@ -171,6 +173,8 @@ pub struct Health {
     fresh: bool,
     complete: bool,
     status: adaptive::HealthStatus,
+    polling_slowed: bool,
+    polling_slow_reason: Option<String>,
 }
 
 pub async fn health(
@@ -179,8 +183,14 @@ pub async fn health(
     Path(router): Path<Uuid>,
 ) -> ApiResult<Json<Health>> {
     let Json(row) = observation(State(state), ctx, Path(router)).await?;
+    let polling_slow_reason = row
+        .as_ref()
+        .filter(|o| o.attempt.current_sample && o.attempt.complete)
+        .and_then(|o| o.attempt.polling_slow_reason.clone());
     Ok(Json(Health {
         mock_only: true,
+        polling_slowed: polling_slow_reason.is_some(),
+        polling_slow_reason,
         healthy: row.as_ref().is_some_and(|o| o.attempt.healthy),
         fresh: row.as_ref().is_some_and(|o| o.attempt.fresh),
         complete: row.as_ref().is_some_and(|o| o.attempt.complete),
@@ -386,7 +396,7 @@ pub async fn test_connection(
     }
     let code = result.as_ref().err().map_or("ok", |failure| failure.code());
     let complete = result.is_ok();
-    publish(&mut tx, tenant.tenant_id, router, revision, now, result).await?;
+    publish(&mut tx, tenant.tenant_id, router, revision, now, result, None).await?;
     audit::record(
         &mut tx,
         &AuditEvent::new(
@@ -419,6 +429,7 @@ async fn publish(
     revision: i64,
     now: OffsetDateTime,
     result: Result<ReadObservation, ReadFailure>,
+    polling_slow_reason: Option<&str>,
 ) -> ApiResult<()> {
     let code = result.as_ref().err().map_or("ok", |failure| failure.code());
     let value = result.ok();
@@ -427,8 +438,8 @@ async fn publish(
         "INSERT INTO isp.router_observations (tenant_id,router_id,observation_id, \
          router_revision,trust_revision,captured_at,expires_at,complete,result, \
          cpu_percent,memory_percent,version_major,version_minor,version_patch, \
-         interface_count,package_count) \
-         VALUES ($1,$2,$3,$4,$4,$5::timestamptz,$5::timestamptz+interval '2 minutes',$6,$7,$8,$9,$10,$11,$12,$13,$14) \
+         interface_count,package_count,polling_slow_reason) \
+         VALUES ($1,$2,$3,$4,$4,$5::timestamptz,$5::timestamptz+interval '2 minutes',$6,$7,$8,$9,$10,$11,$12,$13,$14,$15) \
          ON CONFLICT (tenant_id,router_id) DO UPDATE SET \
          observation_id=EXCLUDED.observation_id,router_revision=EXCLUDED.router_revision, \
          trust_revision=EXCLUDED.trust_revision,captured_at=EXCLUDED.captured_at, \
@@ -436,7 +447,7 @@ async fn publish(
          cpu_percent=EXCLUDED.cpu_percent,memory_percent=EXCLUDED.memory_percent, \
          version_major=EXCLUDED.version_major,version_minor=EXCLUDED.version_minor, \
          version_patch=EXCLUDED.version_patch,interface_count=EXCLUDED.interface_count, \
-         package_count=EXCLUDED.package_count",
+         package_count=EXCLUDED.package_count,polling_slow_reason=EXCLUDED.polling_slow_reason",
     )
     .bind(tenant)
     .bind(router)
@@ -452,6 +463,7 @@ async fn publish(
     .bind(value.map(|v| v.version_patch))
     .bind(value.map(|v| v.interface_count))
     .bind(value.map(|v| v.package_count))
+    .bind(polling_slow_reason)
     .execute(&mut *conn)
     .await?;
     if value.is_some() {
@@ -466,7 +478,7 @@ async fn publish(
              cpu_percent=EXCLUDED.cpu_percent,memory_percent=EXCLUDED.memory_percent, \
              version_major=EXCLUDED.version_major,version_minor=EXCLUDED.version_minor, \
              version_patch=EXCLUDED.version_patch,interface_count=EXCLUDED.interface_count, \
-             package_count=EXCLUDED.package_count",
+             package_count=EXCLUDED.package_count,polling_slow_reason=EXCLUDED.polling_slow_reason",
         )
         .bind(tenant)
         .bind(router)

@@ -11,6 +11,8 @@ pub(super) enum HealthStatus {
     Stale,
     Unreachable,
     Degraded,
+    AuthenticationFailed,
+    TlsFailed,
     Healthy,
 }
 
@@ -30,6 +32,15 @@ pub(super) fn classify(
     if !current {
         return HealthStatus::Unknown;
     }
+    // Trust/authentication failures remain actionable for the current
+    // revision even after their observation TTL. Never call them healthy.
+    if !complete {
+        match result {
+            "authentication" => return HealthStatus::AuthenticationFailed,
+            "tls" => return HealthStatus::TlsFailed,
+            _ => {}
+        }
+    }
     if !timely {
         return HealthStatus::Stale;
     }
@@ -43,8 +54,19 @@ pub(super) fn classify(
     }
     match result {
         "timeout" | "unavailable" => HealthStatus::Unreachable,
-        "tls" | "authentication" | "invalid_reply" => HealthStatus::Degraded,
+        "invalid_reply" => HealthStatus::Degraded,
         _ => HealthStatus::Unknown,
+    }
+}
+
+/// Only successful scheduled reads may carry intentional slowdown context.
+pub(super) fn slow_reason(value: ReadObservation, low_resource: bool) -> Option<&'static str> {
+    if low_resource {
+        Some("local_pressure")
+    } else if resource_pressure(value.cpu_percent, value.memory_percent) {
+        Some("router_pressure")
+    } else {
+        None
     }
 }
 
@@ -164,7 +186,15 @@ mod tests {
         );
         assert_eq!(
             classify(true, true, false, false, "tls", None, None),
-            Degraded
+            TlsFailed
+        );
+        assert_eq!(
+            classify(true, false, false, false, "authentication", None, None),
+            AuthenticationFailed
+        );
+        assert_eq!(
+            classify(false, false, false, false, "tls", None, None),
+            Unknown
         );
         assert_eq!(
             classify(true, true, false, false, "blocked", None, None),
@@ -189,7 +219,12 @@ mod tests {
             assert!((240..=269).contains(&success_seconds(now, None, true, id)));
             assert!(retry_seconds(1, id) < retry_seconds(2, id));
             assert!(retry_seconds(2, id) < retry_seconds(3, id));
-            assert!((270..=299).contains(&retry_seconds(5, id)));
+            for attempt in 3..=5 {
+                assert!((270..=299).contains(&retry_seconds(attempt, id)));
+            }
+            assert_eq!(slow_reason(sample(85, 20), false), Some("router_pressure"));
+            assert_eq!(slow_reason(now, true), Some("local_pressure"));
+            assert_eq!(slow_reason(now, false), None);
             assert!(failure_seconds(1, id, true) >= retry_seconds(1, id));
             let mut changed = now;
             changed.version_patch += 1;

@@ -29,12 +29,19 @@ pub struct TickReport {
     pub failed: usize,
     pub attempted_tenants: usize,
     pub low_resource: bool,
+    /// Completed traversals of the configured tenant list, not device reads.
+    pub rotation: u64,
+    pub configured_tenants: usize,
+    pub configured_targets: usize,
+    pub next_tenant_offset: usize,
 }
 
 pub struct Scheduler {
     state: AppState,
     targets: Vec<(Uuid, Vec<MockTarget>)>,
     cursor: usize,
+    rotation: u64,
+    target_count: usize,
     worker: Uuid,
     force_low_resource: bool,
 }
@@ -46,6 +53,7 @@ impl Scheduler {
         if targets.len() > MAX_TARGETS {
             return Err(ApiError::Unavailable);
         }
+        let target_count = targets.len();
         let mut grouped: BTreeMap<Uuid, Vec<MockTarget>> = BTreeMap::new();
         for target in targets {
             let group = grouped.entry(target.tenant).or_default();
@@ -58,6 +66,8 @@ impl Scheduler {
             state,
             targets: grouped.into_iter().collect(),
             cursor: 0,
+            rotation: 0,
+            target_count,
             worker: Uuid::new_v4(),
             force_low_resource: false,
         })
@@ -104,12 +114,17 @@ impl Scheduler {
         let mut report = TickReport {
             attempted_tenants: count,
             low_resource,
+            configured_tenants: self.targets.len(),
+            configured_targets: self.target_count,
             ..TickReport::default()
         };
         let mut tasks = JoinSet::new();
         for _ in 0..count {
             let (tenant, targets) = self.targets[self.cursor].clone();
             self.cursor = (self.cursor + 1) % self.targets.len();
+            if self.cursor == 0 {
+                self.rotation = self.rotation.saturating_add(1);
+            }
             let state = self.state.clone();
             let worker = self.worker;
             tasks.spawn(
@@ -124,6 +139,8 @@ impl Scheduler {
                 _ => report.failed += 1,
             }
         }
+        report.rotation = self.rotation;
+        report.next_tenant_offset = self.cursor;
         report
     }
 
@@ -470,6 +487,7 @@ async fn finish(
             work.revision,
             work.captured,
             result,
+            result.ok().and_then(|value| adaptive::slow_reason(value, work.low_resource)),
         )
         .await?;
     }
