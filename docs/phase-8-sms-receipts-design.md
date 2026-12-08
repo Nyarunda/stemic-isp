@@ -18,14 +18,16 @@ Start with the first two (the customer already acted and expects confirmation). 
 - **Off by default, per ISP.** Platform `SMS_ENABLED` must be on and the ISP must switch notices on, each notice type separately.
 - **Consent.** A receipt goes only to the number the customer gave us for that service (customer phone, or the phone typed at the portal). No marketing, no other recipients. Customers can be marked "no SMS".
 - **Content.** Fixed templates, filled only with: ISP display name, amount, date, plan name, reference, balance, care phone. No names of other people, no tokens, no passwords, no voucher codes, no router details. Templates are code, not free text from staff, so an attacker with staff access cannot send arbitrary messages to customers.
-- **Cost control.** Existing platform daily cap stays. Add a per-ISP daily cap (default 200) and a monthly count shown to the ISP. Open question: does the ISP pay per message through its own provider account, or does the platform resell? Recommended: each ISP uses the platform sender at cost, shown as a monthly count, billed outside this system for now.
+- **Provider: each ISP brings its own account (owner decision, 8 Dec 2026).** The platform never pays for or resells SMS. An ISP owner enters their provider credentials (Africa's Talking first: username and API key) and an optional sender name. They are stored like router passwords: encrypted, write-only, MFA-gated to set or replace, no read-back endpoint, never logged or audited, never sent to the browser. Support recovers by replacing them and pressing "send test message".
+- **Sender contract extension.** The platform sender program (`SMS_SENDER_COMMAND`) still runs with an empty environment. For an ISP's own account the API adds `--stdin-credentials`: standard input then carries `AT_USERNAME=...` and `AT_API_KEY=...` lines, a blank line, then the message. Credentials never appear in arguments, environment or logs. The existing platform account stays for phone-number verification codes only.
+- **Cost control.** Platform daily cap stays as a safety limit. Per-ISP daily cap default 200 (adjustable by the ISP, maximum 5,000), and a monthly count shown to the ISP. Since the ISP pays its own provider, the cap protects them from a loop, not the platform.
 - **Never block the money path.** Notices are written to an outbox row inside the same transaction as the payment (so a receipt is never lost or duplicated), and a separate worker sends them. A failed or slow SMS provider never fails a payment or redemption.
 - **Idempotent.** One notice per (ISP, event id, notice type), enforced by a unique key. Retries: 3 attempts, backoff 1, 5, 30 minutes, then `failed` (visible, not retried forever).
 - **Privacy.** Phone numbers are masked in logs and audit; the message text is stored (needed for support disputes) for 90 days, then dropped, keeping only status and time.
 
 ## 3. Data (migration 0025 outline)
 
-`isp.sms_settings` (tenant, enabled, per-type switches, daily cap, sender id), `isp.sms_notices` (tenant, id, kind, event ref, phone, text, state `queued|sent|failed|skipped`, attempts, next_attempt_at, sent_at; unique tenant+kind+event ref), forced RLS like other tables; only the system worker updates state. A customer flag `sms_opt_out`.
+`isp.sms_settings` (tenant, enabled, per-type switches, daily cap, sender id; provider credentials live in the encrypted secrets store under `sms.provider`, never in this table), `isp.sms_notices` (tenant, id, kind, event ref, phone, text, state `queued|sent|failed|skipped`, attempts, next_attempt_at, sent_at; unique tenant+kind+event ref), forced RLS like other tables; only the system worker updates state. A customer flag `sms_opt_out`.
 
 ## 4. Delivery slices
 
@@ -33,10 +35,10 @@ Start with the first two (the customer already acted and expects confirmation). 
 2. Staff screen: switches, today/month counts, failed list with resend (rate limited).
 3. Invoice and expiry reminders using the existing billing clock.
 
-## 5. Decisions needed
+## 5. Decisions (owner, 8 Dec 2026)
 
-1. Cost model: ISPs use the platform sender and pay per message later (recommended), or each ISP brings its own provider account?
-2. Start with payment receipt and hotspot pass notices only (recommended)?
-3. Retention of message text: 90 days (recommended)?
-4. Default per-ISP daily cap 200?
-5. Customer consent: opt-out flag only (recommended), or explicit opt-in at registration?
+1. Cost model: each ISP brings its own provider account. Decided.
+2. First slice: payment receipt and hotspot pass notices only. Decided.
+3. Message text kept 90 days. Decided.
+4. Default per-ISP daily cap 200. Decided (adjustable per ISP).
+5. Consent: opt-out flag only. Decided.
