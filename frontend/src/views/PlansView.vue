@@ -253,7 +253,7 @@ onUnmounted(() => { generation++ })
         <p class="description">Price changes affect future invoices only.</p>
       </div>
       <div class="card-content form-grid">
-        <div v-if="form.kind === 'hotspot' && mode === 'create'" class="field">
+        <div v-if="form.kind === 'hotspot' && mode === 'create'" class="field wide">
           <label>Quick pass length</label>
           <div class="actions">
             <button v-for="template in passTemplates" :key="template.minutes" class="btn btn-outline btn-sm" type="button" @click="applyTemplate(template)">{{ template.label }}</button>
@@ -340,5 +340,6 @@ onUnmounted(() => { generation++ })
 .actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 .stack { display: flex; flex-direction: column; gap: 16px; }
 .check { display: flex; gap: 8px; align-items: center; }
+.wide { grid-column: 1 / -1; }
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 </style>
