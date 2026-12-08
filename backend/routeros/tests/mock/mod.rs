@@ -22,10 +22,21 @@ pub const USER: &str = "api-user";
 pub const PASSWORD: &str = "correct horse";
 const CHALLENGE: &str = "0f1e2d3c4b5a69788796a5b4c3d2e1f0";
 
+#[derive(Clone, Copy, Default)]
+pub enum ReadFault {
+    #[default]
+    None,
+    Oversized,
+    Truncated,
+    Slow,
+    SecretEcho,
+}
+
 #[derive(Clone)]
 pub struct MockOptions {
     pub legacy_login: bool,
     pub interfaces: usize,
+    pub read_fault: ReadFault,
     /// Serve API-SSL with this configuration instead of the plain API.
     pub tls: Option<Arc<rustls::ServerConfig>>,
 }
@@ -35,6 +46,7 @@ impl Default for MockOptions {
         Self {
             legacy_login: false,
             interfaces: 8,
+            read_fault: ReadFault::None,
             tls: None,
         }
     }
@@ -66,6 +78,7 @@ pub struct Stats {
     pub connections: AtomicUsize,
     pub logins: AtomicUsize,
     pub commands: AtomicUsize,
+    pub unexpected_read_commands: AtomicUsize,
     pub in_flight: AtomicUsize,
     pub max_in_flight: AtomicUsize,
     pub cancels: AtomicUsize,
@@ -171,6 +184,18 @@ where
         };
         stats.commands.fetch_add(1, Ordering::SeqCst);
         let path = String::from_utf8_lossy(&words[0]).into_owned();
+        if !matches!(
+            path.as_str(),
+            "/login"
+                | "/system/resource/print"
+                | "/system/package/print"
+                | "/interface/print"
+                | "/cancel"
+        ) {
+            stats
+                .unexpected_read_commands
+                .fetch_add(1, Ordering::SeqCst);
+        }
         let tag = word_with(&words, b".tag=");
         let tagged = |mut v: Vec<String>| {
             if let Some(t) = &tag {
@@ -236,6 +261,27 @@ where
                 reply(&writer, &tagged(vec![s("!done")])).await;
             }
             "/system/resource/print" => {
+                match options.read_fault {
+                    ReadFault::None => {}
+                    ReadFault::Oversized => {
+                        reply(&writer, &tagged(vec![s("!re"), "x".repeat(2048)])).await;
+                        return;
+                    }
+                    ReadFault::Truncated => {
+                        let mut stream = writer.lock().await;
+                        let _ = stream.write_all(&[4, b'!', b'r']).await;
+                        let _ = stream.flush().await;
+                        return;
+                    }
+                    ReadFault::Slow => {
+                        tokio::time::sleep(Duration::from_secs(6)).await;
+                        return;
+                    }
+                    ReadFault::SecretEcho => {
+                        reply(&writer, &[s(PASSWORD)]).await;
+                        return;
+                    }
+                }
                 reply(
                     &writer,
                     &tagged(vec![

@@ -18,6 +18,7 @@ path = "src/bin/migrate.rs"
 
 [dependencies]
 isp-domain = { path = "../domain" }
+isp-routeros = { path = "../routeros" }
 isp-secrets = { path = "../secrets" }
 axum.workspace = true
 tokio.workspace = true
@@ -39,6 +40,8 @@ tracing.workspace = true
 tracing-subscriber.workspace = true
 
 [dev-dependencies]
+md-5 = "0.10"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 tower.workspace = true
 http-body-util.workspace = true
 
