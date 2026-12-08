@@ -10,20 +10,34 @@ is not permission to activate access.
 
 Migration 0020 records hotspot_orders and immutable hotspot_passes, with
 one pass per paid order and a deferred check tying payment to the matching
-balanced journal entry. A pass remains an entitlement, never evidence of
-router access. The existing portal payment path is mock-only. Agent
-vouchers (design PR #73) are a separate financial lane; do not assume their
-schema or accounting policy is approved. A future redeemed voucher may
-produce an equivalent entitlement only through its committed, single-use
-redemption and verified accounting transaction. Never create access from
-a code string, browser claim, unconfirmed payment or duplicate webhook.
+balanced journal entry. Migration 0023 (voucher slice 1, PR #74) makes
+order_id nullable and adds nullable voucher_id. The database CHECK
+hotspot_passes_one_source requires exactly one source; each source has a
+tenant-scoped unique constraint and composite foreign key. The voucher
+and paid-order paths converge on the immutable pass, not a payment
+provider or a voucher code. The existing portal payment path is mock-only.
 
-The entitlement source is immutable and uniquely bound to tenant and
-source ID. Future durable outbox or committed entitlement scanner delivers
-an idempotent intent; at-least-once delivery does not mean exactly-once
+For an order-backed pass, verify the committed paid order, matching
+journal and pass. For a voucher-backed pass, verify the committed
+single-use redeemed voucher, matching batch/plan duration snapshot and
+accounting required by the voucher redemption path. Do not require an
+order or charge the customer again for a prepaid voucher. Code issuance,
+batch approval, agent float, an unredeemed voucher or a code entered into
+the browser is not an access entitlement. Any missing, contradictory or
+unverified backing fails closed; the existing order-specific deferred
+trigger is not a claim that the voucher financial path has identical
+database enforcement.
+
+Use (tenant_id, hotspot_pass_id) as the canonical intent idempotency key
+and composite FK to isp.hotspot_passes. Store or derive the typed source
+(order or voucher) and its ID from that pass, never a browser-supplied
+source ID. Do not create one intent per event or one per source type.
+A future durable outbox or committed entitlement scanner delivers the
+same intent on replay; at-least-once delivery does not mean exactly-once
 router effects. Financial transactions never wait on network I/O. Do not
-edit applied migrations, change paid status to represent connectivity,
-or automatically reverse a journal because provisioning failed.
+edit applied migrations, change paid/redeemed state to represent
+connectivity, or automatically reverse a journal because provisioning
+failed.
 
 ## Tenant and client binding
 
@@ -47,17 +61,58 @@ Keep the existing write-only credential rotation form and MFA/audit
 requirements; credentials are encrypted through isp-secrets and used
 only by the backend. No credential reveal or read endpoint.
 
+## Devices per pass and privacy (proposed initial defaults)
+
+Start with one distinct bound device and at most one simultaneous
+session per pass. Snapshot the device limit at entitlement creation;
+the first independently authenticated router session binds the device,
+and reconnects of the same verified device share the same absolute end
+time. Enforce the binding and single-session admission atomically under
+the tenant/pass identity, not merely by a RouterOS concurrent-user
+setting. Do not let a second device evict the first or inherit access.
+No automatic roaming, device transfer, MAC-only authentication or
+multi-device sharing in the first implementation. A randomized MAC or
+device replacement requires an authenticated, audited support-assisted
+rebind with verified termination of the old session; never reset the
+activation clock or redeem_by, and never admit two devices during the
+transition. If identity or termination is uncertain, deny the rebind.
+
+Use a tenant-scoped, versioned keyed HMAC of the canonical six-byte
+router-observed MAC for equality checks, with a separate server-held key;
+never use a bare hash, full voucher code or MAC as an access credential.
+The MAC is only a secondary device binding alongside the authenticated
+session identity. Raw MACs are processed transiently in the trusted
+backend/router and are not persisted centrally, returned in customer
+APIs or included in audit, SMS or logs. Where the router necessarily
+retains MAC/session state, require bounded cleanup and readback during
+the later approved lab. Keep the central device pseudonym only while
+the entitlement is eligible or active and for a proposed maximum of
+30 days after terminal expiry/revocation or abandoned redemption.
+Delete it at that deadline (including derivative lookup records),
+subject to documented legal hold and backup expiry policy; retain only
+non-identifying audit identifiers and required financial records.
+The HMAC is still personal data, not anonymization. The one-device
+limit and 30-day retention are proposed defaults for owner/privacy
+review, not pre-existing policy.
+
 ## Proposed data and state (no migration here)
 
-Future schema number must be coordinated with the voucher and scheduler
-lanes; use the next unapplied number, never rewrite history.
+Any implementation migration must be 0027 or later: SMS notices use
+0025 and router job recovery reserves 0026. Recheck main and coordinate
+with parallel work at implementation time; use the next unused version
+at or above 0027, never rewrite applied history.
 
 - hotspot_site_bindings: tenant, site, router composite reference,
   approved hotspot service/profile and revision, enabled state.
-- hotspot_access_intents: tenant, unique entitlement source and source ID,
-  router/binding revision, logical managed access ID, duration snapshot,
-  entitlement_committed_at, redeem_by, activation state and immutable
-  start/end once confirmed. No secret or raw device payload.
+- hotspot_access_intents: tenant, unique hotspot_pass_id and composite
+  FK to hotspot_passes, typed source derived from the immutable pass,
+  router/binding revision, logical managed access ID, duration and
+  device-limit snapshots, entitlement timestamp, redeem_by, activation
+  state and immutable start/end once confirmed. No secret or raw device
+  payload.
+- hotspot_access_device_bindings: tenant/pass, pseudonymous device key
+  and key version, verified session binding and retention deadline;
+  atomically enforce one device and one concurrent session. No raw MAC.
 - hotspot_access_attempts: tenant/intent, generation, operation ID,
   redacted result, timestamps, approved epoch reference and revision;
   bounded operational history with append-only audit.
@@ -74,11 +129,28 @@ reviewed migration. No existing pass mutation or new table in this note.
 
 ## Activation clock and redemption window (owner decisions)
 
-Persist redeem_by once at committed entitlement time plus 24 hours,
-using trusted UTC database time; retries, reconnects, duplicate payment
-callbacks and voucher redeliveries never extend it. Reject activation
-at or after the deadline. This 24-hour window is distinct from a voucher's
-sale/expiry policy and the purchased internet duration.
+Use the same clock rule for both sources: the trusted database-generated
+immutable hotspot_passes.created_at recorded in the transaction that
+issues the pass (payment settlement or successful voucher redemption).
+It becomes authoritative only when that transaction commits; it is not
+the timestamp when a worker later discovers the pass. PostgreSQL now()
+is transaction-start time, not literal COMMIT time; this conservative
+timestamp must not be replaced by a later worker timestamp. Persist
+redeem_by = that timestamp + 24 hours exactly once in the entitlement
+intent, and enforce it in every first-activation attempt. Backfill
+existing passes using their original created_at, never migration time.
+A pass already past its deadline cannot be newly activated.
+
+For a voucher, the batch's voucher sale/redemption expiry controls when
+the unused code can be redeemed. The separate 24-hour activation window
+starts when successful single-use redemption creates the pass, not when
+the voucher was generated or sold. For an order, it starts when the paid
+order creates the pass. Retries, reconnects, duplicate payment callbacks,
+voucher replays, operator rebinds and failed attempts cannot extend it.
+Reject first confirmed activation at or after redeem_by. An already
+activated pass can reconnect after redeem_by only until its immutable
+purchased-service end time. Never confuse the voucher validity window,
+the pass activation window and the purchased internet duration.
 
 Purchased time starts at first independently confirmed activation, not
 purchase, job dispatch or receipt of an unverified API ACK. Persist
@@ -94,11 +166,58 @@ An uncertain activation may require containment, independent readback
 and owner-approved support/refund handling. Never use retry to grant
 additional time or silently create another pass.
 
-Local enforcement must expire both the managed user and any existing
-sessions even if manager, database or hub is down; verify deadline
-semantics and reboot behavior in a disposable mock/lab before approval.
-No timeout dependent solely on a periodic cloud job. Deny after expiry,
-and do not restore expired access as compensation.
+## RouterOS wall-clock expiry without scripts (proposed architecture)
+
+Use the native HotSpot RADIUS Session-Timeout attribute to enforce a
+bounded lifetime on each admitted session at the router itself, and a
+trusted authorization service to deny reauthentication beyond the
+immutable absolute UTC end_at. This is a proposed future RADIUS-based
+design, not implemented by the existing three-command API-SSL manager.
+MikroTik documents that Session-Timeout overrides the HotSpot profile's
+session timeout and that the native HotSpot timeout logs the client out.
+See the official [RADIUS documentation](https://help.mikrotik.com/docs/spaces/ROS/pages/328097/RADIUS)
+and [HotSpot documentation](https://help.mikrotik.com/docs/spaces/ROS/pages/56459266/HotSpot%20-%20Captive%20portal).
+
+For every login or reconnect, the trusted authorization service verifies
+the same tenant/pass, bound device, active entitlement and original
+absolute end_at. Return a finite timeout of at most the remaining
+wall-clock seconds, rounded down with a conservative, independently
+validated bound for clock uncertainty, authorization response age and
+admission delay. Deny when the remaining budget is nonpositive, timing
+is uncertain or authority cannot be verified. Never return the full
+purchased duration again on reconnect. Reject delayed/replayed accepts;
+the bound must hold from authorization to actual router admission.
+An existing session must time out locally even if the manager, RADIUS
+service, database or hub is unavailable. New or resumed sessions must
+fail closed if authorization is unavailable. No offline grants, local
+fallback credentials, cached MAC/cookie login or bypass for managed
+passes that could evade the original deadline. Use a verified protected
+RADIUS channel (e.g. RadSec with identity verification), independently
+approved and fenced; do not open any real RADIUS or RouterOS connection.
+
+Do not use RouterOS scripts, on-login/on-logout hooks, scheduler scripts,
+arbitrary commands, or uptime/traffic counters as the expiry clock.
+A static per-session timeout alone would reset on reconnect; limit-uptime
+alone measures connected time, not elapsed wall time. The combination of
+absolute server-side admission cutoff and router-local remaining-time
+session limit is necessary. Reboot must clear old session authority and
+require fresh bounded authorization; no persisted cookie or restored
+session may extend the deadline. Local expiry must stop traffic, not just
+change a displayed state. Expired entitlement remains denied even if
+an inactive device-side record has not yet been removed.
+
+The first activation handshake still has an unresolved proof obligation:
+a router-local timer must be installed before traffic is granted, and
+its initial deadline must agree with the independently confirmed first
+activation timestamp. No undocumented atomic behavior or exact clock
+agreement is assumed. The approved lab must prove bounded authorization
+delay, clock/reboot behavior, cutoff with existing traffic and no
+reauthentication bypass. If native mechanisms cannot guarantee these
+properties on the intended RouterOS version/license, do not substitute
+scripts or cloud cleanup; keep activation BLOCKED and revisit the design.
+The eventual protected RADIUS path is additional scope requiring
+separate approval, not permission to bypass the independent firewall
+and fencing gates for router management.
 
 ## Mandatory gates (all must hold concurrently)
 
@@ -185,16 +304,22 @@ numbers, credential values, opaque claim tokens or raw replies.
 
 ## Test plan (mock only)
 
-Use synthetic orders, mock payment and future mock voucher redemption,
-explicit loopback TLS RouterOS simulator, and disposable database fixtures.
+Use synthetic orders, mock payment and committed synthetic voucher
+redemption, explicit loopback TLS RouterOS simulator, and disposable
+database fixtures. Test both nullable source combinations, reject
+neither/both, replay each source without duplicate intent, and distinguish
+voucher expiry from the immutable 24-hour post-redemption window.
 Test concurrent duplicate delivery, cross-tenant source/route spoofing,
 wrong profile/revision, stale lease and epoch, all gates missing singly,
 wrong pin/CA/name before password, bounded concurrency, lost response,
 partial readback, worker suspension/cancellation, wrong owned object,
 24-hour redemption boundary, first confirmed activation and immutable
 deadline, retry without extension, local expiry while worker absent,
-reboot semantics, stale session termination, failed revocation and
-financial consistency. Assert zero mutation dispatch while any gate is
+RADIUS authorization outage, late/replayed accept, bounded clock skew,
+reconnect immediately before/after expiry, reboot without cached login,
+duplicate device admission, randomized MAC and authorized rebind without
+clock reset, device-pseudonym expiry/deletion and secret/privacy scans,
+stale session termination, failed revocation and financial consistency. Assert zero mutation dispatch while any gate is
 blocked. Test receipt versus active-state presentation without real SMS
 or payments. Independently review mock evidence; real firewall/TLS/remote
 lab testing requires a separate explicit owner decision.
