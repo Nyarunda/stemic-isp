@@ -637,7 +637,10 @@ mod tests {
                 6 => e.independently_quarantined = false,
                 _ => e.binding.session += 1,
             }
-            assert_eq!(f.prepare_admission(&e, now), Err(FenceError::InvalidEvidence));
+            assert_eq!(
+                f.prepare_admission(&e, now),
+                Err(FenceError::InvalidEvidence)
+            );
             assert_eq!(f.phase(), FencePhase::Stopped);
             assert_eq!(j.record().high_water(), 0);
         }
@@ -647,7 +650,8 @@ mod tests {
     fn no_dispatch_before_persistence_and_uncertain_write_burns_epoch() {
         let now = Instant::now();
         let (mut f, j) = fixture();
-        f.prepare_admission(&evidence(now, 1, 1), now).expect("prepare");
+        f.prepare_admission(&evidence(now, 1, 1), now)
+            .expect("prepare");
         let p = peer(1, 2);
         assert!(matches!(
             f.begin_operation(
@@ -659,9 +663,13 @@ mod tests {
             ),
             Err(FenceError::InvalidPhase)
         ));
-        for outcome in [MockPersist::FailedBeforeWrite, MockPersist::UncertainAfterWrite] {
+        for outcome in [
+            MockPersist::FailedBeforeWrite,
+            MockPersist::UncertainAfterWrite,
+        ] {
             let (mut f, mut j) = fixture();
-            f.prepare_admission(&evidence(now, 1, 1), now).expect("prepare");
+            f.prepare_admission(&evidence(now, 1, 1), now)
+                .expect("prepare");
             assert_eq!(
                 f.persist_admission(&mut j, &evidence(now, 1, 2), now, outcome),
                 Err(FenceError::PersistenceUncertain)
@@ -669,7 +677,11 @@ mod tests {
             assert_eq!(f.phase(), FencePhase::Stopped);
             assert_eq!(
                 j.record().high_water(),
-                if outcome == MockPersist::UncertainAfterWrite { 1 } else { 0 }
+                if outcome == MockPersist::UncertainAfterWrite {
+                    1
+                } else {
+                    0
+                }
             );
         }
     }
@@ -715,20 +727,41 @@ mod tests {
         let wanted = [peer(2, 3)];
         let before = [observed(&old)];
         let remove = request(1, 1, MockCommand::Remove(old.public_key));
-        let token = f.begin_operation(
-            &j, &remove, &evidence(now, 1, 3), &snapshot(now, 1, &wanted, &before), now,
-        ).expect("remove");
+        let token = f
+            .begin_operation(
+                &j,
+                &remove,
+                &evidence(now, 1, 3),
+                &snapshot(now, 1, &wanted, &before),
+                now,
+            )
+            .expect("remove");
         f.finish_operation(
-            &j, token, &evidence(now, 1, 4), &snapshot(now, 2, &wanted, &[]), now,
-        ).expect("verified absent");
+            &j,
+            token,
+            &evidence(now, 1, 4),
+            &snapshot(now, 2, &wanted, &[]),
+            now,
+        )
+        .expect("verified absent");
         let add = request(2, 3, MockCommand::Add(wanted[0].clone()));
-        let token = f.begin_operation(
-            &j, &add, &evidence(now, 1, 5), &snapshot(now, 3, &wanted, &[]), now,
-        ).expect("add");
+        let token = f
+            .begin_operation(
+                &j,
+                &add,
+                &evidence(now, 1, 5),
+                &snapshot(now, 3, &wanted, &[]),
+                now,
+            )
+            .expect("add");
         f.finish_operation(
-            &j, token, &evidence(now, 1, 6),
-            &snapshot(now, 4, &wanted, &[observed(&wanted[0])]), now,
-        ).expect("verified exact peer");
+            &j,
+            token,
+            &evidence(now, 1, 6),
+            &snapshot(now, 4, &wanted, &[observed(&wanted[0])]),
+            now,
+        )
+        .expect("verified exact peer");
         assert!(!f.has_in_flight());
         assert_eq!(f.phase(), FencePhase::Active);
     }
@@ -740,8 +773,11 @@ mod tests {
         let wanted = [peer(2, 3)];
         assert!(matches!(
             f.begin_operation(
-                &j, &request(1, 1, MockCommand::Add(wanted[0].clone())),
-                &evidence(now, 1, 3), &snapshot(now, 1, &wanted, &[observed(&peer(1, 2))]), now,
+                &j,
+                &request(1, 1, MockCommand::Add(wanted[0].clone())),
+                &evidence(now, 1, 3),
+                &snapshot(now, 1, &wanted, &[observed(&peer(1, 2))]),
+                now,
             ),
             Err(FenceError::UnauthorizedOperation)
         ));
@@ -757,13 +793,34 @@ mod tests {
             let mut e = evidence(now, 1, 3);
             let mut s = snapshot(now, 1, &wanted, &[]);
             let expected = match case {
-                0 => { r.epoch = 0; FenceError::InvalidIdentity }
-                1 => { r.sequence = 2; FenceError::InvalidSequence }
-                2 => { e.verification_sequence = 2; FenceError::StaleProof }
-                3 => { e.captured_at = now - Duration::from_secs(6); FenceError::StaleProof }
-                4 => { e.revision = 2; FenceError::RevisionChanged }
-                5 => { s.captured_at = now - Duration::from_secs(1); FenceError::InvalidSnapshot }
-                _ => { e.binding.primary += 1; FenceError::InvalidEvidence }
+                0 => {
+                    r.epoch = 0;
+                    FenceError::InvalidIdentity
+                }
+                1 => {
+                    r.sequence = 2;
+                    FenceError::InvalidSequence
+                }
+                2 => {
+                    e.verification_sequence = 2;
+                    FenceError::StaleProof
+                }
+                3 => {
+                    e.captured_at = now - Duration::from_secs(6);
+                    FenceError::StaleProof
+                }
+                4 => {
+                    e.revision = 2;
+                    FenceError::RevisionChanged
+                }
+                5 => {
+                    s.captured_at = now - Duration::from_secs(1);
+                    FenceError::InvalidSnapshot
+                }
+                _ => {
+                    e.binding.primary += 1;
+                    FenceError::InvalidEvidence
+                }
             };
             assert!(matches!(f.begin_operation(&j, &r, &e, &s, now), Err(x) if x == expected));
             assert_eq!(f.phase(), FencePhase::Stopped);
@@ -776,28 +833,55 @@ mod tests {
         let (mut f, j) = active(now);
         let wanted = [peer(1, 2)];
         let r = request(1, 1, MockCommand::Add(wanted[0].clone()));
-        let token = f.begin_operation(
-            &j, &r, &evidence(now, 1, 3), &snapshot(now, 1, &wanted, &[]), now,
-        ).expect("dispatch");
+        let token = f
+            .begin_operation(
+                &j,
+                &r,
+                &evidence(now, 1, 3),
+                &snapshot(now, 1, &wanted, &[]),
+                now,
+            )
+            .expect("dispatch");
         assert!(matches!(
-            f.begin_operation(&j, &r, &evidence(now, 1, 4), &snapshot(now, 2, &wanted, &[]), now),
+            f.begin_operation(
+                &j,
+                &r,
+                &evidence(now, 1, 4),
+                &snapshot(now, 2, &wanted, &[]),
+                now
+            ),
             Err(FenceError::Busy)
         ));
         assert!(f.has_in_flight());
         assert!(!f.can_release_guards());
         assert_eq!(
-            f.finish_operation(&j, token, &evidence(now, 1, 5), &snapshot(now, 3, &wanted, &[]), now),
+            f.finish_operation(
+                &j,
+                token,
+                &evidence(now, 1, 5),
+                &snapshot(now, 3, &wanted, &[]),
+                now
+            ),
             Err(FenceError::Stopped)
         );
         let mut drain = MockDrain {
-            binding: binding(), epoch: 1, independently_quarantined: true, all_work_terminated: false,
+            binding: binding(),
+            epoch: 1,
+            independently_quarantined: true,
+            all_work_terminated: false,
         };
-        assert_eq!(f.confirm_drained(&drain), Err(FenceError::CompletionUncertain));
+        assert_eq!(
+            f.confirm_drained(&drain),
+            Err(FenceError::CompletionUncertain)
+        );
         assert!(!f.can_release_guards());
         drain.all_work_terminated = true;
         assert_eq!(f.confirm_drained(&drain), Ok(()));
         assert!(f.can_release_guards());
-        assert_eq!(f.prepare_admission(&evidence(now, 2, 6), now), Err(FenceError::Stopped));
+        assert_eq!(
+            f.prepare_admission(&evidence(now, 2, 6), now),
+            Err(FenceError::Stopped)
+        );
     }
 
     #[test]
@@ -806,14 +890,28 @@ mod tests {
         let wanted = [peer(1, 2)];
         for late in [false, true] {
             let (mut f, j) = active(now);
-            let token = f.begin_operation(
-                &j, &request(1, 1, MockCommand::Add(wanted[0].clone())),
-                &evidence(now, 1, 3), &snapshot(now, 1, &wanted, &[]), now,
-            ).expect("dispatch");
-            let end = if late { now + Duration::from_secs(6) } else { now };
+            let token = f
+                .begin_operation(
+                    &j,
+                    &request(1, 1, MockCommand::Add(wanted[0].clone())),
+                    &evidence(now, 1, 3),
+                    &snapshot(now, 1, &wanted, &[]),
+                    now,
+                )
+                .expect("dispatch");
+            let end = if late {
+                now + Duration::from_secs(6)
+            } else {
+                now
+            };
             assert_eq!(
-                f.finish_operation(&j, token, &evidence(end, 1, 4),
-                    &snapshot(end, 2, &wanted, &[]), end),
+                f.finish_operation(
+                    &j,
+                    token,
+                    &evidence(end, 1, 4),
+                    &snapshot(end, 2, &wanted, &[]),
+                    end
+                ),
                 Err(FenceError::CompletionUncertain)
             );
             assert!(f.has_in_flight());
