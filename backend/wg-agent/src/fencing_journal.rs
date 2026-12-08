@@ -92,14 +92,20 @@ impl JournalRecord {
         }
         let identity = JournalIdentity {
             installation: u128::from_be_bytes(
-                bytes[16..32].try_into().map_err(|_| JournalError::InvalidRecord)?,
+                bytes[16..32]
+                    .try_into()
+                    .map_err(|_| JournalError::InvalidRecord)?,
             ),
             resource: u128::from_be_bytes(
-                bytes[32..48].try_into().map_err(|_| JournalError::InvalidRecord)?,
+                bytes[32..48]
+                    .try_into()
+                    .map_err(|_| JournalError::InvalidRecord)?,
             ),
         };
         let epoch = i64::from_be_bytes(
-            bytes[48..56].try_into().map_err(|_| JournalError::InvalidRecord)?,
+            bytes[48..56]
+                .try_into()
+                .map_err(|_| JournalError::InvalidRecord)?,
         );
         let recovery_required = bytes[10] == 1;
         if identity.installation == 0
@@ -490,7 +496,9 @@ impl LabJournal {
             .map_err(|_| JournalError::Io)?,
         );
         self.check_file(&pending, PENDING)?;
-        pending.write_all(&next.encode()).map_err(|_| JournalError::Io)?;
+        pending
+            .write_all(&next.encode())
+            .map_err(|_| JournalError::Io)?;
         checkpoint(WriteStage::AfterWrite)?;
         pending.sync_all().map_err(|_| JournalError::Io)?;
         checkpoint(WriteStage::AfterFileSync)?;
@@ -503,8 +511,7 @@ impl LabJournal {
         if pending_meta.len() != SIZE as u64 {
             return Err(JournalError::InvalidRecord);
         }
-        renameat(&self.directory, PENDING, &self.directory, STATE)
-            .map_err(|_| JournalError::Io)?;
+        renameat(&self.directory, PENDING, &self.directory, STATE).map_err(|_| JournalError::Io)?;
         checkpoint(WriteStage::AfterRename)?;
         self.directory.sync_all().map_err(|_| JournalError::Io)?;
         checkpoint(WriteStage::AfterDirectorySync)?;
@@ -606,8 +613,14 @@ mod tests {
         drop(journal);
         let mut restarted = f.open().expect("restart");
         assert_eq!(restarted.verify().expect("verify").epoch(), 7);
-        assert!(matches!(restarted.persist_epoch(7), Err(JournalError::StaleEpoch)));
-        assert!(matches!(restarted.persist_epoch(8), Err(JournalError::Stopped)));
+        assert!(matches!(
+            restarted.persist_epoch(7),
+            Err(JournalError::StaleEpoch)
+        ));
+        assert!(matches!(
+            restarted.persist_epoch(8),
+            Err(JournalError::Stopped)
+        ));
     }
 
     #[test]
@@ -639,7 +652,11 @@ mod tests {
                 assert!(matches!(f.open(), Err(JournalError::RecoveryRequired)));
             } else {
                 let mut restarted = f.open().expect("valid restart");
-                let epoch = if stage == WriteStage::BeforeWrite { 1 } else { 2 };
+                let epoch = if stage == WriteStage::BeforeWrite {
+                    1
+                } else {
+                    2
+                };
                 assert_eq!(restarted.verify().expect("verify").epoch(), epoch);
                 assert!(matches!(
                     restarted.persist_epoch(epoch),
@@ -656,8 +673,7 @@ mod tests {
             let state = f.0.join(STATE);
             match case {
                 0 => fs::remove_file(&state).expect("remove"),
-                1 => fs::set_permissions(&state, fs::Permissions::from_mode(0o644))
-                    .expect("mode"),
+                1 => fs::set_permissions(&state, fs::Permissions::from_mode(0o644)).expect("mode"),
                 2 => fs::hard_link(&state, f.0.join("other")).expect("hard link"),
                 _ => {
                     fs::rename(&state, f.0.join("other")).expect("rename");
@@ -681,9 +697,16 @@ mod tests {
             .mode(0o600)
             .open(&replacement)
             .expect("replacement");
-        file.write_all(&fs::read(&state).expect("read")).expect("write");
+        file.write_all(&fs::read(&state).expect("read"))
+            .expect("write");
         fs::rename(&replacement, &state).expect("replace");
-        assert!(matches!(journal.verify(), Err(JournalError::RecoveryRequired)));
-        assert!(matches!(journal.persist_epoch(3), Err(JournalError::Stopped)));
+        assert!(matches!(
+            journal.verify(),
+            Err(JournalError::RecoveryRequired)
+        ));
+        assert!(matches!(
+            journal.persist_epoch(3),
+            Err(JournalError::Stopped)
+        ));
     }
 }
