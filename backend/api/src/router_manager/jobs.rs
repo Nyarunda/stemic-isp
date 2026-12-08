@@ -355,7 +355,8 @@ async fn process(
     // Phase B: no SQL connection or transaction.
     let result = read(prepared, work.deadline).await;
     let finished = finish(state, tenant, &work, worker, result).await;
-    if !matches!(&finished, Ok(Some(true))) && abandon(state, tenant, &work, worker).await.is_err() {
+    if !matches!(&finished, Ok(Some(true))) && abandon(state, tenant, &work, worker).await.is_err()
+    {
         tracing::warn!("mock router job cleanup failed; lease will expire");
     }
     finished

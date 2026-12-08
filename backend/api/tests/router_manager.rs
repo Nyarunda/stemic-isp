@@ -695,25 +695,28 @@ async fn operator_archive_is_scoped_and_prevents_automatic_reenrollment() {
     )
     .unwrap();
     scheduler.enroll().await.unwrap();
-    let job: Uuid =
-        sqlx::query_scalar("SELECT job_id FROM isp.router_jobs WHERE tenant_id=$1 AND router_id=$2")
-            .bind(tenant)
-            .bind(router)
-            .fetch_one(&app.migrator_pool)
-            .await
-            .unwrap();
+    let job: Uuid = sqlx::query_scalar(
+        "SELECT job_id FROM isp.router_jobs WHERE tenant_id=$1 AND router_id=$2",
+    )
+    .bind(tenant)
+    .bind(router)
+    .fetch_one(&app.migrator_pool)
+    .await
+    .unwrap();
     let worker_scope = Scope {
         tenant_id: Some(tenant),
         system_worker: true,
         ..Scope::default()
     };
     let mut worker = begin_scoped(&app.app_pool, &worker_scope).await.unwrap();
-    assert!(sqlx::query_scalar::<_, String>("SELECT isp.router_job_archive($1,$2)")
-        .bind(router)
-        .bind(job)
-        .fetch_one(&mut *worker)
-        .await
-        .is_err());
+    assert!(
+        sqlx::query_scalar::<_, String>("SELECT isp.router_job_archive($1,$2)")
+            .bind(router)
+            .bind(job)
+            .fetch_one(&mut *worker)
+            .await
+            .is_err()
+    );
     worker.rollback().await.unwrap();
 
     for (id, expected) in [(other_tenant, "missing"), (tenant, "busy")] {
@@ -748,7 +751,9 @@ async fn operator_archive_is_scoped_and_prevents_automatic_reenrollment() {
         tenant_id: Some(tenant),
         ..Scope::default()
     };
-    let mut operator = begin_scoped(&app.migrator_pool, &operator_scope).await.unwrap();
+    let mut operator = begin_scoped(&app.migrator_pool, &operator_scope)
+        .await
+        .unwrap();
     let status: String = sqlx::query_scalar("SELECT isp.router_job_archive($1,$2)")
         .bind(router)
         .bind(job)
@@ -784,7 +789,9 @@ async fn operator_archive_is_scoped_and_prevents_automatic_reenrollment() {
         )
         .await;
     assert_eq!(patch.status, StatusCode::OK);
-    let mut operator = begin_scoped(&app.migrator_pool, &operator_scope).await.unwrap();
+    let mut operator = begin_scoped(&app.migrator_pool, &operator_scope)
+        .await
+        .unwrap();
     let status: String = sqlx::query_scalar("SELECT isp.router_job_restore($1,$2)")
         .bind(router)
         .bind(job)
@@ -795,12 +802,13 @@ async fn operator_archive_is_scoped_and_prevents_automatic_reenrollment() {
     operator.commit().await.unwrap();
     let report = scheduler.tick().await;
     assert_eq!(report.published, 1, "{report:?}");
-    let current: Uuid =
-        sqlx::query_scalar("SELECT job_id FROM isp.router_jobs WHERE tenant_id=$1 AND router_id=$2")
-            .bind(tenant)
-            .bind(router)
-            .fetch_one(&app.migrator_pool)
-            .await
-            .unwrap();
+    let current: Uuid = sqlx::query_scalar(
+        "SELECT job_id FROM isp.router_jobs WHERE tenant_id=$1 AND router_id=$2",
+    )
+    .bind(tenant)
+    .bind(router)
+    .fetch_one(&app.migrator_pool)
+    .await
+    .unwrap();
     assert_ne!(current, job);
 }
