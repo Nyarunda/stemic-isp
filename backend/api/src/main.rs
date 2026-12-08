@@ -28,7 +28,8 @@ async fn main() -> Result<(), Box<dyn Error>> {
 
     let bind = config.bind.clone();
     tracing::info!(?config, "starting Stemic ISP API");
-    let app = isp_api::app(AppState::new(pool.clone(), config));
+    let state = AppState::new(pool.clone(), config);
+    let app = isp_api::app(state.clone());
     let listener = TcpListener::bind(&bind).await?;
     // One bounded indexed batch per interval; no extra process or service.
     let expiry_pool = pool.clone();
@@ -60,6 +61,19 @@ async fn main() -> Result<(), Box<dyn Error>> {
             }
         }
     });
+    // SMS notices: a bounded pass every ten seconds; does nothing while SMS is off.
+    let sms_state = state.clone();
+    let sms_worker = tokio::spawn(async move {
+        let period = Duration::from_secs(10);
+        let mut tick = tokio::time::interval_at(tokio::time::Instant::now() + period, period);
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        loop {
+            tick.tick().await;
+            if let Err(error) = isp_api::sms_notices::run_once(&sms_state).await {
+                tracing::warn!(%error, "SMS notice pass failed");
+            }
+        }
+    });
     tracing::info!(address = %bind, "listening");
     axum::serve(
         listener,
@@ -71,6 +85,8 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let _ = expiry_worker.await;
     clock_worker.abort();
     let _ = clock_worker.await;
+    sms_worker.abort();
+    let _ = sms_worker.await;
     pool.close().await;
     Ok(())
 }

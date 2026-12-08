@@ -16,6 +16,7 @@ pub mod reports;
 pub mod reversal;
 pub mod routers;
 pub mod settlement;
+pub mod sms;
 pub mod subscriptions;
 pub mod tenant;
 pub mod validate;

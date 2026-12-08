@@ -18,6 +18,7 @@ pub mod router_manager;
 pub mod routes;
 pub mod secrets_store;
 pub mod sms;
+pub mod sms_notices;
 pub mod state;
 
 use axum::routing::{get, patch, post, put};
@@ -26,7 +27,8 @@ use axum::{middleware as axum_middleware, Extension, Router};
 use crate::routes::{
     auth as auth_routes, billing, billing_settings, customers, health, invitations,
     journal as journal_routes, phone, plans, platform, platform_staff, platform_support, portal,
-    refunds, reports, reversal, routers, settlement, subscriptions, tenant, vouchers, wireguard,
+    refunds, reports, reversal, routers, settlement, sms as sms_routes, subscriptions, tenant,
+    vouchers, wireguard,
 };
 use crate::state::AppState;
 

@@ -792,6 +792,15 @@ pub async fn redeem(
             .details(json!({ "face_minor": row.face_minor, "commission_minor": commission })),
     )
     .await?;
+    crate::sms_notices::notify_pass(
+        &mut tx,
+        &state,
+        tenant_id,
+        row.id,
+        &phone,
+        row.duration_minutes,
+    )
+    .await;
     let reply = Redeemed {
         plan_name: row.plan_name.clone(),
         duration_minutes: row.duration_minutes,
