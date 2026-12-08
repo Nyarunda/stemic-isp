@@ -577,3 +577,238 @@ async fn scheduled_mock_reads_share_leases_and_preserve_good_data() {
             .unwrap();
     assert_eq!(state, "cancelled");
 }
+
+async fn completion_contention_releases_claim(tenant_contention: bool) {
+    use isp_api::router_manager::jobs::Scheduler;
+
+    let Some(app) = setup().await else {
+        return;
+    };
+    let platform = app.platform_session().await;
+    let (tenant, owner) = app.create_isp(&platform).await;
+    let cookie = app.owner_session(&owner).await;
+    let router = registered_router(&app, &cookie).await;
+    let gate = Arc::new(tokio::sync::Notify::new());
+    let mock = MockRouter::start(MockOptions {
+        tls: Some(test_tls_config()),
+        resource_gate: Some(gate.clone()),
+        ..MockOptions::default()
+    })
+    .await;
+    let mut scheduler = Scheduler::new(
+        app.state.clone(),
+        vec![MockTarget::new(tenant, router, mock.address).unwrap()],
+    )
+    .unwrap();
+    scheduler.enroll().await.unwrap();
+    let task = tokio::spawn(async move { scheduler.tick().await });
+    wait_for_read(&mock).await;
+    let mut guard = begin_scoped(
+        &app.app_pool,
+        &Scope {
+            tenant_id: Some(tenant),
+            ..Scope::default()
+        },
+    )
+    .await
+    .unwrap();
+    if tenant_contention {
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,1937011369))")
+            .bind(tenant.to_string())
+            .execute(&mut *guard)
+            .await
+            .unwrap();
+    } else {
+        sqlx::query("SELECT id FROM isp.routers WHERE tenant_id=$1 AND id=$2 FOR UPDATE")
+            .bind(tenant)
+            .bind(router)
+            .fetch_one(&mut *guard)
+            .await
+            .unwrap();
+    }
+    gate.notify_one();
+    let report = tokio::time::timeout(Duration::from_secs(4), task)
+        .await
+        .expect("cleanup must not wait for the 45 s claim")
+        .unwrap();
+    assert_eq!(report.published, 0);
+    assert_eq!(report.discarded + report.failed, 1);
+    assert_eq!(mock.stats.commands.load(Ordering::SeqCst), 4);
+    let row: (String, i32, Option<Uuid>, bool) = sqlx::query_as(
+        "SELECT state,attempt_count,claim_id,due_at>clock_timestamp() FROM isp.router_jobs \
+         WHERE tenant_id=$1 AND router_id=$2",
+    )
+    .bind(tenant)
+    .bind(router)
+    .fetch_one(&app.migrator_pool)
+    .await
+    .unwrap();
+    assert_eq!(row, ("retry_wait".into(), 1, None, true));
+    let claims: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM isp.router_read_claims WHERE tenant_id=$1 AND router_id=$2",
+    )
+    .bind(tenant)
+    .bind(router)
+    .fetch_one(&app.migrator_pool)
+    .await
+    .unwrap();
+    assert_eq!(claims, 0);
+    guard.rollback().await.unwrap();
+    assert_eq!(
+        app.get(&format!("/api/routers/{router}/observation"), &cookie)
+            .await
+            .body,
+        serde_json::Value::Null
+    );
+}
+
+#[tokio::test]
+async fn tenant_lock_contention_releases_scheduled_claim() {
+    completion_contention_releases_claim(true).await;
+}
+
+#[tokio::test]
+async fn router_row_contention_releases_scheduled_claim() {
+    completion_contention_releases_claim(false).await;
+}
+
+#[tokio::test]
+async fn operator_archive_is_scoped_and_prevents_automatic_reenrollment() {
+    use isp_api::router_manager::jobs::Scheduler;
+
+    let Some(app) = setup().await else {
+        return;
+    };
+    let platform = app.platform_session().await;
+    let (tenant, owner) = app.create_isp(&platform).await;
+    let (other_tenant, _) = app.create_isp(&platform).await;
+    let cookie = app.owner_session(&owner).await;
+    let router = registered_router(&app, &cookie).await;
+    let mock = MockRouter::start(MockOptions {
+        tls: Some(test_tls_config()),
+        ..MockOptions::default()
+    })
+    .await;
+    let mut scheduler = Scheduler::new(
+        app.state.clone(),
+        vec![MockTarget::new(tenant, router, mock.address).unwrap()],
+    )
+    .unwrap();
+    scheduler.enroll().await.unwrap();
+    let job: Uuid = sqlx::query_scalar(
+        "SELECT job_id FROM isp.router_jobs WHERE tenant_id=$1 AND router_id=$2",
+    )
+    .bind(tenant)
+    .bind(router)
+    .fetch_one(&app.migrator_pool)
+    .await
+    .unwrap();
+    let worker_scope = Scope {
+        tenant_id: Some(tenant),
+        system_worker: true,
+        ..Scope::default()
+    };
+    let mut worker = begin_scoped(&app.app_pool, &worker_scope).await.unwrap();
+    assert!(
+        sqlx::query_scalar::<_, String>("SELECT isp.router_job_archive($1,$2)")
+            .bind(router)
+            .bind(job)
+            .fetch_one(&mut *worker)
+            .await
+            .is_err()
+    );
+    worker.rollback().await.unwrap();
+
+    for (id, expected) in [(other_tenant, "missing"), (tenant, "busy")] {
+        let mut operator = begin_scoped(
+            &app.migrator_pool,
+            &Scope {
+                tenant_id: Some(id),
+                ..Scope::default()
+            },
+        )
+        .await
+        .unwrap();
+        let status: String = sqlx::query_scalar("SELECT isp.router_job_archive($1,$2)")
+            .bind(router)
+            .bind(job)
+            .fetch_one(&mut *operator)
+            .await
+            .unwrap();
+        assert_eq!(status, expected);
+        operator.commit().await.unwrap();
+    }
+    sqlx::query(
+        "UPDATE isp.router_jobs SET state='terminal',last_result='tls' \
+         WHERE tenant_id=$1 AND router_id=$2",
+    )
+    .bind(tenant)
+    .bind(router)
+    .execute(&app.migrator_pool)
+    .await
+    .unwrap();
+    let operator_scope = Scope {
+        tenant_id: Some(tenant),
+        ..Scope::default()
+    };
+    let mut operator = begin_scoped(&app.migrator_pool, &operator_scope)
+        .await
+        .unwrap();
+    let status: String = sqlx::query_scalar("SELECT isp.router_job_archive($1,$2)")
+        .bind(router)
+        .bind(job)
+        .fetch_one(&mut *operator)
+        .await
+        .unwrap();
+    assert_eq!(status, "archived");
+    let status: String = sqlx::query_scalar("SELECT isp.router_job_restore($1,$2)")
+        .bind(router)
+        .bind(job)
+        .fetch_one(&mut *operator)
+        .await
+        .unwrap();
+    assert_eq!(status, "revision_required");
+    operator.commit().await.unwrap();
+    scheduler.enroll().await.unwrap();
+    assert_eq!(scheduler.tick().await.skipped, 1);
+    assert_eq!(mock.stats.commands.load(Ordering::SeqCst), 0);
+    let mut worker = begin_scoped(&app.app_pool, &worker_scope).await.unwrap();
+    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM isp.router_jobs WHERE tenant_id=$1")
+        .bind(tenant)
+        .fetch_one(&mut *worker)
+        .await
+        .unwrap();
+    assert_eq!(count, 0);
+    worker.rollback().await.unwrap();
+    let patch = app
+        .call(
+            Method::PATCH,
+            &format!("/api/routers/{router}"),
+            Some(&cookie),
+            Some(json!({"revision":1,"metadata":{"name":"Recovery lab","site":"Lab"}})),
+        )
+        .await;
+    assert_eq!(patch.status, StatusCode::OK);
+    let mut operator = begin_scoped(&app.migrator_pool, &operator_scope)
+        .await
+        .unwrap();
+    let status: String = sqlx::query_scalar("SELECT isp.router_job_restore($1,$2)")
+        .bind(router)
+        .bind(job)
+        .fetch_one(&mut *operator)
+        .await
+        .unwrap();
+    assert_eq!(status, "restored");
+    operator.commit().await.unwrap();
+    let report = scheduler.tick().await;
+    assert_eq!(report.published, 1, "{report:?}");
+    let current: Uuid = sqlx::query_scalar(
+        "SELECT job_id FROM isp.router_jobs WHERE tenant_id=$1 AND router_id=$2",
+    )
+    .bind(tenant)
+    .bind(router)
+    .fetch_one(&app.migrator_pool)
+    .await
+    .unwrap();
+    assert_ne!(current, job);
+}
