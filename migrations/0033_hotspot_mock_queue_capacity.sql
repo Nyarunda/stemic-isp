@@ -22,6 +22,7 @@ CREATE FUNCTION isp.hotspot_mock_capacity_transition() RETURNS trigger
 LANGUAGE plpgsql SET search_path=pg_catalog,isp AS $$
 DECLARE
     v_delta integer := 0;
+    v_queued integer;
 BEGIN
     IF TG_OP='UPDATE' THEN
         IF (OLD.tenant_id,OLD.pass_id) IS DISTINCT FROM (NEW.tenant_id,NEW.pass_id)
@@ -36,15 +37,16 @@ BEGIN
         IF NEW.state='queued' THEN v_delta := v_delta+1; END IF;
     END IF;
     IF v_delta<>0 THEN
-        UPDATE isp.hotspot_mock_queue_capacity SET queued_count=queued_count+v_delta
-        WHERE singleton AND queued_count+v_delta BETWEEN 0 AND 1000;
-        IF NOT FOUND THEN
-            IF v_delta=1 AND EXISTS (SELECT 1 FROM isp.hotspot_mock_queue_capacity
-                    WHERE singleton AND queued_count=1000) THEN
-                RAISE EXCEPTION 'mock queue capacity exhausted' USING ERRCODE='P0033';
-            END IF;
+        SELECT queued_count INTO v_queued FROM isp.hotspot_mock_queue_capacity
+            WHERE singleton FOR UPDATE;
+        IF NOT FOUND OR v_queued+v_delta<0 THEN
             RAISE EXCEPTION 'mock queue capacity invariant violated' USING ERRCODE='23514';
         END IF;
+        IF v_queued+v_delta>1000 THEN
+            RAISE EXCEPTION 'mock queue capacity exhausted' USING ERRCODE='P0033';
+        END IF;
+        UPDATE isp.hotspot_mock_queue_capacity SET queued_count=v_queued+v_delta
+            WHERE singleton;
     END IF;
     RETURN NULL;
 END
