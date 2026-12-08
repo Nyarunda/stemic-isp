@@ -1,0 +1,150 @@
+<script setup lang="ts">
+import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { useRoute } from 'vue-router'
+import { ApiError, api, formatDuration, formatKes, newKey, type HotspotOrder, type PassOffer, type PortalPage } from '../api'
+
+// The page a phone sees when it joins an ISP's WiFi. No sign-in; everything
+// shown comes from that ISP's own public portal address.
+const route = useRoute()
+const slug = computed(() => String(route.params.slug))
+const page = ref<PortalPage | null>(null)
+const missing = ref(false)
+const error = ref('')
+const choice = ref<PassOffer | null>(null)
+const phone = ref('')
+const busy = ref(false)
+const order = ref<HotspotOrder | null>(null)
+let orderKey = newKey()
+let poll: ReturnType<typeof setInterval> | undefined
+
+const palettes: Record<string, { bg: string; card: string; text: string; muted: string; border: string }> = {
+  clean: { bg: '#f8fafc', card: '#ffffff', text: '#0f172a', muted: '#64748b', border: '#e2e8f0' },
+  dark: { bg: '#0b1120', card: '#111a2e', text: '#f1f5f9', muted: '#94a3b8', border: '#22304d' },
+  sunrise: { bg: '#fff7ed', card: '#ffffff', text: '#431407', muted: '#9a5b3b', border: '#fed7aa' },
+  forest: { bg: '#f0fdf4', card: '#ffffff', text: '#052e16', muted: '#4d7c5a', border: '#bbf7d0' },
+  classic: { bg: '#eef2f7', card: '#ffffff', text: '#1e293b', muted: '#5b6b82', border: '#cbd5e1' },
+}
+const style = computed(() => {
+  const p = palettes[page.value?.theme ?? 'clean'] ?? palettes.clean!
+  return {
+    '--bg': p.bg, '--card': p.card, '--text': p.text, '--muted': p.muted, '--line': p.border,
+    '--accent': page.value?.accent_color ?? '#0f766e',
+  }
+})
+
+async function load() {
+  try {
+    page.value = await api<PortalPage>('GET', `/public/portal/${encodeURIComponent(slug.value)}`)
+  } catch (e) {
+    if (e instanceof ApiError && e.status === 404) missing.value = true
+    else error.value = 'This page could not be loaded. Please try again.'
+  }
+}
+
+function pick(offer: PassOffer) {
+  choice.value = offer
+  order.value = null
+  error.value = ''
+  orderKey = newKey()
+}
+
+function stopPolling() {
+  if (poll) { clearInterval(poll); poll = undefined }
+}
+
+async function refreshOrder() {
+  if (!order.value) return
+  try {
+    order.value = await api<HotspotOrder>('GET', `/public/portal/${encodeURIComponent(slug.value)}/orders/${order.value.id}`)
+    if (order.value.status === 'paid' || Date.parse(order.value.expires_at) < Date.now()) stopPolling()
+  } catch {
+    // Keep waiting; the next check may succeed.
+  }
+}
+
+async function buy() {
+  if (!choice.value || busy.value) return
+  if (!phone.value.trim()) { error.value = 'Enter your M-Pesa phone number.'; return }
+  busy.value = true
+  error.value = ''
+  try {
+    const base = `/public/portal/${encodeURIComponent(slug.value)}/orders`
+    order.value = await api<HotspotOrder>('POST', base, {
+      plan_id: choice.value.id, phone: phone.value, idempotency_key: orderKey,
+    })
+    // Development only: confirms the payment when the mock is switched on. With
+    // real M-Pesa this address does not exist and the page just waits.
+    try { order.value = await api<HotspotOrder>('POST', `${base}/${order.value.id}/mock-pay`) } catch { /* not enabled */ }
+    stopPolling()
+    if (order.value.status !== 'paid') poll = setInterval(() => void refreshOrder(), 3000)
+  } catch (e) {
+    error.value = e instanceof ApiError && e.status === 429
+      ? 'Too many attempts. Please wait a few minutes and try again.'
+      : e instanceof Error ? e.message : String(e)
+  } finally {
+    busy.value = false
+  }
+}
+
+onMounted(load)
+onUnmounted(stopPolling)
+</script>
+
+<template>
+  <main class="portal" :style="style">
+    <p v-if="missing" class="msg">This WiFi page is not available.</p>
+    <p v-else-if="error && !page" class="msg">{{ error }}</p>
+    <template v-else-if="page">
+      <header>
+        <h1>{{ page.display_name }}</h1>
+        <p class="muted">Choose a pass to get online.</p>
+      </header>
+      <p v-if="page.notice" class="notice-box">{{ page.notice }}</p>
+
+      <section v-if="order?.status === 'paid'" class="card done" role="status">
+        <h2>Payment received</h2>
+        <p>Your {{ formatDuration(order.duration_minutes) }} pass is recorded. Keep this page open while we connect you.</p>
+      </section>
+      <template v-else>
+        <p v-if="!page.plans.length" class="msg">No passes are on sale right now.</p>
+        <div class="offers">
+          <button v-for="offer in page.plans" :key="offer.id" type="button" class="offer"
+            :class="{ chosen: choice?.id === offer.id }" @click="pick(offer)">
+            <span class="time">{{ formatDuration(offer.duration_minutes) }}</span>
+            <span class="price">{{ formatKes(offer.price_minor) }}</span>
+          </button>
+        </div>
+        <form v-if="choice" class="card" @submit.prevent="buy">
+          <label for="phone">M-Pesa phone number</label>
+          <input id="phone" v-model="phone" inputmode="tel" autocomplete="tel" placeholder="0712 345 678" required />
+          <button class="pay" type="submit" :disabled="busy || order?.status === 'pending'">
+            {{ busy ? 'Please wait…' : `Pay ${formatKes(choice.price_minor)}` }}
+          </button>
+          <p v-if="order?.status === 'pending'" class="muted" role="status">Waiting for your M-Pesa confirmation…</p>
+        </form>
+        <p v-if="error" class="error" role="alert">{{ error }}</p>
+      </template>
+      <footer v-if="page.care_phone" class="muted">Need help? Call {{ page.care_phone }}</footer>
+    </template>
+  </main>
+</template>
+
+<style scoped>
+.portal { min-height: 100vh; background: var(--bg); color: var(--text); padding: 20px 16px 40px; max-width: 480px; margin: 0 auto; font-size: 16px; }
+header h1 { font-size: 26px; margin: 8px 0 4px; }
+.muted { color: var(--muted); }
+.msg { text-align: center; margin-top: 60px; color: var(--muted); }
+.notice-box { background: var(--card); border: 1px solid var(--line); border-left: 4px solid var(--accent); border-radius: 10px; padding: 10px 12px; margin: 12px 0; }
+.offers { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin: 16px 0; }
+.offer { background: var(--card); color: var(--text); border: 2px solid var(--line); border-radius: 14px; padding: 16px 10px; display: flex; flex-direction: column; gap: 6px; align-items: center; cursor: pointer; font: inherit; }
+.offer.chosen { border-color: var(--accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 25%, transparent); }
+.time { font-weight: 600; }
+.price { color: var(--accent); font-weight: 700; font-size: 18px; }
+.card { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 16px; display: flex; flex-direction: column; gap: 10px; }
+.card input { height: 48px; border: 1px solid var(--line); border-radius: 10px; padding: 0 12px; font-size: 18px; background: var(--bg); color: var(--text); }
+.pay { height: 52px; border: 0; border-radius: 12px; background: var(--accent); color: #fff; font-size: 18px; font-weight: 700; cursor: pointer; }
+.pay:disabled { opacity: 0.6; cursor: not-allowed; }
+.done h2 { margin: 0; color: var(--accent); }
+.error { color: #dc2626; margin-top: 10px; }
+footer { margin-top: 24px; text-align: center; }
+</style>
