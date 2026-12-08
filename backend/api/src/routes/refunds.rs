@@ -334,7 +334,13 @@ pub async fn refund_period(
     .execute(&mut *tx)
     .await
     .map_err(explain)?;
-    settlement::settle_customer(&mut tx, tenant.tenant_id, facts.customer_id, ctx.user_id).await?;
+    settlement::settle_customer(
+        &mut tx,
+        tenant.tenant_id,
+        facts.customer_id,
+        Some(ctx.user_id),
+    )
+    .await?;
     audit::record(
         &mut tx,
         &AuditEvent::new("payments.refund", Outcome::Success)

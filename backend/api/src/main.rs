@@ -43,6 +43,23 @@ async fn main() -> Result<(), Box<dyn Error>> {
             }
         }
     });
+    // Renewal clock: one bounded pass a minute; idempotent and safe on two instances.
+    let clock_pool = pool.clone();
+    let clock_worker = tokio::spawn(async move {
+        let period = Duration::from_secs(60);
+        let mut tick = tokio::time::interval_at(tokio::time::Instant::now() + period, period);
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        loop {
+            tick.tick().await;
+            match isp_api::billing_clock::run_once(&clock_pool).await {
+                Ok(report) if report.failed > 0 => {
+                    tracing::warn!(?report, "billing clock pass had failures");
+                }
+                Ok(_) => {}
+                Err(error) => tracing::warn!(%error, "billing clock pass failed"),
+            }
+        }
+    });
     tracing::info!(address = %bind, "listening");
     axum::serve(
         listener,
@@ -52,6 +69,8 @@ async fn main() -> Result<(), Box<dyn Error>> {
     .await?;
     expiry_worker.abort();
     let _ = expiry_worker.await;
+    clock_worker.abort();
+    let _ = clock_worker.await;
     pool.close().await;
     Ok(())
 }
