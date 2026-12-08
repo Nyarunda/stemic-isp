@@ -803,6 +803,7 @@ dependencies = [
  "hmac",
  "http-body-util",
  "isp-domain",
+ "isp-routeros",
  "isp-secrets",
  "rand_core",
  "serde",
