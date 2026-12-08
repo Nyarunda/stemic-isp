@@ -368,6 +368,7 @@ statement, so revocation, rotation, retirement and suspension
 invalidate readiness for a new statement after commit. Already running
 statement or Repeatable Read transaction cannot see later commits;
 worker must use a fresh READ COMMITTED statement before dialing.
+An observation recorded inside the same statement cannot satisfy readiness.
 A long-running statement retains its original MVCC snapshot even
 when another transaction commits a revoke; test this explicitly.
 Database readiness cannot revoke sockets or provide resource fencing.
