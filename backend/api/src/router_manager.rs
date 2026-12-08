@@ -49,6 +49,7 @@ struct Credential {
 
 #[derive(Serialize, sqlx::FromRow)]
 pub struct Observation {
+    mock_only: bool,
     observation_id: Uuid,
     router_revision: i64,
     trust_revision: i64,
@@ -75,7 +76,7 @@ async fn latest(
     router: Uuid,
 ) -> ApiResult<Option<Observation>> {
     let result = sqlx::query_as::<_, Observation>(
-        "SELECT observation_id, router_revision, trust_revision, captured_at, expires_at, \
+        "SELECT true AS mock_only, observation_id, router_revision, trust_revision, captured_at, expires_at, \
          complete, (expires_at > clock_timestamp() AND router_revision = r.revision \
          AND r.retired_at IS NULL) AS fresh, \
          (complete AND expires_at > clock_timestamp() AND router_revision = r.revision \
@@ -121,6 +122,7 @@ pub async fn observation(
 
 #[derive(Serialize)]
 pub struct Health {
+    mock_only: bool,
     healthy: bool,
     fresh: bool,
     complete: bool,
@@ -133,6 +135,7 @@ pub async fn health(
 ) -> ApiResult<Json<Health>> {
     let Json(row) = observation(State(state), ctx, Path(router)).await?;
     Ok(Json(Health {
+        mock_only: true,
         healthy: row.as_ref().is_some_and(|o| o.healthy),
         fresh: row.as_ref().is_some_and(|o| o.fresh),
         complete: row.as_ref().is_some_and(|o| o.complete),
