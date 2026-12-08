@@ -1,6 +1,8 @@
 //! Read-only Router Manager. The executable has no target; only a test
 //! harness may inject a tenant/router-bound numeric loopback mock.
 
+pub mod jobs;
+
 use std::net::SocketAddr;
 use std::time::Duration as StdDuration;
 
@@ -363,6 +365,42 @@ pub async fn test_connection(
         ));
     }
     let code = result.as_ref().err().map_or("ok", |failure| failure.code());
+    let complete = result.is_ok();
+    publish(&mut tx, tenant.tenant_id, router, revision, now, result).await?;
+    audit::record(
+        &mut tx,
+        &AuditEvent::new(
+            "routers.test_connection",
+            if complete {
+                Outcome::Success
+            } else {
+                Outcome::Failure
+            },
+        )
+        .tenant(tenant.tenant_id)
+        .actor(ctx.user_id)
+        .target("router", router)
+        .details(serde_json::json!({"result": code, "revision": revision})),
+    )
+    .await?;
+    let row = latest(&mut tx, tenant.tenant_id, router)
+        .await?
+        .ok_or(ApiError::NotFound)?;
+    tx.commit().await?;
+    Ok(Json(row))
+}
+
+/// Publish attempt and last-good together. Caller must own the exact live
+/// shared read claim and have locked/revalidated the router revision.
+async fn publish(
+    conn: &mut PgConnection,
+    tenant: Uuid,
+    router: Uuid,
+    revision: i64,
+    now: OffsetDateTime,
+    result: Result<ReadObservation, ReadFailure>,
+) -> ApiResult<()> {
+    let code = result.as_ref().err().map_or("ok", |failure| failure.code());
     let value = result.ok();
     let id = Uuid::new_v4();
     sqlx::query(
@@ -380,7 +418,7 @@ pub async fn test_connection(
          version_patch=EXCLUDED.version_patch,interface_count=EXCLUDED.interface_count, \
          package_count=EXCLUDED.package_count",
     )
-    .bind(tenant.tenant_id)
+    .bind(tenant)
     .bind(router)
     .bind(id)
     .bind(revision)
@@ -394,7 +432,7 @@ pub async fn test_connection(
     .bind(value.map(|v| v.version_patch))
     .bind(value.map(|v| v.interface_count))
     .bind(value.map(|v| v.package_count))
-    .execute(&mut *tx)
+    .execute(&mut *conn)
     .await?;
     if value.is_some() {
         // Copy only the complete attempt, atomically with its publication.
@@ -410,30 +448,10 @@ pub async fn test_connection(
              version_patch=EXCLUDED.version_patch,interface_count=EXCLUDED.interface_count, \
              package_count=EXCLUDED.package_count",
         )
-        .bind(tenant.tenant_id)
+        .bind(tenant)
         .bind(router)
-        .execute(&mut *tx)
+        .execute(&mut *conn)
         .await?;
     }
-    audit::record(
-        &mut tx,
-        &AuditEvent::new(
-            "routers.test_connection",
-            if value.is_some() {
-                Outcome::Success
-            } else {
-                Outcome::Failure
-            },
-        )
-        .tenant(tenant.tenant_id)
-        .actor(ctx.user_id)
-        .target("router", router)
-        .details(serde_json::json!({"result": code, "revision": revision})),
-    )
-    .await?;
-    let row = latest(&mut tx, tenant.tenant_id, router)
-        .await?
-        .ok_or(ApiError::NotFound)?;
-    tx.commit().await?;
-    Ok(Json(row))
+    Ok(())
 }
