@@ -405,31 +405,85 @@ async fn partial_voids_skip_or_refuse_used_vouchers_as_asked() {
     assert_eq!(result.status, StatusCode::CONFLICT, "{:?}", result.body);
     assert_eq!(float(&app, &isp, agent).await, float_before);
     assert_eq!(batch_counts(&app, &isp, agent, batch).await, (4, 2, 0));
-    // The request stays open until someone decides it.
-    let rejected = decide(&app, &isp.finance, id, "reject").await;
-    assert_eq!(rejected.status, StatusCode::OK, "{:?}", rejected.body);
-    assert_eq!(rejected.body["state"], "rejected");
+    // A request that can no longer be done is rejected on the spot, with the reason.
+    let listed = app
+        .get(&format!("/api/agents/{agent}/voids"), &isp.owner)
+        .await;
+    let row = listed
+        .body
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|v| v["id"] == id.to_string())
+        .unwrap();
+    assert_eq!(row["state"], "rejected");
+    assert_eq!(row["decision_note"], "chosen_vouchers_used");
     assert_eq!(
         decide(&app, &isp.finance, id, "approve").await.status,
         StatusCode::CONFLICT
     );
 
-    // The same list, asked to skip: only the unused code is voided.
-    let skip = request(
+    // A pasted list is all or nothing: asking it to skip is refused, and so is
+    // asking a whole-batch void to fail.
+    let skip_list = request(
         &app,
         &isp.requester,
         agent,
         batch,
-        json!({"mode": "codes", "codes": [codes[0], codes[2]], "on_conflict": "skip"}),
+        json!({"mode": "codes", "codes": [codes[2]], "on_conflict": "skip"}),
     )
     .await;
-    let done = decide(&app, &isp.finance, void_id(&skip), "approve").await;
-    assert_eq!(done.status, StatusCode::OK, "{:?}", done.body);
-    assert_eq!(done.body["voided_count"], 1);
-    assert_eq!(done.body["skipped_count"], 1);
-    assert_eq!(done.body["refund_minor"], face);
+    assert_eq!(skip_list.status, StatusCode::BAD_REQUEST);
+    let fail_all = request(
+        &app,
+        &isp.requester,
+        agent,
+        batch,
+        json!({"mode": "all", "on_conflict": "fail"}),
+    )
+    .await;
+    assert_eq!(fail_all.status, StatusCode::BAD_REQUEST);
+    // The database says the same.
+    {
+        let creator: Uuid = scoped_scalar(
+            &app,
+            isp.tenant,
+            &format!(
+                "SELECT created_by FROM isp.agents WHERE tenant_id = $1 AND id = '{agent}'::uuid"
+            ),
+        )
+        .await;
+        for (mode, on_conflict) in [("all", "fail"), ("codes", "skip")] {
+            let mut tx = db::begin_scoped(
+                &app.app_pool,
+                &Scope {
+                    user_id: Some(creator),
+                    tenant_id: Some(isp.tenant),
+                    ..Scope::default()
+                },
+            )
+            .await
+            .unwrap();
+            let wrong = sqlx::query(
+                "INSERT INTO isp.voucher_voids (tenant_id, batch_id, agent_id, mode, selected_ids, \
+                     on_conflict, reason_code, requested_by, idempotency_key) \
+                 VALUES ($1, $2, $3, $4, CASE WHEN $4 = 'codes' THEN ARRAY[gen_random_uuid()] \
+                     ELSE '{}'::uuid[] END, $5, 'dispute', $6, $7)",
+            )
+            .bind(isp.tenant)
+            .bind(batch)
+            .bind(agent)
+            .bind(mode)
+            .bind(on_conflict)
+            .bind(creator)
+            .bind(unique("void-key"))
+            .execute(&mut *tx)
+            .await;
+            assert!(wrong.is_err(), "{mode}/{on_conflict}");
+        }
+    }
 
-    // By count: the first two unused of the three left.
+    // By count: two of the four unused.
     let by_count = request(
         &app,
         &isp.requester,
@@ -443,11 +497,11 @@ async fn partial_voids_skip_or_refuse_used_vouchers_as_asked() {
     assert_eq!(done.body["voided_count"], 2);
     assert_eq!(done.body["refund_minor"], 2 * face);
 
-    // Everything left is one voucher; "all" voids it and nothing is left to void.
+    // The two left are voided by a whole-batch void, which skips the two used.
     let rest = request(&app, &isp.requester, agent, batch, json!({"mode": "all"})).await;
     let done = decide(&app, &isp.finance, void_id(&rest), "approve").await;
     assert_eq!(done.status, StatusCode::OK, "{:?}", done.body);
-    assert_eq!(done.body["voided_count"], 1);
+    assert_eq!(done.body["voided_count"], 2);
     assert_eq!(done.body["skipped_count"], 2);
     assert_eq!(batch_counts(&app, &isp, agent, batch).await, (0, 2, 4));
     assert_eq!(float(&app, &isp, agent).await, float_before + 4 * face);
@@ -459,12 +513,11 @@ async fn partial_voids_skip_or_refuse_used_vouchers_as_asked() {
     let listed = app
         .get(&format!("/api/agents/{agent}/voids"), &isp.owner)
         .await;
-    assert!(listed
-        .body
-        .as_array()
-        .unwrap()
-        .iter()
-        .any(|v| v["id"] == empty.body["id"] && v["state"] == "rejected"));
+    assert!(listed.body.as_array().unwrap().iter().any(|v| {
+        v["id"] == empty.body["id"]
+            && v["state"] == "rejected"
+            && v["decision_note"] == "nothing_voidable"
+    }));
 }
 
 #[tokio::test]
@@ -801,4 +854,286 @@ async fn expired_batches_cannot_be_voided_and_the_database_refuses_shortcuts() {
     .execute(&mut *tx)
     .await;
     assert!(shortcut.is_err());
+    drop(tx);
+
+    // A request left open on a batch that has since expired is rejected on
+    // approval, not left hanging and not executed.
+    let stale = Uuid::new_v4();
+    {
+        let mut tx = db::begin_scoped(
+            &app.app_pool,
+            &Scope {
+                user_id: Some(creator),
+                tenant_id: Some(isp.tenant),
+                ..Scope::default()
+            },
+        )
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO isp.voucher_voids (tenant_id, id, batch_id, agent_id, mode, on_conflict, \
+                 reason_code, requested_by, idempotency_key) \
+             VALUES ($1, $2, $3, $4, 'all', 'skip', 'dispute', $5, $6)",
+        )
+        .bind(isp.tenant)
+        .bind(stale)
+        .bind(old_batch)
+        .bind(agent)
+        .bind(creator)
+        .bind(unique("void-key"))
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+    }
+    let float_before = float(&app, &isp, agent).await;
+    let late = decide(&app, &isp.finance, stale, "approve").await;
+    assert_eq!(late.status, StatusCode::CONFLICT, "{:?}", late.body);
+    let listed = app
+        .get(&format!("/api/agents/{agent}/voids"), &isp.owner)
+        .await;
+    let row = listed
+        .body
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|v| v["id"] == stale.to_string())
+        .unwrap();
+    assert_eq!(row["state"], "rejected");
+    assert_eq!(row["decision_note"], "batch_expired");
+    assert_eq!(float(&app, &isp, agent).await, float_before);
+}
+
+#[tokio::test]
+async fn reusing_an_idempotency_key_for_a_different_request_is_refused() {
+    let Some(app) = common::setup().await else {
+        return;
+    };
+    let (isp, _slug, plan, agent) = setup_isp(&app).await;
+    let (batch, _face, codes) = batch(&app, &isp, agent, plan, 4).await;
+    let key = unique("void-key");
+    let first = request(
+        &app,
+        &isp.requester,
+        agent,
+        batch,
+        json!({"mode": "count", "count": 2, "idempotency_key": key}),
+    )
+    .await;
+    assert_eq!(first.status, StatusCode::CREATED, "{:?}", first.body);
+    // The identical request is the same request.
+    let same = request(
+        &app,
+        &isp.requester,
+        agent,
+        batch,
+        json!({"mode": "count", "count": 2, "idempotency_key": key}),
+    )
+    .await;
+    assert_eq!(same.status, StatusCode::OK);
+    assert_eq!(same.body["id"], first.body["id"]);
+    // Anything else under that key is a conflict: count, mode, codes, reason,
+    // note, policy, requester.
+    let other_count = request(
+        &app,
+        &isp.requester,
+        agent,
+        batch,
+        json!({"mode": "count", "count": 3, "idempotency_key": key}),
+    )
+    .await;
+    let other_mode = request(
+        &app,
+        &isp.requester,
+        agent,
+        batch,
+        json!({"mode": "all", "idempotency_key": key}),
+    )
+    .await;
+    let other_codes = request(
+        &app,
+        &isp.requester,
+        agent,
+        batch,
+        json!({"mode": "codes", "codes": [codes[0]], "idempotency_key": key}),
+    )
+    .await;
+    let other_policy = request(
+        &app,
+        &isp.requester,
+        agent,
+        batch,
+        json!({"mode": "count", "count": 2, "on_conflict": "fail", "idempotency_key": key}),
+    )
+    .await;
+    let other_reason = call(
+        &app,
+        Method::POST,
+        &format!("/api/agents/{agent}/batches/{batch}/voids"),
+        &isp.requester,
+        json!({"mode": "count", "count": 2, "reason_code": "dispute", "idempotency_key": key}),
+    )
+    .await;
+    let other_person = request(
+        &app,
+        &isp.finance,
+        agent,
+        batch,
+        json!({"mode": "count", "count": 2, "idempotency_key": key}),
+    )
+    .await;
+    for reply in [
+        other_count,
+        other_mode,
+        other_codes,
+        other_policy,
+        other_reason,
+        other_person,
+    ] {
+        assert_eq!(reply.status, StatusCode::CONFLICT, "{:?}", reply.body);
+    }
+    // Two lists with different codes are different requests too.
+    let list_key = unique("void-key");
+    let list = request(
+        &app,
+        &isp.requester,
+        agent,
+        batch,
+        json!({"mode": "codes", "codes": [codes[0], codes[1]], "idempotency_key": list_key}),
+    )
+    .await;
+    assert_eq!(list.status, StatusCode::CREATED, "{:?}", list.body);
+    let shuffled = request(
+        &app,
+        &isp.requester,
+        agent,
+        batch,
+        json!({"mode": "codes", "codes": [codes[1], codes[0]], "idempotency_key": list_key}),
+    )
+    .await;
+    assert_eq!(shuffled.status, StatusCode::OK);
+    let different = request(
+        &app,
+        &isp.requester,
+        agent,
+        batch,
+        json!({"mode": "codes", "codes": [codes[0], codes[2]], "idempotency_key": list_key}),
+    )
+    .await;
+    assert_eq!(different.status, StatusCode::CONFLICT);
+    // Only one request exists for the first key.
+    let made: i64 = scoped_scalar(
+        &app,
+        isp.tenant,
+        "SELECT count(*) FROM isp.voucher_voids WHERE tenant_id = $1",
+    )
+    .await;
+    assert_eq!(made, 2);
+}
+
+#[tokio::test]
+async fn the_books_the_float_and_the_vouchers_agree_for_every_void_and_the_database_checks_it() {
+    let Some(app) = common::setup().await else {
+        return;
+    };
+    let (isp, _slug, plan, agent) = setup_isp(&app).await;
+    let (batch, face, _codes) = batch(&app, &isp, agent, plan, 4).await;
+    let asked = request(
+        &app,
+        &isp.requester,
+        agent,
+        batch,
+        json!({"mode": "count", "count": 3}),
+    )
+    .await;
+    let id = void_id(&asked);
+
+    // The database refuses to execute a void that is not backed by its items,
+    // its float refund and its journal entry; nothing is changed by the try.
+    let creator: Uuid = scoped_scalar(
+        &app,
+        isp.tenant,
+        &format!("SELECT created_by FROM isp.agents WHERE tenant_id = $1 AND id = '{agent}'::uuid"),
+    )
+    .await;
+    {
+        let mut tx = db::begin_scoped(
+            &app.app_pool,
+            &Scope {
+                user_id: Some(creator),
+                tenant_id: Some(isp.tenant),
+                system_worker: true,
+                ..Scope::default()
+            },
+        )
+        .await
+        .unwrap();
+        let forged = sqlx::query(
+            "UPDATE isp.voucher_voids SET state = 'executed', decided_by = $3, \
+                 voided_count = 3, skipped_count = 0, refund_minor = $4, \
+                 journal_entry_id = gen_random_uuid(), float_entry_id = gen_random_uuid(), \
+                 decided_at = now() WHERE tenant_id = $1 AND id = $2",
+        )
+        .bind(isp.tenant)
+        .bind(id)
+        .bind(creator)
+        .bind(3 * face)
+        .execute(&mut *tx)
+        .await;
+        assert!(forged.is_err());
+    }
+    // An item for a voucher of another batch is refused too.
+    let (other_batch, _, _) = self::batch(&app, &isp, agent, plan, 1).await;
+    {
+        let mut tx = db::begin_scoped(
+            &app.app_pool,
+            &Scope {
+                tenant_id: Some(isp.tenant),
+                system_worker: true,
+                ..Scope::default()
+            },
+        )
+        .await
+        .unwrap();
+        let wrong = sqlx::query(
+            "INSERT INTO isp.voucher_void_items (tenant_id, void_id, voucher_id) \
+             SELECT $1, $2, v.id FROM isp.vouchers v WHERE v.tenant_id = $1 AND v.batch_id = $3",
+        )
+        .bind(isp.tenant)
+        .bind(id)
+        .bind(other_batch)
+        .execute(&mut *tx)
+        .await;
+        assert!(wrong.is_err());
+    }
+
+    let done = decide(&app, &isp.finance, id, "approve").await;
+    assert_eq!(done.status, StatusCode::OK, "{:?}", done.body);
+    let second = request(&app, &isp.requester, agent, batch, json!({"mode": "all"})).await;
+    let done_two = decide(&app, &isp.owner, void_id(&second), "approve").await;
+    assert_eq!(done_two.status, StatusCode::OK, "{:?}", done_two.body);
+
+    let executed: i64 = scoped_scalar(
+        &app,
+        isp.tenant,
+        "SELECT count(*) FROM isp.voucher_void_integrity WHERE tenant_id = $1",
+    )
+    .await;
+    let broken: i64 = scoped_scalar(
+        &app,
+        isp.tenant,
+        "SELECT count(*) FROM isp.voucher_void_integrity WHERE tenant_id = $1 AND NOT consistent",
+    )
+    .await;
+    assert_eq!((executed, broken), (2, 0));
+    // Every voided voucher is in exactly one executed void.
+    let voided: i64 = scoped_scalar(
+        &app,
+        isp.tenant,
+        "SELECT count(*) FROM isp.vouchers v WHERE v.tenant_id = $1 AND v.state = 'voided' \
+            AND (SELECT count(*) FROM isp.voucher_void_items i \
+                  WHERE i.tenant_id = v.tenant_id AND i.voucher_id = v.id) <> 1",
+    )
+    .await;
+    assert_eq!(voided, 0);
 }

@@ -65,6 +65,7 @@ pub struct VoidView {
     pub on_conflict: String,
     pub reason_code: String,
     pub reason_note: String,
+    pub decision_note: String,
     pub state: String,
     pub requested_by: Uuid,
     pub decided_by: Option<Uuid>,
@@ -78,7 +79,7 @@ pub struct VoidView {
 
 const VOID_SQL: &str = "SELECT v.id, v.batch_id, v.agent_id, v.mode, v.requested_count, \
         cardinality(v.selected_ids) AS listed, v.on_conflict, v.reason_code, v.reason_note, \
-        v.state, v.requested_by, v.decided_by, v.self_approved, v.voided_count, \
+        v.decision_note, v.state, v.requested_by, v.decided_by, v.self_approved, v.voided_count, \
         v.skipped_count, v.refund_minor, \
         to_char(v.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS created_at, \
         to_char(v.decided_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS decided_at \
@@ -132,12 +133,18 @@ pub async fn request_void(
     if request.reason_code == "other" && note.is_empty() {
         return Err(bad("add a note for the reason 'other'"));
     }
-    let on_conflict = match request.on_conflict.as_deref() {
-        Some(value @ ("skip" | "fail")) => value.to_string(),
-        Some(_) => return Err(bad("on_conflict must be skip or fail")),
-        None if request.mode == "codes" => "fail".to_string(),
-        None => "skip".to_string(),
-    };
+    // A whole-batch void always skips what was used; a pasted list is all or
+    // nothing; a count may do either (skip by default).
+    let on_conflict = match (request.mode.as_str(), request.on_conflict.as_deref()) {
+        ("all", None | Some("skip")) => "skip",
+        ("all", Some(_)) => return Err(bad("a whole-batch void always skips used vouchers")),
+        ("codes", None | Some("fail")) => "fail",
+        ("codes", Some(_)) => return Err(bad("a list of codes is voided whole or not at all")),
+        (_, None | Some("skip")) => "skip",
+        (_, Some("fail")) => "fail",
+        (_, Some(_)) => return Err(bad("on_conflict must be skip or fail")),
+    }
+    .to_string();
     let (requested_count, codes) = match request.mode.as_str() {
         "all" => {
             if request.count.is_some() || request.codes.is_some() {
@@ -174,44 +181,6 @@ pub async fn request_void(
         false,
     )
     .await?;
-    let repeated: Option<Uuid> = sqlx::query_scalar(
-        "SELECT batch_id FROM isp.voucher_voids WHERE tenant_id = $1 AND idempotency_key = $2",
-    )
-    .bind(tenant.tenant_id)
-    .bind(&key)
-    .fetch_optional(&mut *tx)
-    .await?;
-    if let Some(earlier_batch) = repeated {
-        if earlier_batch != batch {
-            return Err(ApiError::Conflict(
-                "that idempotency key was used for another batch".into(),
-            ));
-        }
-        let id: Uuid = sqlx::query_scalar(
-            "SELECT id FROM isp.voucher_voids WHERE tenant_id = $1 AND idempotency_key = $2",
-        )
-        .bind(tenant.tenant_id)
-        .bind(&key)
-        .fetch_one(&mut *tx)
-        .await?;
-        let existing = view(&mut tx, tenant.tenant_id, id).await?;
-        tx.commit().await?;
-        return Ok((StatusCode::OK, Json(existing)));
-    }
-    let open: Option<bool> = sqlx::query_scalar(
-        "SELECT expires_at > clock_timestamp() FROM isp.voucher_batches \
-          WHERE tenant_id = $1 AND id = $2 AND agent_id = $3",
-    )
-    .bind(tenant.tenant_id)
-    .bind(batch)
-    .bind(agent)
-    .fetch_optional(&mut *tx)
-    .await?;
-    match open {
-        None => return Err(ApiError::NotFound),
-        Some(false) => return Err(ApiError::Conflict("the batch has expired".into())),
-        Some(true) => {}
-    }
     let mut selected: Vec<Uuid> = Vec::new();
     if !codes.is_empty() {
         let hmac_key =
@@ -239,6 +208,48 @@ pub async fn request_void(
         if selected.len() != hashes.len() {
             return Err(bad("those codes do not belong to this batch"));
         }
+    }
+    let earlier: Option<Earlier> = sqlx::query_as(
+        "SELECT id, batch_id, agent_id, mode, requested_count, selected_ids, on_conflict, \
+                reason_code, reason_note, requested_by \
+           FROM isp.voucher_voids WHERE tenant_id = $1 AND idempotency_key = $2",
+    )
+    .bind(tenant.tenant_id)
+    .bind(&key)
+    .fetch_optional(&mut *tx)
+    .await?;
+    if let Some(earlier) = earlier {
+        let same = earlier.batch_id == batch
+            && earlier.agent_id == agent
+            && earlier.mode == request.mode
+            && earlier.requested_count == requested_count
+            && earlier.selected_ids == selected
+            && earlier.on_conflict == on_conflict
+            && earlier.reason_code == request.reason_code
+            && earlier.reason_note == note
+            && earlier.requested_by == ctx.user_id;
+        if !same {
+            return Err(ApiError::Conflict(
+                "that idempotency key was used for a different request".into(),
+            ));
+        }
+        let existing = view(&mut tx, tenant.tenant_id, earlier.id).await?;
+        tx.commit().await?;
+        return Ok((StatusCode::OK, Json(existing)));
+    }
+    let open: Option<bool> = sqlx::query_scalar(
+        "SELECT expires_at > clock_timestamp() FROM isp.voucher_batches \
+          WHERE tenant_id = $1 AND id = $2 AND agent_id = $3",
+    )
+    .bind(tenant.tenant_id)
+    .bind(batch)
+    .bind(agent)
+    .fetch_optional(&mut *tx)
+    .await?;
+    match open {
+        None => return Err(ApiError::NotFound),
+        Some(false) => return Err(ApiError::Conflict("the batch has expired".into())),
+        Some(true) => {}
     }
     let id = Uuid::new_v4();
     sqlx::query(
@@ -298,6 +309,20 @@ pub async fn list_voids(
 }
 
 #[derive(sqlx::FromRow)]
+struct Earlier {
+    id: Uuid,
+    batch_id: Uuid,
+    agent_id: Uuid,
+    mode: String,
+    requested_count: Option<i32>,
+    selected_ids: Vec<Uuid>,
+    on_conflict: String,
+    reason_code: String,
+    reason_note: String,
+    requested_by: Uuid,
+}
+
+#[derive(sqlx::FromRow)]
 struct Pending {
     state: String,
     requested_by: Uuid,
@@ -326,6 +351,48 @@ fn system_with_user(scope: Scope) -> Scope {
     Scope {
         system_worker: true,
         ..scope
+    }
+}
+
+/// A request that can no longer be carried out is rejected and recorded with the
+/// reason, not left open. Returns the error to send back.
+async fn reject_stale(
+    mut tx: sqlx::Transaction<'_, sqlx::Postgres>,
+    meta: &ClientMeta,
+    ctx: &AuthContext,
+    tenant_id: Uuid,
+    id: Uuid,
+    reason: &str,
+    message: String,
+) -> ApiError {
+    let done: ApiResult<()> = async {
+        sqlx::query(
+            "UPDATE isp.voucher_voids SET state = 'rejected', decided_by = $3, \
+                 decided_at = now(), decision_note = $4 WHERE tenant_id = $1 AND id = $2",
+        )
+        .bind(tenant_id)
+        .bind(id)
+        .bind(ctx.user_id)
+        .bind(reason)
+        .execute(&mut *tx)
+        .await?;
+        audit::record(
+            &mut tx,
+            &AuditEvent::new("vouchers.void.rejected", Outcome::Success)
+                .tenant(tenant_id)
+                .actor(ctx.user_id)
+                .target("voucher_void", id)
+                .ip(meta.ip.as_deref())
+                .details(json!({ "reason": reason })),
+        )
+        .await?;
+        tx.commit().await?;
+        Ok(())
+    }
+    .await;
+    match done {
+        Ok(()) => ApiError::Conflict(message),
+        Err(error) => error,
     }
 }
 
@@ -365,6 +432,9 @@ pub async fn approve_void(
     }
     let self_approved = request.requested_by == ctx.user_id;
     if self_approved {
+        if tenant.role_key != "owner" {
+            return Err(ApiError::Forbidden);
+        }
         let staff: i64 = sqlx::query_scalar(
             "SELECT count(*) FROM isp.memberships WHERE tenant_id = $1 AND status = 'active'",
         )
@@ -386,7 +456,16 @@ pub async fn approve_void(
     .fetch_one(&mut *tx)
     .await?;
     if !open {
-        return Err(ApiError::Conflict("the batch has expired".into()));
+        return Err(reject_stale(
+            tx,
+            &meta,
+            &ctx,
+            tenant_id,
+            id,
+            "batch_expired",
+            "the batch has expired; the request was rejected".into(),
+        )
+        .await);
     }
     let rows: Vec<(Uuid, String)> = if request.mode == "codes" {
         sqlx::query_as(
@@ -438,34 +517,30 @@ pub async fn approve_void(
         }
     };
     if request.on_conflict == "fail" && skipped > 0 {
-        return Err(ApiError::Conflict(format!(
-            "{skipped} of the chosen vouchers are no longer unused; nothing was voided"
-        )));
+        return Err(reject_stale(
+            tx,
+            &meta,
+            &ctx,
+            tenant_id,
+            id,
+            "chosen_vouchers_used",
+            format!(
+                "{skipped} of the chosen vouchers are no longer unused; nothing was voided and the request was rejected"
+            ),
+        )
+        .await);
     }
     if chosen.is_empty() {
-        sqlx::query(
-            "UPDATE isp.voucher_voids SET state = 'rejected', decided_by = $3, decided_at = now() \
-              WHERE tenant_id = $1 AND id = $2",
-        )
-        .bind(tenant_id)
-        .bind(id)
-        .bind(ctx.user_id)
-        .execute(&mut *tx)
-        .await?;
-        audit::record(
-            &mut tx,
-            &AuditEvent::new("vouchers.void.rejected", Outcome::Success)
-                .tenant(tenant_id)
-                .actor(ctx.user_id)
-                .target("voucher_void", id)
-                .ip(meta.ip.as_deref())
-                .details(json!({ "reason": "nothing_voidable", "skipped": skipped })),
-        )
-        .await?;
-        tx.commit().await?;
-        return Err(ApiError::Conflict(
+        return Err(reject_stale(
+            tx,
+            &meta,
+            &ctx,
+            tenant_id,
+            id,
+            "nothing_voidable",
             "none of those vouchers can be voided any more; the request was rejected".into(),
-        ));
+        )
+        .await);
     }
     let count = i64::try_from(chosen.len()).map_err(|_| ApiError::Internal("count".into()))?;
     let refund = face

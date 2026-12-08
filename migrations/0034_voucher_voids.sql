@@ -44,6 +44,8 @@ CREATE TABLE isp.voucher_voids (
         ('wrong_agent', 'wrong_plan', 'lost_or_stolen', 'printing_fault', 'dispute',
          'agent_ended', 'other')),
     reason_note text NOT NULL DEFAULT '' CHECK (length(reason_note) <= 200),
+    -- Why a request was rejected (by the system when it can no longer be done).
+    decision_note text NOT NULL DEFAULT '' CHECK (length(decision_note) <= 200),
     state text NOT NULL DEFAULT 'requested'
         CHECK (state IN ('requested', 'executed', 'rejected', 'cancelled')),
     requested_by uuid NOT NULL REFERENCES isp.users (id),
@@ -64,6 +66,12 @@ CREATE TABLE isp.voucher_voids (
     CONSTRAINT void_mode_fields CHECK (
         (mode = 'count') = (requested_count IS NOT NULL)
         AND (mode = 'codes') = (cardinality(selected_ids) > 0)),
+    -- A whole-batch void skips what was used; a pasted list is all or nothing.
+    CONSTRAINT void_conflict_policy CHECK (
+        (mode = 'all' AND on_conflict = 'skip') OR (mode = 'codes' AND on_conflict = 'fail')
+        OR mode = 'count'),
+    FOREIGN KEY (tenant_id, journal_entry_id) REFERENCES isp.journal_entries (tenant_id, id),
+    FOREIGN KEY (tenant_id, float_entry_id) REFERENCES isp.agent_float_entries (tenant_id, id),
     CONSTRAINT void_other_needs_note CHECK (reason_code <> 'other' OR length(btrim(reason_note)) > 0),
     CONSTRAINT void_executed_fields CHECK (
         (state = 'executed') = (voided_count IS NOT NULL AND skipped_count IS NOT NULL
@@ -87,7 +95,7 @@ CREATE POLICY voids_decide ON isp.voucher_voids FOR UPDATE TO isp_app
     WITH CHECK (tenant_id = isp.current_tenant_id() AND isp.is_system_worker());
 GRANT SELECT, INSERT ON isp.voucher_voids TO isp_app;
 GRANT UPDATE (state, decided_by, self_approved, voided_count, skipped_count, refund_minor,
-              journal_entry_id, float_entry_id, decided_at) ON isp.voucher_voids TO isp_app;
+              journal_entry_id, float_entry_id, decided_at, decision_note) ON isp.voucher_voids TO isp_app;
 
 -- Which vouchers each executed void took out. A voucher can be in at most one.
 CREATE TABLE isp.voucher_void_items (
@@ -142,6 +150,15 @@ BEGIN
         IF NEW.self_approved AND NEW.decided_by <> NEW.requested_by THEN
             RAISE EXCEPTION 'self-approved means the requester decided' USING ERRCODE = '23514';
         END IF;
+        -- Self-approval is only for the sole active member, who must be the owner.
+        IF NEW.self_approved AND (
+            (SELECT count(*) FROM isp.memberships m
+              WHERE m.tenant_id = NEW.tenant_id AND m.status = 'active') <> 1
+            OR NOT EXISTS (SELECT 1 FROM isp.memberships m
+                            WHERE m.tenant_id = NEW.tenant_id AND m.user_id = NEW.decided_by
+                              AND m.status = 'active' AND m.role_key = 'owner')) THEN
+            RAISE EXCEPTION 'only a sole owner approves their own void' USING ERRCODE = '23514';
+        END IF;
         SELECT b.face_minor INTO v_face FROM isp.voucher_batches b
             WHERE b.tenant_id = NEW.tenant_id AND b.id = NEW.batch_id;
         SELECT count(*) INTO v_items FROM isp.voucher_void_items i
@@ -149,6 +166,51 @@ BEGIN
         IF NEW.voided_count < 1 OR NEW.voided_count <> v_items
            OR NEW.refund_minor <> v_face * NEW.voided_count THEN
             RAISE EXCEPTION 'the refund must equal face x vouchers voided' USING ERRCODE = '23514';
+        END IF;
+        -- Every item is a voucher of this batch that is now voided.
+        SELECT count(*) INTO v_items FROM isp.voucher_void_items i
+            JOIN isp.vouchers v ON (v.tenant_id, v.id) = (i.tenant_id, i.voucher_id)
+            WHERE i.tenant_id = NEW.tenant_id AND i.void_id = NEW.id
+              AND v.state = 'voided' AND v.batch_id = NEW.batch_id;
+        IF v_items <> NEW.voided_count THEN
+            RAISE EXCEPTION 'every voided item must be a voided voucher of the batch'
+                USING ERRCODE = '23514';
+        END IF;
+        IF NEW.mode = 'codes' AND (NEW.voided_count <> cardinality(NEW.selected_ids)
+            OR NEW.skipped_count <> 0 OR EXISTS (
+                SELECT 1 FROM isp.voucher_void_items i
+                 WHERE i.tenant_id = NEW.tenant_id AND i.void_id = NEW.id
+                   AND NOT (i.voucher_id = ANY (NEW.selected_ids)))) THEN
+            RAISE EXCEPTION 'a pasted list is voided whole or not at all' USING ERRCODE = '23514';
+        END IF;
+        IF NEW.mode = 'count' AND NEW.voided_count > NEW.requested_count THEN
+            RAISE EXCEPTION 'more vouchers voided than asked' USING ERRCODE = '23514';
+        END IF;
+        -- The float refund and the journal entry are this void's, for this amount.
+        IF NOT EXISTS (SELECT 1 FROM isp.agent_float_entries f
+                        WHERE f.tenant_id = NEW.tenant_id AND f.id = NEW.float_entry_id
+                          AND f.agent_id = NEW.agent_id AND f.kind = 'void_refund'
+                          AND f.amount_minor = NEW.refund_minor
+                          AND f.reference = NEW.id::text) THEN
+            RAISE EXCEPTION 'the float refund does not match the void' USING ERRCODE = '23514';
+        END IF;
+        IF NOT EXISTS (SELECT 1 FROM isp.journal_entries e
+                        WHERE e.tenant_id = NEW.tenant_id AND e.id = NEW.journal_entry_id
+                          AND e.idempotency_key = 'voucher-void:' || NEW.id::text
+                          AND e.reverses_entry_id IS NULL)
+           OR (SELECT count(*) FROM isp.journal_lines l
+                WHERE l.tenant_id = NEW.tenant_id AND l.entry_id = NEW.journal_entry_id) <> 2
+           OR NOT EXISTS (SELECT 1 FROM isp.journal_lines l
+                           JOIN isp.accounts a ON (a.tenant_id, a.id) = (l.tenant_id, l.account_id)
+                          WHERE l.tenant_id = NEW.tenant_id AND l.entry_id = NEW.journal_entry_id
+                            AND a.code = '2400' AND l.debit_minor = NEW.refund_minor
+                            AND l.credit_minor = 0)
+           OR NOT EXISTS (SELECT 1 FROM isp.journal_lines l
+                           JOIN isp.accounts a ON (a.tenant_id, a.id) = (l.tenant_id, l.account_id)
+                          WHERE l.tenant_id = NEW.tenant_id AND l.entry_id = NEW.journal_entry_id
+                            AND a.code = '2300' AND l.credit_minor = NEW.refund_minor
+                            AND l.debit_minor = 0) THEN
+            RAISE EXCEPTION 'the journal entry does not match the void' USING ERRCODE = '23514';
         END IF;
     END IF;
     RETURN NEW;
@@ -189,11 +251,61 @@ BEGIN
         END IF;
         IF NEW.redeemed_at IS NOT NULL OR NEW.redeemed_phone IS NOT NULL
            OR NOT EXISTS (SELECT 1 FROM isp.voucher_void_items i
-                           WHERE i.tenant_id = OLD.tenant_id AND i.voucher_id = OLD.id) THEN
+                            JOIN isp.voucher_voids d ON (d.tenant_id, d.id) = (i.tenant_id, i.void_id)
+                           WHERE i.tenant_id = OLD.tenant_id AND i.voucher_id = OLD.id
+                             AND d.batch_id = OLD.batch_id AND d.state = 'requested') THEN
             RAISE EXCEPTION 'a voucher is voided only through a void' USING ERRCODE = '23514';
         END IF;
     END IF;
     RETURN NEW;
 END $$;
 
+-- An item is only ever added for an unused voucher of the void's own batch, while
+-- the void is still being decided.
+CREATE FUNCTION isp.guard_voucher_void_item() RETURNS trigger
+LANGUAGE plpgsql SET search_path = pg_catalog, isp AS $$
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM isp.voucher_voids d
+                    JOIN isp.vouchers v ON v.tenant_id = d.tenant_id
+                   WHERE d.tenant_id = NEW.tenant_id AND d.id = NEW.void_id
+                     AND d.state = 'requested' AND v.id = NEW.voucher_id
+                     AND v.batch_id = d.batch_id AND v.state = 'issued') THEN
+        RAISE EXCEPTION 'a void takes only unused vouchers of its own batch' USING ERRCODE = '23514';
+    END IF;
+    RETURN NEW;
+END $$;
+REVOKE ALL ON FUNCTION isp.guard_voucher_void_item() FROM PUBLIC;
+CREATE TRIGGER voucher_void_items_guard BEFORE INSERT ON isp.voucher_void_items
+    FOR EACH ROW EXECUTE FUNCTION isp.guard_voucher_void_item();
+
+-- One row per executed void, comparing the void with its items, the vouchers, the
+-- float refund and the journal entry. `consistent` must always be true; the
+-- billing report and tests read it. Rows are the caller's own ISP only.
+CREATE VIEW isp.voucher_void_integrity WITH (security_invoker = true) AS
+SELECT q.*, (q.items = q.voided_count AND q.voided_vouchers = q.voided_count
+        AND q.refund_minor = q.expected_refund_minor AND q.float_refund_minor = q.refund_minor
+        AND q.deferred_debit_minor = q.refund_minor AND q.float_credit_minor = q.refund_minor)
+        AS consistent
+  FROM (SELECT d.tenant_id, d.id AS void_id, d.batch_id, d.agent_id, d.refund_minor, d.voided_count,
+       (SELECT count(*) FROM isp.voucher_void_items i
+         WHERE i.tenant_id = d.tenant_id AND i.void_id = d.id) AS items,
+       (SELECT count(*) FROM isp.voucher_void_items i
+          JOIN isp.vouchers v ON (v.tenant_id, v.id) = (i.tenant_id, i.voucher_id)
+         WHERE i.tenant_id = d.tenant_id AND i.void_id = d.id AND v.state = 'voided') AS voided_vouchers,
+       b.face_minor * d.voided_count AS expected_refund_minor,
+       coalesce((SELECT sum(f.amount_minor) FROM isp.agent_float_entries f
+                  WHERE f.tenant_id = d.tenant_id AND f.id = d.float_entry_id
+                    AND f.kind = 'void_refund'), 0)::bigint AS float_refund_minor,
+       coalesce((SELECT sum(l.debit_minor) FROM isp.journal_lines l
+                   JOIN isp.accounts a ON (a.tenant_id, a.id) = (l.tenant_id, l.account_id)
+                  WHERE l.tenant_id = d.tenant_id AND l.entry_id = d.journal_entry_id
+                    AND a.code = '2400'), 0)::bigint AS deferred_debit_minor,
+       coalesce((SELECT sum(l.credit_minor) FROM isp.journal_lines l
+                   JOIN isp.accounts a ON (a.tenant_id, a.id) = (l.tenant_id, l.account_id)
+                  WHERE l.tenant_id = d.tenant_id AND l.entry_id = d.journal_entry_id
+                    AND a.code = '2300'), 0)::bigint AS float_credit_minor
+  FROM isp.voucher_voids d
+  JOIN isp.voucher_batches b ON (b.tenant_id, b.id) = (d.tenant_id, d.batch_id)
+ WHERE d.state = 'executed') q;
+GRANT SELECT ON isp.voucher_void_integrity TO isp_app;
 INSERT INTO isp.schema_version (version) VALUES (34);
