@@ -654,7 +654,8 @@ async fn journal_integrity_reversals_and_outbox_recovery() {
         let mut tx = begin_scoped(&app.app_pool, &Scope::system_worker())
             .await
             .unwrap();
-        let claimed = outbox::claim(&mut tx, 100).await.unwrap();
+        // Every test shares this table, so claim past any backlog.
+        let claimed = outbox::claim(&mut tx, 100_000).await.unwrap();
         let ours = claimed.iter().find(|e| e.id == pending[0]).unwrap();
         outbox::deliver(&mut tx, &consumer, ours).await.unwrap();
         drop(tx); // simulated crash: rolled back
