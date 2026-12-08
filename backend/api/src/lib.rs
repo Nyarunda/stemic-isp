@@ -156,13 +156,19 @@ pub fn app(state: AppState) -> Router {
             get(portal::get_settings).put(portal::put_settings),
         )
         .route("/public/portal/{slug}", get(portal::public_page))
-        .route("/agents", get(vouchers::list_agents).post(vouchers::create_agent))
+        .route(
+            "/agents",
+            get(vouchers::list_agents).post(vouchers::create_agent),
+        )
         .route("/agents/{id}/float", post(vouchers::top_up))
         .route(
             "/agents/{id}/batches",
             get(vouchers::list_batches).post(vouchers::create_batch),
         )
-        .route("/public/portal/{slug}/vouchers/redeem", post(vouchers::redeem))
+        .route(
+            "/public/portal/{slug}/vouchers/redeem",
+            post(vouchers::redeem),
+        )
         .route("/public/portal/{slug}/orders", post(portal::create_order))
         .route("/public/portal/{slug}/orders/{id}", get(portal::get_order))
         .route(

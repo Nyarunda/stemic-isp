@@ -38,7 +38,13 @@ async fn isp(app: &TestApp) -> Isp {
     }
 }
 
-async fn call(app: &TestApp, method: Method, path: &str, cookie: &str, body: Value) -> common::Reply {
+async fn call(
+    app: &TestApp,
+    method: Method,
+    path: &str,
+    cookie: &str,
+    body: Value,
+) -> common::Reply {
     app.call(method, path, Some(cookie), Some(body)).await
 }
 
@@ -76,7 +82,8 @@ async fn setup_isp(app: &TestApp) -> (Isp, String, Uuid, Uuid) {
     )
     .await;
     assert_eq!(saved.status, StatusCode::OK, "{:?}", saved.body);
-    let slug = scoped_scalar::<String>(app, &isp, "SELECT slug FROM isp.tenants WHERE id = $1").await;
+    let slug =
+        scoped_scalar::<String>(app, &isp, "SELECT slug FROM isp.tenants WHERE id = $1").await;
     let agent = call(
         app,
         Method::POST,
@@ -125,7 +132,14 @@ async fn top_up(app: &TestApp, isp: &Isp, agent: Uuid, amount: i64, key: &str) -
     .await
 }
 
-async fn batch(app: &TestApp, isp: &Isp, agent: Uuid, plan: Uuid, quantity: i64, key: &str) -> common::Reply {
+async fn batch(
+    app: &TestApp,
+    isp: &Isp,
+    agent: Uuid,
+    plan: Uuid,
+    quantity: i64,
+    key: &str,
+) -> common::Reply {
     call(
         app,
         Method::POST,
@@ -214,10 +228,19 @@ async fn a_batch_is_paid_from_float_and_redeems_once_with_commission_and_books()
     let again = redeem(&app, &slug, &codes[0], "0722222222").await;
     assert_eq!(again.status, StatusCode::BAD_REQUEST);
     let commission = (face * 1000 + 5000) / 10_000;
-    assert_eq!(float(&app, &isp, agent).await, 100_000 - 3 * face + commission);
+    assert_eq!(
+        float(&app, &isp, agent).await,
+        100_000 - 3 * face + commission
+    );
     assert_eq!(balance(&app, &isp, "2400").await, 2 * face);
-    assert_eq!(balance(&app, &isp, "2300").await, 100_000 - 3 * face + commission);
-    assert_eq!(balance(&app, &isp, "4100").await + balance(&app, &isp, "2200").await, face);
+    assert_eq!(
+        balance(&app, &isp, "2300").await,
+        100_000 - 3 * face + commission
+    );
+    assert_eq!(
+        balance(&app, &isp, "4100").await + balance(&app, &isp, "2200").await,
+        face
+    );
     assert_eq!(balance(&app, &isp, "5200").await, -commission);
     let passes: i64 = scoped_scalar(
         &app,
@@ -227,7 +250,9 @@ async fn a_batch_is_paid_from_float_and_redeems_once_with_commission_and_books()
     )
     .await;
     assert_eq!(passes, 1);
-    let batches = app.get(&format!("/api/agents/{agent}/batches"), &isp.admin).await;
+    let batches = app
+        .get(&format!("/api/agents/{agent}/batches"), &isp.admin)
+        .await;
     assert_eq!(batches.body[0]["issued"], 2);
     assert_eq!(batches.body[0]["redeemed"], 1);
 }
@@ -291,8 +316,14 @@ async fn staff_permissions_and_isolation_hold() {
     };
     let (isp, _slug, plan, agent) = setup_isp(&app).await;
     // Support may look, not change; viewer sees nothing.
-    assert_eq!(app.get("/api/agents", &isp.support).await.status, StatusCode::OK);
-    assert_eq!(app.get("/api/agents", &isp.viewer).await.status, StatusCode::FORBIDDEN);
+    assert_eq!(
+        app.get("/api/agents", &isp.support).await.status,
+        StatusCode::OK
+    );
+    assert_eq!(
+        app.get("/api/agents", &isp.viewer).await.status,
+        StatusCode::FORBIDDEN
+    );
     let denied = call(
         &app,
         Method::POST,
@@ -321,12 +352,24 @@ async fn staff_permissions_and_isolation_hold() {
     )
     .await;
     assert_eq!(bad.status, StatusCode::BAD_REQUEST); // M-Pesa needs a reference
-    assert_eq!(batch(&app, &isp, agent, plan, 0, &unique("k")).await.status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        batch(&app, &isp, agent, plan, 0, &unique("k")).await.status,
+        StatusCode::BAD_REQUEST
+    );
     // The same top-up key with another amount is a conflict, with the same amount it repeats.
     let key = unique("topup-key");
-    assert_eq!(top_up(&app, &isp, agent, 5_000, &key).await.status, StatusCode::OK);
-    assert_eq!(top_up(&app, &isp, agent, 5_000, &key).await.status, StatusCode::OK);
-    assert_eq!(top_up(&app, &isp, agent, 6_000, &key).await.status, StatusCode::CONFLICT);
+    assert_eq!(
+        top_up(&app, &isp, agent, 5_000, &key).await.status,
+        StatusCode::OK
+    );
+    assert_eq!(
+        top_up(&app, &isp, agent, 5_000, &key).await.status,
+        StatusCode::OK
+    );
+    assert_eq!(
+        top_up(&app, &isp, agent, 6_000, &key).await.status,
+        StatusCode::CONFLICT
+    );
     assert_eq!(float(&app, &isp, agent).await, 105_000);
 
     // Another ISP sees none of it and cannot touch this agent.

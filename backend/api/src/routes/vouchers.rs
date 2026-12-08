@@ -652,8 +652,8 @@ pub async fn redeem(
     Json(request): Json<Redeem>,
 ) -> ApiResult<Json<Redeemed>> {
     let tenant_id = portal::resolve(&state, &meta, &slug).await?;
-    let phone = portal::kenyan_mobile(&request.phone)
-        .ok_or_else(|| bad("enter a Kenyan mobile number"))?;
+    let phone =
+        portal::kenyan_mobile(&request.phone).ok_or_else(|| bad("enter a Kenyan mobile number"))?;
     let ip = meta.ip.clone().unwrap_or_default();
     let mut tx = db::begin_scoped(&state.pool, &system(tenant_id)).await?;
     for (column, value, limit) in [
@@ -812,7 +812,10 @@ mod tests {
             let code = random_code();
             assert_eq!(code.len(), 12);
             assert!(code.bytes().all(|b| ALPHABET.contains(&b)));
-            assert_eq!(normalise_code(&pretty(&code)).as_deref(), Some(code.as_str()));
+            assert_eq!(
+                normalise_code(&pretty(&code)).as_deref(),
+                Some(code.as_str())
+            );
             assert_eq!(
                 normalise_code(&pretty(&code).to_lowercase()).as_deref(),
                 Some(code.as_str())
