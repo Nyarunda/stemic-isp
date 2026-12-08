@@ -63,9 +63,7 @@ impl EpochBinding {
         controller: u128,
         challenge: u128,
     ) -> Result<Self, AgentError> {
-        if epoch <= 0
-            || [installation, resource, primary, controller, challenge].contains(&0)
-        {
+        if epoch <= 0 || [installation, resource, primary, controller, challenge].contains(&0) {
             return Err(AgentError::InvalidOwnership);
         }
         Ok(Self {
@@ -130,9 +128,7 @@ impl VerifiedEpoch {
     pub fn consume(self, expected: &EpochBinding, now: Instant) -> Result<u64, AgentError> {
         if self.binding != *expected
             || self.captured < self.started
-            || now
-                .checked_duration_since(self.captured)
-                .is_none()
+            || now.checked_duration_since(self.captured).is_none()
             || !now
                 .checked_duration_since(self.started)
                 .is_some_and(|age| age < CALL_DEADLINE)
@@ -269,9 +265,12 @@ mod tests {
 
     #[test]
     fn changed_session_primary_backend_or_false_wrapper_fails_closed() {
-        let identity = SessionIdentity::checked(facts(1, "primary", "backend", true))
-            .expect("identity");
-        assert_eq!(identity.verify(facts(1, "primary", "backend", true)), Ok(()));
+        let identity =
+            SessionIdentity::checked(facts(1, "primary", "backend", true)).expect("identity");
+        assert_eq!(
+            identity.verify(facts(1, "primary", "backend", true)),
+            Ok(())
+        );
         for changed in [
             facts(2, "primary", "backend", true),
             facts(1, "other", "backend", true),
