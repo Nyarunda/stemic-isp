@@ -499,6 +499,15 @@ pub async fn mock_pay(
             ),
     )
     .await?;
+    crate::sms_notices::notify_pass(
+        &mut tx,
+        &state,
+        tenant_id,
+        order_id,
+        &row.phone,
+        row.duration_minutes,
+    )
+    .await;
     let view = fetch_order(&mut tx, tenant_id, order_id).await?;
     tx.commit().await?;
     Ok(Json(view))

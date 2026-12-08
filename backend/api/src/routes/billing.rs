@@ -295,6 +295,16 @@ pub async fn record_payment(
                 })),
         )
         .await?;
+        crate::sms_notices::notify_payment(
+            &mut tx,
+            &state,
+            tenant.tenant_id,
+            customer_id,
+            payment_id,
+            request.amount_minor,
+            external_ref.as_deref(),
+        )
+        .await;
         tx.commit().await.map_err(payment_error)?;
         return Ok((StatusCode::CREATED, Json(payment)));
     }

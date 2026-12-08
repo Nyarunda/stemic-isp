@@ -194,8 +194,38 @@ impl Sms {
         true
     }
 
-    /// Sends `text` to `to`. Does nothing unless SMS is enabled.
+    /// Sends `text` to `to` through the platform's own account. Does nothing
+    /// unless SMS is enabled.
     pub async fn send(&self, to: &str, text: &str) -> Outcome {
+        self.send_inner(None, self.config.sender_id.clone(), to, text)
+            .await
+    }
+
+    /// Sends through an ISP's own provider account. The credentials reach the
+    /// sender program only on its standard input (`--stdin-credentials`).
+    pub async fn send_with_credentials(
+        &self,
+        credentials: &ProviderCredentials,
+        sender_id: Option<&str>,
+        to: &str,
+        text: &str,
+    ) -> Outcome {
+        self.send_inner(
+            Some(credentials.stdin_block()),
+            sender_id.map(str::to_string),
+            to,
+            text,
+        )
+        .await
+    }
+
+    async fn send_inner(
+        &self,
+        credentials: Option<String>,
+        sender_id: Option<String>,
+        to: &str,
+        text: &str,
+    ) -> Outcome {
         if !self.config.enabled {
             return Outcome::Disabled;
         }
@@ -211,13 +241,20 @@ impl Sms {
             return Outcome::DailyLimit;
         }
         let command = self.config.command.clone();
-        let sender = self.config.sender_id.clone();
+        let sender = sender_id;
         let timeout = self.config.timeout;
         let phone = to.to_string();
         let text = text.to_string();
         let accepted = tokio::task::spawn_blocking(move || {
             let _permit = permit;
-            run_sender(&command, sender.as_deref(), &phone, &text, timeout)
+            run_sender(
+                &command,
+                sender.as_deref(),
+                credentials.as_deref(),
+                &phone,
+                &text,
+                timeout,
+            )
         })
         .await
         .unwrap_or(false);
@@ -230,9 +267,38 @@ impl Sms {
     }
 }
 
+/// An ISP's own provider login. Never logged, audited or shown.
+#[derive(Clone, PartialEq, Eq)]
+pub struct ProviderCredentials {
+    pub username: String,
+    pub api_key: String,
+}
+
+impl std::fmt::Debug for ProviderCredentials {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("ProviderCredentials(..)")
+    }
+}
+
+impl ProviderCredentials {
+    /// Printable ASCII without spaces, so a value can never carry a new line.
+    pub fn valid(&self) -> bool {
+        let ok = |v: &str| (1..=100).contains(&v.len()) && v.bytes().all(|b| b.is_ascii_graphic());
+        ok(&self.username) && ok(&self.api_key)
+    }
+
+    fn stdin_block(&self) -> String {
+        format!(
+            "AT_USERNAME={}\nAT_API_KEY={}\n\n",
+            self.username, self.api_key
+        )
+    }
+}
+
 fn run_sender(
     command: &str,
     sender_id: Option<&str>,
+    credentials: Option<&str>,
     to: &str,
     text: &str,
     timeout: Duration,
@@ -241,6 +307,9 @@ fn run_sender(
     process.args(["--to", to]);
     if let Some(id) = sender_id {
         process.args(["--sender", id]);
+    }
+    if credentials.is_some() {
+        process.arg("--stdin-credentials");
     }
     let Ok(mut child) = process
         .env_clear()
@@ -254,7 +323,8 @@ fn run_sender(
     };
     let written = child.stdin.take().is_some_and(|mut input| {
         // Dropping the handle closes stdin so the program sees end of input.
-        input.write_all(text.as_bytes()).is_ok()
+        credentials.is_none_or(|block| input.write_all(block.as_bytes()).is_ok())
+            && input.write_all(text.as_bytes()).is_ok()
     });
     if written {
         let deadline = Instant::now() + timeout;

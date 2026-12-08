@@ -20,10 +20,12 @@ umask 077
 CONF="${STEMIC_SMS_CONF:-/etc/stemic/sms.conf}"
 TO=""
 SENDER=""
+STDIN_CREDS=0
 while [ $# -gt 0 ]; do
     case "$1" in
         --to) TO="${2:-}"; shift 2 ;;
         --sender) SENDER="${2:-}"; shift 2 ;;
+        --stdin-credentials) STDIN_CREDS=1; shift ;;
         *) echo "unknown argument" >&2; exit 64 ;;
     esac
 done
@@ -34,8 +36,18 @@ esac
 
 AT_USERNAME=""
 AT_API_KEY=""
-# shellcheck disable=SC1090
-. "$CONF"
+if [ "$STDIN_CREDS" = 1 ]; then
+    # An ISP's own account: two KEY=value lines and a blank line, then the message.
+    IFS= read -r line1 || exit 64
+    IFS= read -r line2 || exit 64
+    IFS= read -r blank || exit 64
+    [ -z "$blank" ] || exit 64
+    case "$line1" in AT_USERNAME=*) AT_USERNAME="${line1#AT_USERNAME=}" ;; *) exit 64 ;; esac
+    case "$line2" in AT_API_KEY=*) AT_API_KEY="${line2#AT_API_KEY=}" ;; *) exit 64 ;; esac
+else
+    # shellcheck disable=SC1090
+    . "$CONF"
+fi
 [ -n "$AT_USERNAME" ] && [ -n "$AT_API_KEY" ] || { echo "sms.conf is incomplete" >&2; exit 78; }
 
 WORK="$(mktemp -d)"

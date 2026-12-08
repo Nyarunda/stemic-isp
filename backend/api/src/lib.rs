@@ -18,6 +18,7 @@ pub mod router_manager;
 pub mod routes;
 pub mod secrets_store;
 pub mod sms;
+pub mod sms_notices;
 pub mod state;
 
 use axum::routing::{get, patch, post, put};
@@ -26,7 +27,8 @@ use axum::{middleware as axum_middleware, Extension, Router};
 use crate::routes::{
     auth as auth_routes, billing, billing_settings, customers, health, invitations,
     journal as journal_routes, phone, plans, platform, platform_staff, platform_support, portal,
-    refunds, reports, reversal, routers, settlement, subscriptions, tenant, vouchers, wireguard,
+    refunds, reports, reversal, routers, settlement, sms as sms_routes, subscriptions, tenant,
+    vouchers, wireguard,
 };
 use crate::state::AppState;
 
@@ -156,6 +158,13 @@ pub fn app(state: AppState) -> Router {
             get(portal::get_settings).put(portal::put_settings),
         )
         .route("/public/portal/{slug}", get(portal::public_page))
+        .route(
+            "/sms/settings",
+            get(sms_routes::get_settings).put(sms_routes::put_settings),
+        )
+        .route("/sms/provider", put(sms_routes::put_provider))
+        .route("/sms/test", post(sms_routes::send_test))
+        .route("/sms/opt-outs", put(sms_routes::put_opt_out))
         .route(
             "/agents",
             get(vouchers::list_agents).post(vouchers::create_agent),
