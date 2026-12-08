@@ -260,7 +260,7 @@ pub async fn test_connection(
          router_revision,trust_revision,captured_at,expires_at,complete,result, \
          cpu_percent,memory_percent,version_major,version_minor,version_patch, \
          interface_count,package_count) \
-         VALUES ($1,$2,$3,$4,$4,$5,$5+interval '2 minutes',$6,$7,$8,$9,$10,$11,$12,$13,$14) \
+         VALUES ($1,$2,$3,$4,$4,$5::timestamptz,$5::timestamptz+interval '2 minutes',$6,$7,$8,$9,$10,$11,$12,$13,$14) \
          ON CONFLICT (tenant_id,router_id) DO UPDATE SET \
          observation_id=EXCLUDED.observation_id,router_revision=EXCLUDED.router_revision, \
          trust_revision=EXCLUDED.trust_revision,captured_at=EXCLUDED.captured_at, \
