@@ -391,21 +391,33 @@ pub async fn mock_pay(
     }
     let tenant_id = resolve(&state, &meta, &slug).await?;
     let mut tx = db::begin_scoped(&state.pool, &system(Some(tenant_id))).await?;
-    let row = sqlx::query_as::<_, PayRow>(
-        "SELECT plan_id, phone, duration_minutes, net_minor, tax_minor, gross_minor, status, \
-                now() > expires_at AS expired \
-           FROM isp.hotspot_orders WHERE tenant_id = $1 AND id = $2 FOR UPDATE",
-    )
-    .bind(tenant_id)
-    .bind(order_id)
-    .fetch_optional(&mut *tx)
-    .await?
-    .ok_or(ApiError::NotFound)?;
-    if row.status == "paid" {
+    // A paid order is final and no longer matches the update policy, so it is
+    // read without a lock first. A pending one is then locked and re-read, so
+    // two simultaneous requests cannot both pay it.
+    let pay_sql = "SELECT plan_id, phone, duration_minutes, net_minor, tax_minor, gross_minor, \
+                          status, now() > expires_at AS expired \
+                     FROM isp.hotspot_orders WHERE tenant_id = $1 AND id = $2";
+    let seen = sqlx::query_as::<_, PayRow>(pay_sql)
+        .bind(tenant_id)
+        .bind(order_id)
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or(ApiError::NotFound)?;
+    let locked = if seen.status == "pending" {
+        sqlx::query_as::<_, PayRow>(&format!("{pay_sql} FOR UPDATE"))
+            .bind(tenant_id)
+            .bind(order_id)
+            .fetch_optional(&mut *tx)
+            .await?
+    } else {
+        None
+    };
+    let Some(row) = locked else {
+        // Already paid, now or by a request that just finished.
         let view = fetch_order(&mut tx, tenant_id, order_id).await?;
         tx.commit().await?;
         return Ok(Json(view));
-    }
+    };
     if row.expired {
         return Err(ApiError::Conflict(
             "this order has expired; start again".into(),
