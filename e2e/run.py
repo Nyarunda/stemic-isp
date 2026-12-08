@@ -257,7 +257,7 @@ def run(page, area, viewport, name, steps, action):
                         "detail": detail, "shot": shot})
         print(f"FAIL [{viewport}] {area}: {name} -> {detail}")
         try:
-            print("   page:", page.url, "|", " ".join(page.inner_text("body").split())[:500])
+            print("   page:", page.url, "|", " ".join(page.inner_text("body").split())[400:1900])
         except Exception:  # noqa: BLE001 - diagnostics only
             pass
 
