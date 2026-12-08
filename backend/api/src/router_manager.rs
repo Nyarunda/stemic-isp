@@ -91,7 +91,7 @@ async fn latest(
     let rows = sqlx::query_as::<_, Observation>(
         "SELECT is_good, true AS mock_only, observation_id, router_revision, trust_revision, \
          captured_at, expires_at, complete, \
-         (captured_at <= statement_timestamp() AND expires_at > statement_timestamp() \
+         (complete AND captured_at <= statement_timestamp() AND expires_at > statement_timestamp() \
          AND router_revision = r.revision AND r.retired_at IS NULL) AS fresh, \
          false AS healthy, result, cpu_percent, memory_percent, \
          version_major, version_minor, version_patch, interface_count, package_count \
@@ -125,7 +125,10 @@ async fn latest(
         if let Some(good) = &mut last_good {
             good.healthy = attempt.healthy;
         }
-        ObservationView { attempt, last_good }
+        ObservationView {
+            attempt,
+            last_good,
+        }
     }))
 }
 
@@ -222,7 +225,7 @@ async fn read(
     if Instant::now() >= deadline {
         return Err(ReadFailure::Timeout);
     }
-    tokio::time::timeout_at(
+    let result = tokio::time::timeout_at(
         deadline,
         read_mock(
             prepared.address,
@@ -233,7 +236,11 @@ async fn read(
         ),
     )
     .await
-    .map_err(|_| ReadFailure::Timeout)?
+    .map_err(|_| ReadFailure::Timeout)?;
+    if Instant::now() >= deadline {
+        return Err(ReadFailure::Timeout);
+    }
+    result
 }
 
 fn retry_delay(id: Uuid, complete: bool) -> Duration {
@@ -354,7 +361,9 @@ pub async fn test_connection(
         .await?;
     if !owned || current.as_ref() != Some(&(revision, pin)) {
         tx.commit().await?;
-        return Err(ApiError::Conflict("router changed or read lease expired; retry".into()));
+        return Err(ApiError::Conflict(
+            "router changed or read lease expired; retry".into(),
+        ));
     }
     let code = result.as_ref().err().map_or("ok", |failure| failure.code());
     let value = result.ok();
