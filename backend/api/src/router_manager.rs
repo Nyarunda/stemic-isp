@@ -2,6 +2,7 @@
 //! harness may inject a tenant/router-bound numeric loopback mock.
 
 use std::net::SocketAddr;
+use std::time::Duration as StdDuration;
 
 use axum::extract::{Path, State};
 use axum::Json;
@@ -11,6 +12,7 @@ use isp_routeros::{Password, TlsTrust};
 use serde::{Deserialize, Serialize};
 use sqlx::PgConnection;
 use time::{Duration, OffsetDateTime};
+use tokio::time::Instant;
 use uuid::Uuid;
 
 use crate::audit::{self, AuditEvent, Outcome};
@@ -49,6 +51,8 @@ struct Credential {
 
 #[derive(Serialize, sqlx::FromRow)]
 pub struct Observation {
+    #[serde(skip)]
+    is_good: bool,
     mock_only: bool,
     observation_id: Uuid,
     router_revision: i64,
@@ -70,27 +74,59 @@ pub struct Observation {
     package_count: Option<i32>,
 }
 
+/// Preserve the existing latest-attempt fields and add the last good read.
+#[derive(Serialize)]
+pub struct ObservationView {
+    #[serde(flatten)]
+    attempt: Observation,
+    last_good: Option<Observation>,
+}
+
 async fn latest(
     conn: &mut PgConnection,
     tenant: Uuid,
     router: Uuid,
-) -> ApiResult<Option<Observation>> {
-    let result = sqlx::query_as::<_, Observation>(
-        "SELECT true AS mock_only, observation_id, router_revision, trust_revision, captured_at, expires_at, \
-         complete, (expires_at > clock_timestamp() AND router_revision = r.revision \
-         AND r.retired_at IS NULL) AS fresh, \
-         (complete AND expires_at > clock_timestamp() AND router_revision = r.revision \
-         AND r.retired_at IS NULL) AS healthy, result, cpu_percent, memory_percent, \
+) -> ApiResult<Option<ObservationView>> {
+    // One statement: attempt, last good and router revision share a snapshot.
+    let rows = sqlx::query_as::<_, Observation>(
+        "SELECT is_good, true AS mock_only, observation_id, router_revision, trust_revision, \
+         captured_at, expires_at, complete, \
+         (captured_at <= statement_timestamp() AND expires_at > statement_timestamp() \
+         AND router_revision = r.revision AND r.retired_at IS NULL) AS fresh, \
+         false AS healthy, result, cpu_percent, memory_percent, \
          version_major, version_minor, version_patch, interface_count, package_count \
-         FROM isp.router_observations o JOIN isp.routers r \
-         ON (o.tenant_id,o.router_id)=(r.tenant_id,r.id) \
-         WHERE o.tenant_id=$1 AND o.router_id=$2",
+         FROM (SELECT false AS is_good, a.* FROM isp.router_observations a \
+               WHERE tenant_id=$1 AND router_id=$2 \
+               UNION ALL \
+               SELECT true AS is_good, g.* FROM isp.router_last_good_observations g \
+               WHERE tenant_id=$1 AND router_id=$2) o \
+         JOIN isp.routers r ON (o.tenant_id,o.router_id)=(r.tenant_id,r.id)",
     )
     .bind(tenant)
     .bind(router)
-    .fetch_optional(&mut *conn)
+    .fetch_all(&mut *conn)
     .await?;
-    Ok(result)
+    let (mut attempt, mut last_good) = (None, None);
+    for row in rows {
+        if row.is_good {
+            last_good = Some(row);
+        } else {
+            attempt = Some(row);
+        }
+    }
+    Ok(attempt.map(|mut attempt| {
+        // A failed latest attempt must not appear healthy, even if the
+        // historical good read is still fresh. Retain its numeric data.
+        attempt.healthy = attempt.complete
+            && attempt.fresh
+            && last_good.as_ref().is_some_and(|good| {
+                good.complete && good.fresh && good.observation_id == attempt.observation_id
+            });
+        if let Some(good) = &mut last_good {
+            good.healthy = attempt.healthy;
+        }
+        ObservationView { attempt, last_good }
+    }))
 }
 
 async fn exists(conn: &mut PgConnection, tenant: Uuid, router: Uuid) -> ApiResult<()> {
@@ -110,7 +146,7 @@ pub async fn observation(
     State(state): State<AppState>,
     ctx: AuthContext,
     Path(router): Path<Uuid>,
-) -> ApiResult<Json<Option<Observation>>> {
+) -> ApiResult<Json<Option<ObservationView>>> {
     let tenant = ctx.require_tenant(Permission::RoutersRead)?;
     let mut tx = db::begin_scoped(&state.pool, &ctx.tenant_scope(tenant)).await?;
     exists(&mut tx, tenant.tenant_id, router).await?;
@@ -135,19 +171,25 @@ pub async fn health(
     let Json(row) = observation(State(state), ctx, Path(router)).await?;
     Ok(Json(Health {
         mock_only: true,
-        healthy: row.as_ref().is_some_and(|o| o.healthy),
-        fresh: row.as_ref().is_some_and(|o| o.fresh),
-        complete: row.as_ref().is_some_and(|o| o.complete),
+        healthy: row.as_ref().is_some_and(|o| o.attempt.healthy),
+        fresh: row.as_ref().is_some_and(|o| o.attempt.fresh),
+        complete: row.as_ref().is_some_and(|o| o.attempt.complete),
     }))
 }
 
-async fn read(
+struct PreparedRead {
+    address: SocketAddr,
+    trust: TlsTrust,
+    credential: Credential,
+}
+
+async fn prepare_read(
     state: &AppState,
     conn: &mut PgConnection,
     tenant: Uuid,
     router: Uuid,
     pin: &str,
-) -> Result<ReadObservation, ReadFailure> {
+) -> Result<PreparedRead, ReadFailure> {
     let target = state
         .router_mock
         .as_ref()
@@ -165,15 +207,33 @@ async fn read(
     .ok_or(ReadFailure::Authentication)?;
     let credential = serde_json::from_slice::<Credential>(&bytes);
     bytes.fill(0);
-    let credential = credential.map_err(|_| ReadFailure::Authentication)?;
-    read_mock(
-        target.address,
+    Ok(PreparedRead {
+        address: target.address,
         trust,
-        None,
-        credential.username,
-        Password::new(credential.password),
+        credential: credential.map_err(|_| ReadFailure::Authentication)?,
+    })
+}
+
+async fn read(
+    prepared: Result<PreparedRead, ReadFailure>,
+    deadline: Instant,
+) -> Result<ReadObservation, ReadFailure> {
+    let prepared = prepared?;
+    if Instant::now() >= deadline {
+        return Err(ReadFailure::Timeout);
+    }
+    tokio::time::timeout_at(
+        deadline,
+        read_mock(
+            prepared.address,
+            prepared.trust,
+            None,
+            prepared.credential.username,
+            Password::new(prepared.credential.password),
+        ),
     )
     .await
+    .map_err(|_| ReadFailure::Timeout)?
 }
 
 fn retry_delay(id: Uuid, complete: bool) -> Duration {
@@ -182,34 +242,34 @@ fn retry_delay(id: Uuid, complete: bool) -> Duration {
     Duration::seconds(base + i64::from(id.as_bytes()[0] % 30))
 }
 
-async fn claim(conn: &mut PgConnection, tenant: Uuid, router: Uuid) -> ApiResult<()> {
-    let device: bool =
-        sqlx::query_scalar("SELECT pg_try_advisory_xact_lock(hashtextextended($1, 1937011379))")
-            .bind(format!("{tenant}:{router}"))
-            .fetch_one(&mut *conn)
-            .await?;
-    if !device {
-        return Err(ApiError::RateLimited);
+async fn claim(conn: &mut PgConnection, router: Uuid, id: Uuid) -> ApiResult<()> {
+    let status: String = sqlx::query_scalar("SELECT isp.router_read_claim($1,$2)")
+        .bind(router)
+        .bind(id)
+        .fetch_one(conn)
+        .await?;
+    match status.as_str() {
+        "claimed" => Ok(()),
+        "device_busy" => Err(ApiError::RateLimited),
+        _ => Err(ApiError::Unavailable),
     }
-    // Eight installation-wide slots, across API replicas. No wait queue.
-    for slot in 0..8_i32 {
-        let acquired: bool = sqlx::query_scalar("SELECT pg_try_advisory_xact_lock($1,$2)")
-            .bind(0x5354_524d_i32)
-            .bind(slot)
-            .fetch_one(&mut *conn)
-            .await?;
-        if acquired {
-            return Ok(());
-        }
-    }
-    Err(ApiError::Unavailable)
+}
+
+async fn short_transaction(conn: &mut PgConnection) -> ApiResult<()> {
+    sqlx::query("SET LOCAL lock_timeout = '2s'")
+        .execute(&mut *conn)
+        .await?;
+    sqlx::query("SET LOCAL statement_timeout = '3s'")
+        .execute(conn)
+        .await?;
+    Ok(())
 }
 
 pub async fn test_connection(
     State(state): State<AppState>,
     ctx: AuthContext,
     Path(router): Path<Uuid>,
-) -> ApiResult<Json<Observation>> {
+) -> ApiResult<Json<ObservationView>> {
     let tenant = ctx.require_tenant(Permission::RoutersManage)?;
     if !ctx.mfa_enabled {
         return Err(ApiError::MfaSetupRequired);
@@ -221,7 +281,10 @@ pub async fn test_connection(
         .router_read_slots
         .try_acquire()
         .map_err(|_| ApiError::Unavailable)?;
-    let mut tx = db::begin_scoped(&state.pool, &ctx.tenant_scope(tenant)).await?;
+    // Phase A: all authorization, revision and credential reads are short.
+    let scope = ctx.tenant_scope(tenant);
+    let mut tx = db::begin_scoped(&state.pool, &scope).await?;
+    short_transaction(&mut tx).await?;
     auth::revalidate_tenant_mutation(
         &mut tx,
         &ctx,
@@ -231,9 +294,7 @@ pub async fn test_connection(
     )
     .await?;
     exists(&mut tx, tenant.tenant_id, router).await?;
-    claim(&mut tx, tenant.tenant_id, router).await?;
-    // Pin, credentials and revision cannot rotate while this bounded mock
-    // operation owns the row. No live network I/O is permitted here.
+    // Pin, credentials and revision are consistent in this short snapshot.
     let current: Option<(i64, String)> = sqlx::query_as(
         "SELECT revision,tls_fingerprint FROM isp.routers \
          WHERE tenant_id=$1 AND id=$2 AND retired_at IS NULL FOR UPDATE NOWAIT",
@@ -248,11 +309,53 @@ pub async fn test_connection(
         .fetch_one(&mut *tx)
         .await?;
     if let Some(previous) = latest(&mut tx, tenant.tenant_id, router).await? {
+        let previous = previous.attempt;
         if now < previous.captured_at + retry_delay(previous.observation_id, previous.complete) {
             return Err(ApiError::RateLimited);
         }
     }
-    let result = read(&state, &mut tx, tenant.tenant_id, router, &pin).await;
+    let claim_id = Uuid::new_v4();
+    // Start the monotonic 30 s budget BEFORE allocating the 45 s lease.
+    let deadline = Instant::now() + StdDuration::from_secs(30);
+    claim(&mut tx, router, claim_id).await?;
+    let prepared = prepare_read(&state, &mut tx, tenant.tenant_id, router, &pin).await;
+    tx.commit().await?;
+
+    // Phase B: no SQL connection, transaction, row or advisory lock.
+    // Cancellation drops the local semaphore permit; the persisted claim
+    // expires without any cleanup task. No result can outlive its claim.
+    let result = read(prepared, deadline).await;
+
+    // Phase C: re-authorize, lock the current revision briefly and consume
+    // only our exact still-live claim in the publication transaction.
+    let mut tx = db::begin_scoped(&state.pool, &scope).await?;
+    short_transaction(&mut tx).await?;
+    auth::revalidate_tenant_mutation(
+        &mut tx,
+        &ctx,
+        tenant.tenant_id,
+        Permission::RoutersManage,
+        true,
+    )
+    .await?;
+    let current: Option<(i64, String)> = sqlx::query_as(
+        "SELECT revision,tls_fingerprint FROM isp.routers \
+         WHERE tenant_id=$1 AND id=$2 AND retired_at IS NULL FOR UPDATE NOWAIT",
+    )
+    .bind(tenant.tenant_id)
+    .bind(router)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(|_| ApiError::Unavailable)?;
+    let owned: bool = sqlx::query_scalar("SELECT isp.router_read_finish($1,$2)")
+        .bind(router)
+        .bind(claim_id)
+        .fetch_one(&mut *tx)
+        .await?;
+    if !owned || current.as_ref() != Some(&(revision, pin)) {
+        tx.commit().await?;
+        return Err(ApiError::Conflict("router changed or read lease expired; retry".into()));
+    }
     let code = result.as_ref().err().map_or("ok", |failure| failure.code());
     let value = result.ok();
     let id = Uuid::new_v4();
@@ -287,6 +390,25 @@ pub async fn test_connection(
     .bind(value.map(|v| v.package_count))
     .execute(&mut *tx)
     .await?;
+    if value.is_some() {
+        // Copy only the complete attempt, atomically with its publication.
+        sqlx::query(
+            "INSERT INTO isp.router_last_good_observations \
+             SELECT * FROM isp.router_observations WHERE tenant_id=$1 AND router_id=$2 \
+             ON CONFLICT (tenant_id,router_id) DO UPDATE SET \
+             observation_id=EXCLUDED.observation_id,router_revision=EXCLUDED.router_revision, \
+             trust_revision=EXCLUDED.trust_revision,captured_at=EXCLUDED.captured_at, \
+             expires_at=EXCLUDED.expires_at,complete=EXCLUDED.complete,result=EXCLUDED.result, \
+             cpu_percent=EXCLUDED.cpu_percent,memory_percent=EXCLUDED.memory_percent, \
+             version_major=EXCLUDED.version_major,version_minor=EXCLUDED.version_minor, \
+             version_patch=EXCLUDED.version_patch,interface_count=EXCLUDED.interface_count, \
+             package_count=EXCLUDED.package_count",
+        )
+        .bind(tenant.tenant_id)
+        .bind(router)
+        .execute(&mut *tx)
+        .await?;
+    }
     audit::record(
         &mut tx,
         &AuditEvent::new(
