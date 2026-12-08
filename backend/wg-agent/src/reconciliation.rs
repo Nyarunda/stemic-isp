@@ -3,7 +3,9 @@
 
 use std::time::{Duration, Instant};
 
-use isp_domain::wireguard::{reconcile, DesiredPeer, ObservedPeer, Plan, MAX_BATCH, MAX_PEERS};
+use isp_domain::wireguard::{
+    reconcile, DesiredPeer, ObservedPeer, Plan, MAX_ALLOWED_IPS, MAX_BATCH, MAX_PEERS,
+};
 use tokio::time::timeout;
 
 use crate::{AgentError, DryRun, DryRunSummary, LockBackend, Operation, CALL_DEADLINE};
@@ -71,7 +73,9 @@ impl ObservedSnapshot {
         }
         if sequence == 0
             || peers.len() > MAX_PEERS
-            || peers.iter().any(|peer| peer.allowed_ips.len() > 64)
+            || peers
+                .iter()
+                .any(|peer| peer.allowed_ips.len() > MAX_ALLOWED_IPS)
         {
             return Err(ReconcileError::InvalidSnapshot);
         }
@@ -85,6 +89,9 @@ impl ObservedSnapshot {
 
 /// Implementations must return complete consistent snapshots and a fresh
 /// monotonic observed sequence, not synthesize empty sets on failure.
+/// Capture time must reflect actual acquisition during the current read,
+/// not the time a cached response was returned. The controller checks
+/// the read window but cannot prove a provider is honest.
 /// No real source is implemented here. Cancellation must not leave work
 /// detached; these calls are read-only and bounded by the caller.
 #[allow(async_fn_in_trait)]
@@ -126,6 +133,15 @@ fn fresh(captured: Instant) -> Result<(), ReconcileError> {
     }
 }
 
+/// A snapshot must have been captured during this specific read, not
+/// merely within the general age limit. Future timestamps are rejected.
+fn fresh_read(captured: Instant, started: Instant) -> Result<(), ReconcileError> {
+    if captured < started {
+        return Err(ReconcileError::StaleSnapshot);
+    }
+    fresh(captured)
+}
+
 impl<B: LockBackend, S: SnapshotSource> Reconciliation<B, S> {
     pub fn new(run: DryRun<B>, source: S) -> Self {
         Self {
@@ -157,12 +173,16 @@ impl<B: LockBackend, S: SnapshotSource> Reconciliation<B, S> {
             .preview(&Operation::show())
             .await
             .map_err(ReconcileError::Lock)?;
+        let desired_started = Instant::now();
         let desired = timeout(CALL_DEADLINE, self.source.desired())
             .await
             .map_err(|_| ReconcileError::Timeout)??;
+        fresh_read(desired.captured, desired_started)?;
+        let observed_started = Instant::now();
         let observed = timeout(CALL_DEADLINE, self.source.observed())
             .await
             .map_err(|_| ReconcileError::Timeout)??;
+        fresh_read(observed.captured, observed_started)?;
         if observed.sequence <= self.last_sequence {
             return Err(ReconcileError::ObservationReused);
         }
@@ -329,6 +349,9 @@ mod tests {
         change_at: Option<usize>,
         incomplete: bool,
         stale: bool,
+        cached_desired: bool,
+        cached_observed: bool,
+        future_observed: bool,
         stall: bool,
     }
 
@@ -339,6 +362,8 @@ mod tests {
             }
             let captured = if self.stale {
                 Instant::now() - Duration::from_secs(10)
+            } else if self.cached_desired {
+                Instant::now() - Duration::from_secs(1)
             } else {
                 Instant::now()
             };
@@ -355,7 +380,14 @@ mod tests {
                 .observations
                 .pop_front()
                 .ok_or(ReconcileError::SourceUnavailable)?;
-            ObservedSnapshot::new(seq, peers, true, Instant::now())
+            let captured = if self.cached_observed {
+                Instant::now() - Duration::from_secs(1)
+            } else if self.future_observed {
+                Instant::now() + Duration::from_secs(1)
+            } else {
+                Instant::now()
+            };
+            ObservedSnapshot::new(seq, peers, true, captured)
         }
 
         async fn current_revision(&mut self) -> Result<u64, ReconcileError> {
@@ -489,6 +521,54 @@ mod tests {
             })
             .await;
             assert_eq!(loop_.cycle().await, Err(error));
+            assert_eq!(loop_.cycle().await, Err(ReconcileError::Stopped));
+            assert_eq!(loop_.shutdown().await, Ok(()));
+        }
+    }
+
+    #[test]
+    fn read_window_rejects_cached_and_future_capture_times() {
+        let started = Instant::now();
+        assert_eq!(fresh_read(started, started), Ok(()));
+        assert_eq!(
+            fresh_read(started - Duration::from_secs(1), started),
+            Err(ReconcileError::StaleSnapshot)
+        );
+        assert_eq!(
+            fresh_read(started + Duration::from_secs(60), started),
+            Err(ReconcileError::StaleSnapshot)
+        );
+    }
+
+    #[test]
+    fn observed_snapshot_uses_domain_allowed_ip_bound() {
+        let peer = ObservedPeer {
+            public_key: [1; 32],
+            allowed_ips: vec![(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 32); MAX_ALLOWED_IPS + 1],
+        };
+        assert!(matches!(
+            ObservedSnapshot::new(1, vec![peer], true, Instant::now()),
+            Err(ReconcileError::InvalidSnapshot)
+        ));
+    }
+
+    #[tokio::test]
+    async fn cached_or_future_snapshot_stops_even_with_fresh_sequence() {
+        for (cached_desired, cached_observed, future_observed) in [
+            (true, false, false),
+            (false, true, false),
+            (false, false, true),
+        ] {
+            let (mut loop_, _) = controller(Source {
+                revision: 1,
+                observations: VecDeque::from([(1, vec![])]),
+                cached_desired,
+                cached_observed,
+                future_observed,
+                ..Source::default()
+            })
+            .await;
+            assert_eq!(loop_.cycle().await, Err(ReconcileError::StaleSnapshot));
             assert_eq!(loop_.cycle().await, Err(ReconcileError::Stopped));
             assert_eq!(loop_.shutdown().await, Ok(()));
         }

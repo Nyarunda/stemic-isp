@@ -11,6 +11,7 @@ use std::net::{IpAddr, Ipv4Addr};
 pub type PublicKey = [u8; 32];
 pub const MAX_PEERS: usize = 65_533;
 pub const MAX_BATCH: usize = 128;
+pub const MAX_ALLOWED_IPS: usize = 64;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DesiredPeer {
@@ -87,7 +88,7 @@ pub fn reconcile(desired: &[DesiredPeer], observed: &[ObservedPeer]) -> Result<P
         if !seen.insert(peer.public_key) {
             return Err(PlanError::DuplicateObservedKey);
         }
-        if peer.allowed_ips.len() > 64 {
+        if peer.allowed_ips.len() > MAX_ALLOWED_IPS {
             return Err(PlanError::TooManyAllowedIps);
         }
         for (address, prefix) in &peer.allowed_ips {
@@ -247,6 +248,17 @@ mod tests {
                 Err(PlanError::InvalidDesiredAddress)
             );
         }
+    }
+
+    #[test]
+    fn observed_allowed_ip_bound_is_enforced() {
+        let peer = ObservedPeer {
+            public_key: [1; 32],
+            allowed_ips: (0..=MAX_ALLOWED_IPS)
+                .map(|i| (IpAddr::V4(Ipv4Addr::from(i as u32)), 32))
+                .collect(),
+        };
+        assert_eq!(reconcile(&[], &[peer]), Err(PlanError::TooManyAllowedIps));
     }
 
     #[test]
