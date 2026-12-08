@@ -1140,11 +1140,13 @@ async fn high_cpu_scheduler_cadence_and_failure_bands() {
         .await
         .unwrap();
         tx.commit().await.unwrap();
-        sqlx::query("UPDATE isp.router_jobs SET due_at=now()-interval '1 second' WHERE tenant_id=$1")
-            .bind(tenant)
-            .execute(&app.migrator_pool)
-            .await
-            .unwrap();
+        sqlx::query(
+            "UPDATE isp.router_jobs SET due_at=now()-interval '1 second' WHERE tenant_id=$1",
+        )
+        .bind(tenant)
+        .execute(&app.migrator_pool)
+        .await
+        .unwrap();
         let report = scheduler.tick().await;
         assert_eq!(report.published, 1, "{report:?}");
         let row: (String, i32, f64) = sqlx::query_as(
@@ -1190,8 +1192,15 @@ async fn high_cpu_scheduler_cadence_and_failure_bands() {
         .fetch_one(&app.migrator_pool)
         .await
         .unwrap();
-        let expected = if attempt == 5 { "terminal" } else { "retry_wait" };
-        assert_eq!(row, (expected.into(), "lease_expired".into(), None, seconds));
+        let expected = if attempt == 5 {
+            "terminal"
+        } else {
+            "retry_wait"
+        };
+        assert_eq!(
+            row,
+            (expected.into(), "lease_expired".into(), None, seconds)
+        );
         assert_eq!(bad.stats.commands.load(Ordering::SeqCst), calls);
     }
 }
@@ -1323,7 +1332,12 @@ async fn adaptive_mock_fleet_benchmark() {
     // capacity claim. Ignore setup CPU in the measured interval.
     fn cpu_ticks() -> u64 {
         let stat = std::fs::read_to_string("/proc/self/stat").unwrap();
-        let fields: Vec<_> = stat.rsplit_once(')').unwrap().1.split_whitespace().collect();
+        let fields: Vec<_> = stat
+            .rsplit_once(')')
+            .unwrap()
+            .1
+            .split_whitespace()
+            .collect();
         fields[11].parse::<u64>().unwrap() + fields[12].parse::<u64>().unwrap()
     }
     fn rss_kib() -> usize {

@@ -396,7 +396,16 @@ pub async fn test_connection(
     }
     let code = result.as_ref().err().map_or("ok", |failure| failure.code());
     let complete = result.is_ok();
-    publish(&mut tx, tenant.tenant_id, router, revision, now, result, None).await?;
+    publish(
+        &mut tx,
+        tenant.tenant_id,
+        router,
+        revision,
+        now,
+        result,
+        None,
+    )
+    .await?;
     audit::record(
         &mut tx,
         &AuditEvent::new(

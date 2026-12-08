@@ -487,7 +487,9 @@ async fn finish(
             work.revision,
             work.captured,
             result,
-            result.ok().and_then(|value| adaptive::slow_reason(value, work.low_resource)),
+            result
+                .ok()
+                .and_then(|value| adaptive::slow_reason(value, work.low_resource)),
         )
         .await?;
     }

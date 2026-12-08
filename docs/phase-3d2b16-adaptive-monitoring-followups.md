@@ -1,6 +1,6 @@
 # Phase 3D.2B.16 — adaptive monitoring follow-ups
 
-Schema 31. Mock only. No executable startup, real RouterOS commands,
+Schema 32. Mock only. No executable startup, real RouterOS commands,
 MikroTik, WireGuard, firewall, real TLS/RADIUS lab, payment or activation.
 The prior observation TTL remains two minutes.
 
@@ -14,7 +14,7 @@ actual next due time or connectivity. It remains visible when that
 sample becomes stale, but clears on manual/failed publication or a
 changed/retired revision. An old historical success cannot carry the
 flag into a failed current attempt. The observation response is
-otherwise unchanged; migration 0031 leaves old rows null.
+otherwise unchanged; migration 0032 leaves old rows null.
 
 Authentication and TLS failures are separate actionable statuses,
 authentication_failed and tls_failed. They remain actionable when
