@@ -440,6 +440,22 @@ def browser_tests(playwright, state):
             "Open Billing report with the default month; compare the Total row with GET /api/reports/billing/hotspot-by-plan.",
             report_matches_api)
 
+        def voucher_report_matches_api():
+            open_page(page, "/reports/billing", "table")
+            page.wait_for_selector("[data-testid=voucher-report]", timeout=15000)
+            start, end = page.input_value("#r-from"), page.input_value("#r-to")
+            body, _ = a["owner"].ok("GET", f"/api/reports/billing/vouchers?from={start}&to={end}")
+            expect(body["sold_vouchers"] >= 6, f"seeded batch missing from the voucher report ({body})")
+            expect(body["reconciled"] is True, f"voucher books do not reconcile ({body})")
+            box = page.locator("[data-testid=voucher-report]").inner_text()
+            expect(f"{body['sold_vouchers']} \u00b7" in box, f"sold vouchers differ from the API ({box})")
+            expect("Books agree with vouchers" in box, f"reconciliation line missing ({box})")
+            snap(page, viewport, "billing-report-vouchers")
+
+        run(page, "Billing report", viewport, "agent voucher section matches the API and reconciles",
+            "Open Billing report; read the Agent vouchers card; compare with GET /api/reports/billing/vouchers.",
+            voucher_report_matches_api)
+
         def customers_list():
             open_page(page, "/customers", "table")
             expect(page.get_by_text("Wanjiku Kamau").count() >= 1, "seeded customer not listed")

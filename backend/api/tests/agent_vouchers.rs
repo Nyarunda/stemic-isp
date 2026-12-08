@@ -550,3 +550,184 @@ async fn expired_batches_expire_their_unused_vouchers_and_book_breakage_once() {
         (Some(0), Some(3))
     );
 }
+
+async fn voucher_report(app: &TestApp, cookie: &str, from: &str, to: &str) -> common::Reply {
+    app.get(
+        &format!("/api/reports/billing/vouchers?from={from}&to={to}"),
+        cookie,
+    )
+    .await
+}
+
+async fn days_around_today(app: &TestApp, isp: &Isp) -> (String, String) {
+    let day = |offset: &str| {
+        format!("SELECT CASE WHEN $1::uuid IS NULL THEN NULL ELSE (now()::date {offset})::text END")
+    };
+    (
+        scoped_scalar::<String>(app, isp, &day("- 1")).await,
+        scoped_scalar::<String>(app, isp, &day("+ 1")).await,
+    )
+}
+
+#[tokio::test]
+async fn the_voucher_report_separates_streams_reconciles_and_stays_in_its_range() {
+    let Some(app) = common::setup().await else {
+        return;
+    };
+    let (isp, slug, plan, agent) = setup_isp(&app).await;
+    let made = batch(&app, &isp, agent, plan, 3, &unique("report-key")).await;
+    assert_eq!(made.status, StatusCode::CREATED, "{:?}", made.body);
+    let face = made.body["batch"]["face_minor"].as_i64().unwrap();
+    let code = made.body["codes"][0].as_str().unwrap().to_string();
+    let ok = redeem(&app, &slug, &code, "0712345678").await;
+    assert_eq!(ok.status, StatusCode::OK, "{:?}", ok.body);
+    let commission = (face * 1000 + 5000) / 10_000;
+    let (from, to) = days_around_today(&app, &isp).await;
+
+    let report = voucher_report(&app, &isp.admin, &from, &to).await;
+    assert_eq!(report.status, StatusCode::OK, "{:?}", report.body);
+    let r = &report.body;
+    assert_eq!(r["sold_vouchers"], 3);
+    assert_eq!(r["sales_minor"], 3 * face);
+    assert_eq!(r["redeemed_vouchers"], 1);
+    assert_eq!(r["released_minor"], face);
+    assert_eq!(r["commission_minor"], commission);
+    let net = r["redeemed_net_minor"].as_i64().unwrap();
+    assert_eq!(net + r["redeemed_tax_minor"].as_i64().unwrap(), face);
+    assert_eq!(r["breakage_minor"], 0);
+    assert_eq!(r["recognised_minor"], net);
+    assert_eq!(r["deferred_minor"], 2 * face);
+    assert_eq!(r["deferred_expected_minor"], 2 * face);
+    assert_eq!(r["reconciled"], true);
+
+    // Redemption revenue is already in the main report's revenue; nothing is
+    // added for the vouchers a second time.
+    let main = app
+        .get(
+            &format!("/api/reports/billing?from={from}&to={to}"),
+            &isp.admin,
+        )
+        .await;
+    assert_eq!(main.body["revenue_minor"], net);
+
+    // A range without those days is empty, but the balance is still "now".
+    let past = voucher_report(&app, &isp.admin, "2026-01-01", "2026-01-02").await;
+    assert_eq!(past.body["sold_vouchers"], 0);
+    assert_eq!(past.body["sales_minor"], 0);
+    assert_eq!(past.body["recognised_minor"], 0);
+    assert_eq!(past.body["deferred_minor"], 2 * face);
+    assert_eq!(past.body["reconciled"], true);
+
+    // Another ISP sees none of it; roles and bad ranges are enforced.
+    let (other, ..) = setup_isp(&app).await;
+    let theirs = voucher_report(&app, &other.admin, &from, &to).await;
+    assert_eq!(theirs.body["sales_minor"], 0);
+    assert_eq!(theirs.body["deferred_minor"], 0);
+    assert_eq!(
+        voucher_report(&app, &isp.viewer, &from, &to).await.status,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        voucher_report(&app, &isp.admin, &to, &from).await.status,
+        StatusCode::BAD_REQUEST
+    );
+}
+
+#[tokio::test]
+async fn breakage_is_reported_once_from_the_expiry_entry_and_a_mismatch_is_flagged() {
+    let Some(app) = common::setup().await else {
+        return;
+    };
+    let (isp, _slug, plan, agent) = setup_isp(&app).await;
+    let scope = Scope {
+        tenant_id: Some(isp.tenant),
+        ..Scope::default()
+    };
+    let creator: Uuid = {
+        let mut tx = db::begin_scoped(&app.app_pool, &scope).await.unwrap();
+        let id = sqlx::query_scalar(
+            "SELECT created_by FROM isp.agents WHERE tenant_id = $1 AND id = $2",
+        )
+        .bind(isp.tenant)
+        .bind(agent)
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+        id
+    };
+    // An already-expired batch of three, written straight to the database; it
+    // has no issue entry, so the books and vouchers disagree on deferred revenue.
+    let old_batch = Uuid::new_v4();
+    {
+        let mut tx = db::begin_scoped(
+            &app.app_pool,
+            &Scope {
+                user_id: Some(creator),
+                tenant_id: Some(isp.tenant),
+                ..Scope::default()
+            },
+        )
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO isp.voucher_batches (tenant_id, id, agent_id, plan_id, plan_name, \
+                 duration_minutes, net_minor, tax_minor, face_minor, commission_bp, quantity, \
+                 expires_at, idempotency_key, created_by) \
+             VALUES ($1, $2, $3, $4, 'Old pass', 60, 10000, 0, 10000, 1000, 3, \
+                 now() - interval '1 day', $5, $6)",
+        )
+        .bind(isp.tenant)
+        .bind(old_batch)
+        .bind(agent)
+        .bind(plan)
+        .bind(unique("old-batch"))
+        .bind(creator)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        for n in 0..3u8 {
+            sqlx::query(
+                "INSERT INTO isp.vouchers (tenant_id, batch_id, code_hash, last4) \
+                 VALUES ($1, $2, $3, 'ABCD')",
+            )
+            .bind(isp.tenant)
+            .bind(old_batch)
+            .bind(vec![n + 1; 32])
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        }
+        tx.commit().await.unwrap();
+    }
+    isp_api::voucher_expiry::expire_due(&app.state)
+        .await
+        .unwrap();
+    isp_api::voucher_expiry::expire_due(&app.state)
+        .await
+        .unwrap();
+
+    let (from, to) = days_around_today(&app, &isp).await;
+    let report = voucher_report(&app, &isp.admin, &from, &to).await;
+    let r = &report.body;
+    assert_eq!(r["expired_vouchers"], 3);
+    assert_eq!(r["breakage_minor"], 30_000);
+    assert_eq!(r["expected_breakage_minor"], 30_000);
+    assert_eq!(r["recognised_minor"], 30_000);
+    // Breakage is income of its own: not in the main report's revenue, no tax.
+    let main = app
+        .get(
+            &format!("/api/reports/billing?from={from}&to={to}"),
+            &isp.admin,
+        )
+        .await;
+    assert_eq!(main.body["revenue_minor"], 0);
+    assert_eq!(main.body["tax_minor"], 0);
+    // The missing issue entry shows up instead of being hidden.
+    assert_eq!(r["deferred_minor"], -30_000);
+    assert_eq!(r["deferred_expected_minor"], 0);
+    assert_eq!(r["reconciled"], false);
+    // Outside the range there is no breakage.
+    let past = voucher_report(&app, &isp.admin, "2026-01-01", "2026-01-02").await;
+    assert_eq!(past.body["breakage_minor"], 0);
+}

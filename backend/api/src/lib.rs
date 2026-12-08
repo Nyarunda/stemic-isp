@@ -192,6 +192,7 @@ pub fn app(state: AppState) -> Router {
             "/reports/billing/hotspot-by-plan",
             get(reports::hotspot_by_plan),
         )
+        .route("/reports/billing/vouchers", get(reports::voucher_report))
         .route("/payments", get(billing::list_payments))
         .route("/payments/{id}/reverse", post(reversal::reverse_payment))
         .route("/periods/{id}/refund", post(refunds::refund_period))
