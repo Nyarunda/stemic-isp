@@ -94,13 +94,12 @@ async fn latest(
 }
 
 async fn exists(conn: &mut PgConnection, tenant: Uuid, router: Uuid) -> ApiResult<()> {
-    let found: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM isp.routers WHERE tenant_id=$1 AND id=$2)",
-    )
-    .bind(tenant)
-    .bind(router)
-    .fetch_one(conn)
-    .await?;
+    let found: bool =
+        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM isp.routers WHERE tenant_id=$1 AND id=$2)")
+            .bind(tenant)
+            .bind(router)
+            .fetch_one(conn)
+            .await?;
     if !found {
         return Err(ApiError::NotFound);
     }
@@ -184,12 +183,11 @@ fn retry_delay(id: Uuid, complete: bool) -> Duration {
 }
 
 async fn claim(conn: &mut PgConnection, tenant: Uuid, router: Uuid) -> ApiResult<()> {
-    let device: bool = sqlx::query_scalar(
-        "SELECT pg_try_advisory_xact_lock(hashtextextended($1, 1937011379))",
-    )
-    .bind(format!("{tenant}:{router}"))
-    .fetch_one(&mut *conn)
-    .await?;
+    let device: bool =
+        sqlx::query_scalar("SELECT pg_try_advisory_xact_lock(hashtextextended($1, 1937011379))")
+            .bind(format!("{tenant}:{router}"))
+            .fetch_one(&mut *conn)
+            .await?;
     if !device {
         return Err(ApiError::RateLimited);
     }
