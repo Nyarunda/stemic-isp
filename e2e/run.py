@@ -162,6 +162,11 @@ def seed_isp_a(isp):
             admin.ok("POST", f"/api/subscriptions/{subscription}/invoices", {})
         except RuntimeError as error:
             print("seed note: invoice skipped:", error)
+    agent, _ = admin.ok("POST", "/api/agents", {"name": "Ruaka Kiosk", "phone": "0700111222", "commission_bp": 1000})
+    admin.ok("POST", f"/api/agents/{agent['id']}/float", {
+        "amount_minor": 500000, "method": "cash", "idempotency_key": "e2e-agent-topup-1"})
+    issued, _ = admin.ok("POST", f"/api/agents/{agent['id']}/batches", {
+        "plan_id": plans["1 hour"], "quantity": 6, "expires_in_days": 90, "idempotency_key": "e2e-agent-batch-1"})
     router, _ = owner.ok("POST", "/api/routers", {
         "metadata": {"name": "Ruaka Core", "site": "Ruaka"},
         "connection": {"management_ip": "10.20.0.2", "api_port": 8729,
@@ -190,7 +195,8 @@ def seed_isp_a(isp):
             continue
         paid, _ = public.ok("POST", f"/api/public/portal/{isp['slug']}/orders/{order['id']}/mock-pay")
         sold += 1 if paid.get("status") == "paid" else 0
-    return {"plans": plans, "customers": customers, "router": router["id"], "portal_sales": sold}
+    return {"plans": plans, "customers": customers, "router": router["id"], "portal_sales": sold,
+            "agent": agent["id"], "codes": issued["codes"]}
 
 
 def seed_isp_b(isp):
@@ -335,6 +341,26 @@ def browser_tests(playwright, state):
             page.wait_for_load_state("networkidle")
             expect("not available" in visible_text(page).lower(), "unknown ISP page should say it is not available")
 
+        voucher_code = data["codes"][0 if viewport == "desktop" else 1]
+
+        def portal_voucher():
+            open_page(page, f"/portal/{a['slug']}", ".offer")
+            page.locator("summary", has_text="Have a voucher?").click()
+            page.fill("#voucher-code", "AAAA-BBBB-CCCC")
+            page.fill("#voucher-phone", "0788000001")
+            page.get_by_role("button", name="Use voucher").click()
+            page.wait_for_selector("[role=alert]", timeout=15000)
+            expect("not valid" in visible_text(page), "a wrong code should say it is not valid")
+            snap(page, viewport, "portal-voucher-wrong")
+            page.fill("#voucher-code", voucher_code)
+            page.get_by_role("button", name="Use voucher").click()
+            page.wait_for_selector("text=Voucher accepted", timeout=15000)
+            no_overflow(page)
+            snap(page, viewport, "portal-voucher-accepted")
+
+        run(page, "Hotspot portal", viewport, "a voucher code is refused when wrong and accepted once when right",
+            "Open the portal; tap Have a voucher; enter a wrong code; then a real code and a phone number.", portal_voucher)
+
         run(page, "Hotspot portal", viewport, "an unknown portal address shows a safe message",
             "Open /portal/no-such-isp.", portal_unknown)
         context.close()
@@ -352,6 +378,7 @@ def browser_tests(playwright, state):
             ("Billing report", "/reports/billing", "h1"),
             ("Billing settings", "/billing/settings", "h1"),
             ("Portal settings", "/portal-settings", "h1"),
+            ("Agents and vouchers", "/agents", "h1"),
             ("Routers", "/routers", "h1"),
             ("Staff and roles", "/users", "h1"),
             ("Audit log", "/audit", "h1"),
@@ -415,6 +442,20 @@ def browser_tests(playwright, state):
 
         run(page, "Customers", viewport, "seeded customers are listed",
             "Open Customers and look for Wanjiku Kamau.", customers_list)
+
+        def agents_screen():
+            open_page(page, "/agents", "table")
+            page.locator("tbody tr", has_text="Ruaka Kiosk").get_by_role("button", name="Open").click()
+            page.wait_for_selector("#batch-plan", timeout=15000)
+            page.fill("#batch-qty", "3")
+            page.get_by_role("button", name="Create batch").click()
+            page.wait_for_selector("text=Codes (shown once)", timeout=15000)
+            expect(page.locator(".codes li").count() == 3, "expected 3 codes after creating a batch of 3")
+            no_overflow(page)
+            snap(page, viewport, "agents-new-batch")
+
+        run(page, "Agents and vouchers", viewport, "create a batch and see the codes once",
+            "Agents; Open Ruaka Kiosk; set 3; Create batch.", agents_screen)
 
         def router_forms():
             secret = ROUTER_SECRET_2 if viewport == "phone" else "e2e-only router secret 5518"
@@ -482,6 +523,9 @@ def browser_tests(playwright, state):
                 expect(page.get_by_role("button", name="New hotspot plan").count() == 0, f"{role} sees New hotspot plan")
                 expect(page.get_by_role("button", name="Edit").count() == 0, f"{role} sees Edit buttons")
                 expect(page.locator("tbody input[type=checkbox]").count() == 0, f"{role} can select plans for batch edit")
+                open_page(page, "/agents", "table") if role == "support" else None
+                if role == "support":
+                    expect(page.get_by_role("button", name="Add agent").count() == 0, "support sees Add agent")
                 open_page(page, "/routers", "h1")
                 expect(page.get_by_role("button", name="Register router").count() == 0, f"{role} sees Register router")
                 client = a["staff"][role]

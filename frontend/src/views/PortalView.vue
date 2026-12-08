@@ -14,6 +14,9 @@ const choice = ref<PassOffer | null>(null)
 const phone = ref('')
 const busy = ref(false)
 const order = ref<HotspotOrder | null>(null)
+const voucher = ref('')
+const voucherPhone = ref('')
+const redeemed = ref<{ plan_name: string; duration_minutes: number } | null>(null)
 let orderKey = newKey()
 let poll: ReturnType<typeof setInterval> | undefined
 
@@ -86,6 +89,23 @@ async function buy() {
   }
 }
 
+async function redeemVoucher() {
+  if (busy.value) return
+  busy.value = true
+  error.value = ''
+  try {
+    redeemed.value = await api<{ plan_name: string; duration_minutes: number }>(
+      'POST', `/public/portal/${encodeURIComponent(slug.value)}/vouchers/redeem`,
+      { code: voucher.value, phone: voucherPhone.value })
+  } catch (e) {
+    error.value = e instanceof ApiError && e.status === 429
+      ? 'Too many wrong codes. Please wait a few minutes and try again.'
+      : e instanceof ApiError && e.status === 400 ? e.message : 'Could not check the code. Please try again.'
+  } finally {
+    busy.value = false
+  }
+}
+
 onMounted(load)
 onUnmounted(stopPolling)
 </script>
@@ -101,7 +121,11 @@ onUnmounted(stopPolling)
       </header>
       <p v-if="page.notice" class="notice-box">{{ page.notice }}</p>
 
-      <section v-if="order?.status === 'paid'" class="card done" role="status">
+      <section v-if="redeemed" class="card done" role="status">
+        <h2>Voucher accepted</h2>
+        <p>Your {{ formatDuration(redeemed.duration_minutes) }} pass is recorded. Keep this page open while we connect you.</p>
+      </section>
+      <section v-else-if="order?.status === 'paid'" class="card done" role="status">
         <h2>Payment received</h2>
         <p>Your {{ formatDuration(order.duration_minutes) }} pass is recorded. Keep this page open while we connect you.</p>
       </section>
@@ -122,6 +146,16 @@ onUnmounted(stopPolling)
           </button>
           <p v-if="order?.status === 'pending'" class="muted" role="status">Waiting for your M-Pesa confirmation…</p>
         </form>
+        <details v-if="!choice || !order" class="card voucher">
+          <summary>Have a voucher?</summary>
+          <form class="voucher-form" @submit.prevent="redeemVoucher">
+            <label for="voucher-code">Voucher code</label>
+            <input id="voucher-code" v-model="voucher" autocomplete="off" autocapitalize="characters" placeholder="XXXX-XXXX-XXXX" required />
+            <label for="voucher-phone">Your phone number</label>
+            <input id="voucher-phone" v-model="voucherPhone" inputmode="tel" autocomplete="tel" placeholder="0712 345 678" required />
+            <button class="pay" type="submit" :disabled="busy">{{ busy ? 'Please wait…' : 'Use voucher' }}</button>
+          </form>
+        </details>
         <p v-if="error" class="error" role="alert">{{ error }}</p>
       </template>
       <footer v-if="page.care_phone" class="muted">Need help? Call {{ page.care_phone }}</footer>
@@ -144,6 +178,10 @@ header h1 { font-size: 26px; margin: 8px 0 4px; }
 .card input { height: 48px; border: 1px solid var(--line); border-radius: 10px; padding: 0 12px; font-size: 18px; background: var(--bg); color: var(--text); }
 .pay { height: 52px; border: 0; border-radius: 12px; background: var(--accent); color: #fff; font-size: 18px; font-weight: 700; cursor: pointer; }
 .pay:disabled { opacity: 0.6; cursor: not-allowed; }
+.voucher { margin-top: 16px; }
+.voucher summary { cursor: pointer; font-weight: 600; }
+.voucher-form { display: flex; flex-direction: column; gap: 10px; margin-top: 12px; }
+.voucher-form input { height: 48px; border: 1px solid var(--line); border-radius: 10px; padding: 0 12px; font-size: 18px; background: var(--bg); color: var(--text); }
 .done h2 { margin: 0; color: var(--accent); }
 .error { color: #dc2626; margin-top: 10px; }
 footer { margin-top: 24px; text-align: center; }
