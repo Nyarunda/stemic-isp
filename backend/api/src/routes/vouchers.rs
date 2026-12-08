@@ -383,6 +383,7 @@ pub struct BatchView {
     pub expires_at: String,
     pub issued: i64,
     pub redeemed: i64,
+    pub expired: i64,
 }
 
 #[derive(Serialize)]
@@ -398,7 +399,9 @@ const BATCH_SQL: &str = "SELECT b.id, b.agent_id, b.plan_name, b.duration_minute
         (SELECT count(*) FROM isp.vouchers v WHERE v.tenant_id = b.tenant_id AND v.batch_id = b.id \
             AND v.state = 'issued') AS issued, \
         (SELECT count(*) FROM isp.vouchers v WHERE v.tenant_id = b.tenant_id AND v.batch_id = b.id \
-            AND v.state = 'redeemed') AS redeemed \
+            AND v.state = 'redeemed') AS redeemed, \
+        (SELECT count(*) FROM isp.vouchers v WHERE v.tenant_id = b.tenant_id AND v.batch_id = b.id \
+            AND v.state = 'expired') AS expired \
      FROM isp.voucher_batches b";
 
 pub async fn create_batch(

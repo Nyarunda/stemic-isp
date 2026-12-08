@@ -82,6 +82,22 @@ async fn main() -> Result<(), Box<dyn Error>> {
             }
         }
     });
+    // Expire unredeemed vouchers whose batch has run out; one bounded pass every ten minutes.
+    let voucher_state = state.clone();
+    let voucher_worker = tokio::spawn(async move {
+        let period = Duration::from_secs(600);
+        let mut tick = tokio::time::interval_at(
+            tokio::time::Instant::now() + Duration::from_secs(30),
+            period,
+        );
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        loop {
+            tick.tick().await;
+            if let Err(error) = isp_api::voucher_expiry::expire_due(&voucher_state).await {
+                tracing::warn!(%error, "voucher expiry pass failed");
+            }
+        }
+    });
     tracing::info!(address = %bind, "listening");
     axum::serve(
         listener,
@@ -93,6 +109,8 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let _ = expiry_worker.await;
     clock_worker.abort();
     let _ = clock_worker.await;
+    voucher_worker.abort();
+    let _ = voucher_worker.await;
     sms_worker.abort();
     let _ = sms_worker.await;
     pool.close().await;
