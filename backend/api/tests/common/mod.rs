@@ -97,6 +97,7 @@ async fn setup_full(
         invitation_mail_from: None,
         invitation_sendmail_path: "/usr/sbin/sendmail".into(),
         sms,
+        portal_mock_payments: true,
     };
     let state = AppState::new(app_pool.clone(), config);
     Some(TestApp {
