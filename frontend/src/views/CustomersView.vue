@@ -15,6 +15,7 @@ const mode = ref<'create' | 'edit' | null>(null)
 const selected = ref<Customer | null>(null)
 const form = reactive({ name: '', phone: '', email: '', site: '', notes: '' })
 const canManage = computed(() => can('customers.manage'))
+const canBilling = computed(() => can('billing.read'))
 let generation = 0
 let timer: ReturnType<typeof setTimeout> | undefined
 
@@ -170,7 +171,7 @@ onUnmounted(() => { generation++; clearTimeout(timer) })
       </div>
       <div class="table-wrap">
         <table>
-          <thead><tr><th>Customer</th><th>Account</th><th>Mobile</th><th>Status</th><th>Updated</th><th v-if="canManage">Actions</th></tr></thead>
+          <thead><tr><th>Customer</th><th>Account</th><th>Mobile</th><th>Status</th><th>Updated</th><th v-if="canManage || canBilling">Actions</th></tr></thead>
           <tbody>
             <tr v-for="row in rows" :key="row.id">
               <td><div class="cell-primary">{{ row.name }}</div><div class="cell-secondary">{{ row.site || 'No location' }}</div></td>
@@ -178,15 +179,16 @@ onUnmounted(() => { generation++; clearTimeout(timer) })
               <td class="mono">{{ row.phone ?? '—' }}</td>
               <td><span class="badge badge-outline">{{ row.erased_at ? 'Erased' : row.status }}</span></td>
               <td>{{ formatTime(row.updated_at) }}</td>
-              <td v-if="canManage">
+              <td v-if="canManage || canBilling">
                 <div class="actions">
-                  <template v-if="row.status !== 'closed'">
+                  <RouterLink v-if="canBilling" class="btn btn-outline btn-sm" :to="`/customers/${row.id}/billing`">Billing</RouterLink>
+                  <template v-if="canManage && row.status !== 'closed'">
                     <button class="btn btn-outline btn-sm" type="button" :disabled="busy" @click="openForm('edit', row)">Edit</button>
                     <button v-if="row.status === 'active'" class="btn btn-outline btn-sm" type="button" :disabled="busy" @click="act(row, 'suspend')">Suspend</button>
                     <button v-else class="btn btn-outline btn-sm" type="button" :disabled="busy" @click="act(row, 'reactivate')">Reactivate</button>
                     <button class="btn btn-outline btn-sm" type="button" :disabled="busy" @click="act(row, 'close')">Close</button>
                   </template>
-                  <button v-else-if="!row.erased_at" class="btn btn-outline btn-sm" type="button" :disabled="busy" @click="act(row, 'erase')">Erase details</button>
+                  <button v-else-if="canManage && !row.erased_at" class="btn btn-outline btn-sm" type="button" :disabled="busy" @click="act(row, 'erase')">Erase details</button>
                 </div>
               </td>
             </tr>

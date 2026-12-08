@@ -148,3 +148,44 @@ export interface RouterInventory {
   retired_at: string | null
   updated_at: string
 }
+
+// ----- billing (Phase 6B) -----
+export interface BillingSettings {
+  invoice_lead_days: number; max_prepaid_periods: number; finance_adjust_limit_minor: number
+  auto_suspend_days: number | null; time_zone: string; tax_mode: 'none' | 'inclusive' | 'exclusive'
+  tax_rate_bp: number; tax_name: string; tax_registration: string
+}
+export interface Wallet { customer_id: string; balance_minor: number; revision: number; updated_at: string }
+export interface WalletMovement {
+  id: string; kind: string; amount_minor: number; balance_after_minor: number; wallet_revision: number
+  payment_id: string | null; settlement_id: string | null; adjustment_id: string | null
+  payment_reversal_id: string | null; settlement_reversal_id: string | null; refund_id: string | null
+  created_at: string
+}
+export interface Payment {
+  id: string; customer_id: string; amount_minor: number; currency: string; method: string
+  external_ref: string | null; received_at: string; recorded_by: string | null; created_at: string
+}
+export interface Subscription {
+  id: string; customer_id: string; plan_id: string; next_plan_id: string | null; status: string
+  revision: number; cancelled_at: string | null; created_at: string
+}
+export interface Invoice {
+  id: string; invoice_number: string; customer_id: string; subscription_id: string; sequence_no: number
+  kind: string; period_months: number; plan_name: string; price_minor: number
+  tax_mode: string; tax_rate_bp: number; tax_name: string
+  net_minor: number; tax_minor: number; gross_minor: number
+  due_at: string; issued_at: string; voided_at: string | null; void_reason: string | null; settled: boolean
+}
+export interface ServicePeriod {
+  period_id: string; settlement_id: string; starts_at: string; planned_ends_at: string; ends_at: string; grace_days: number
+}
+export interface RefundPreview {
+  period_id: string; days_credited: number; credit_minor: number
+  revenue_part_minor: number; tax_part_minor: number; effective_at: string; voids_period: boolean
+}
+
+/** One idempotency key per form opening, so a retry of the same submit repeats safely. */
+export function newKey(): string {
+  return crypto.randomUUID()
+}
