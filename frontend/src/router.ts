@@ -15,6 +15,8 @@ const router = createRouter({
       children: [
         { path: '', component: () => import('./views/DashboardView.vue') },
         { path: 'customers', component: () => import('./views/CustomersView.vue') },
+        { path: 'customers/:id/billing', component: () => import('./views/CustomerBillingView.vue') },
+        { path: 'billing/settings', component: () => import('./views/BillingSettingsView.vue') },
         { path: 'plans', component: () => import('./views/PlansView.vue') },
         { path: 'routers', component: () => import('./views/RoutersView.vue') },
         { path: 'users', component: () => import('./views/UsersView.vue') },
