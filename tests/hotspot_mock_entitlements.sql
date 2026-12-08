@@ -78,6 +78,88 @@ INSERT INTO isp.hotspot_passes(tenant_id,id,voucher_id,phone,duration_minutes,cr
     ) v(source,pass) ON o.id=v.source;
 COMMIT;
 
+-- Disposable capacity-only fixture. The synthetic direct inserts below are
+-- not financially backed entitlements and never pass through the stage path.
+-- Roll the entire fixture back; the real stage test starts with an empty queue.
+BEGIN;
+INSERT INTO isp.tenants(id,slug,display_name)
+SELECT md5('cap-tenant-'||n)::uuid,'mock-cap-'||n,'Mock cap '||n
+FROM generate_series(1,11) n;
+INSERT INTO isp.service_plans(tenant_id,id,name,kind,price_minor,duration_minutes,down_kbps,up_kbps,created_by)
+SELECT md5('cap-tenant-'||n)::uuid,md5('cap-plan-'||n)::uuid,'Mock cap plan',
+    'hotspot',100,60,1000,1000,'00000000-0000-0000-0000-000000028100'
+FROM generate_series(1,11) n;
+INSERT INTO isp.hotspot_orders(tenant_id,id,plan_id,plan_name,duration_minutes,
+    net_minor,tax_minor,gross_minor,phone,idempotency_key)
+SELECT md5('cap-tenant-'||n)::uuid,md5('cap-order-'||n||'-'||j)::uuid,
+    md5('cap-plan-'||n)::uuid,'Mock cap plan',60,100,0,100,'+254700000001',
+    'cap-order-'||n||'-'||j
+FROM generate_series(1,11) n CROSS JOIN generate_series(1,100) j
+WHERE n<=10 OR j=1;
+INSERT INTO isp.hotspot_passes(tenant_id,id,order_id,phone,duration_minutes)
+SELECT tenant_id,md5('cap-pass-'||id)::uuid,id,phone,duration_minutes
+FROM isp.hotspot_orders WHERE idempotency_key LIKE 'cap-order-%';
+INSERT INTO isp.hotspot_access_intents(tenant_id,pass_id,order_id,duration_minutes,entitlement_at,redeem_by)
+SELECT p.tenant_id,p.id,p.order_id,p.duration_minutes,p.created_at,p.created_at+interval '24 hours'
+FROM isp.hotspot_passes p JOIN isp.hotspot_orders o ON (p.tenant_id,p.order_id)=(o.tenant_id,o.id)
+WHERE o.idempotency_key LIKE 'cap-order-%';
+INSERT INTO isp.hotspot_access_mock_jobs(tenant_id,pass_id)
+SELECT tenant_id,pass_id FROM isp.hotspot_access_intents
+WHERE tenant_id IN (SELECT md5('cap-tenant-'||n)::uuid FROM generate_series(1,10) n);
+DO $
+BEGIN
+    IF (SELECT queued_count FROM isp.hotspot_mock_queue_capacity)<>1000 THEN
+        RAISE EXCEPTION 'global capacity counter mismatch'; END IF;
+    BEGIN
+        INSERT INTO isp.hotspot_access_mock_jobs(tenant_id,pass_id)
+        SELECT tenant_id,pass_id FROM isp.hotspot_access_intents
+        WHERE tenant_id=md5('cap-tenant-11')::uuid;
+        RAISE EXCEPTION 'global capacity exceeded';
+    EXCEPTION WHEN SQLSTATE 'P0033' THEN NULL; END;
+END $;
+SET LOCAL ROLE isp_migrator;
+SELECT set_config('app.tenant_id','00000000-0000-0000-0000-000000028001',true);
+SELECT set_config('app.system_worker','on',true);
+DO $
+DECLARE p uuid := '00000000-0000-0000-0000-000000028701';
+    d bytea := decode(repeat('11',32),'hex');
+BEGIN
+    IF isp.hotspot_mock_stage(p,d,1)<>'full'
+        OR EXISTS(SELECT 1 FROM isp.hotspot_access_intents WHERE pass_id=p)
+        OR EXISTS(SELECT 1 FROM isp.hotspot_access_device_bindings WHERE pass_id=p)
+        OR EXISTS(SELECT 1 FROM isp.hotspot_access_mock_jobs WHERE pass_id=p)
+        THEN RAISE EXCEPTION 'full admission must be atomic'; END IF;
+END $;
+SELECT set_config('app.tenant_id',md5('cap-tenant-1')::uuid::text,true);
+DO $
+BEGIN
+    IF isp.hotspot_mock_tick(1)<>1 THEN RAISE EXCEPTION 'release failed'; END IF;
+    IF (SELECT queued_count FROM isp.hotspot_mock_queue_capacity)<>999 THEN
+        RAISE EXCEPTION 'slot not released'; END IF;
+    BEGIN
+        UPDATE isp.hotspot_access_mock_jobs SET state='queued',finished_at=NULL
+            WHERE state='blocked_fencing';
+        RAISE EXCEPTION 'terminal job reopened';
+    EXCEPTION WHEN check_violation THEN NULL; END;
+END $;
+SELECT set_config('app.tenant_id','00000000-0000-0000-0000-000000028001',true);
+DO $
+DECLARE p uuid := '00000000-0000-0000-0000-000000028701';
+    d bytea := decode(repeat('11',32),'hex');
+BEGIN
+    IF isp.hotspot_mock_stage(p,d,1)<>'queued'
+        OR isp.hotspot_mock_stage(p,d,1)<>'queued'
+        OR (SELECT queued_count FROM isp.hotspot_mock_queue_capacity)<>1000
+        THEN RAISE EXCEPTION 'slot reuse or replay failed'; END IF;
+END $;
+ROLLBACK;
+DO $
+BEGIN
+    IF (SELECT queued_count FROM isp.hotspot_mock_queue_capacity)<>0
+        OR has_table_privilege('isp_app','isp.hotspot_mock_queue_capacity','SELECT')
+        THEN RAISE EXCEPTION 'rollback or capacity privacy failed'; END IF;
+END $;
+
 BEGIN;
 SET LOCAL ROLE isp_migrator;
 SELECT set_config('app.tenant_id','00000000-0000-0000-0000-000000028001',true);
@@ -115,6 +197,7 @@ BEGIN
         OR isp.hotspot_mock_stage(v,d,1)<>'blocked_fencing'
         OR EXISTS(SELECT 1 FROM isp.hotspot_access_mock_jobs WHERE state='queued')
         THEN RAISE EXCEPTION 'mock must never activate'; END IF;
+    IF (SELECT queued_count FROM isp.hotspot_mock_queue_capacity)<>0 THEN RAISE EXCEPTION 'queue counter did not drain'; END IF;
     IF isp.hotspot_mock_prune(100)<>0 THEN RAISE EXCEPTION 'premature prune'; END IF;
     BEGIN
         UPDATE isp.hotspot_access_intents SET redeem_by=redeem_by+interval '1 hour' WHERE pass_id=p;
