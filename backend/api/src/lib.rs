@@ -23,7 +23,8 @@ use axum::{middleware as axum_middleware, Extension, Router};
 
 use crate::routes::{
     auth as auth_routes, billing, customers, health, invitations, journal as journal_routes, phone,
-    plans, platform, platform_staff, platform_support, routers, subscriptions, tenant, wireguard,
+    plans, platform, platform_staff, platform_support, routers, settlement, subscriptions, tenant,
+    wireguard,
 };
 use crate::state::AppState;
 
@@ -159,6 +160,8 @@ pub fn app(state: AppState) -> Router {
             "/subscriptions/{id}/invoices",
             post(subscriptions::issue_invoice),
         )
+        .route("/customers/{id}/settle", post(settlement::settle))
+        .route("/subscriptions/{id}/periods", get(settlement::list_periods))
         .route("/invoices", get(subscriptions::list_invoices))
         .route("/invoices/{id}", get(subscriptions::get_invoice))
         .route("/invoices/{id}/void", post(subscriptions::void_invoice))
