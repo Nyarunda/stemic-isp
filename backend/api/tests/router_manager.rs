@@ -1257,3 +1257,150 @@ async fn health_distinguishes_unreachable_and_actionable_trust_failures() {
     assert_eq!(patched.status, StatusCode::OK);
     assert_eq!(app.get(&path, &cookie).await.body["status"], "unknown");
 }
+
+#[tokio::test]
+#[ignore = "explicit disposable Linux mock-fleet benchmark only"]
+async fn adaptive_mock_fleet_benchmark() {
+    use isp_api::router_manager::jobs::Scheduler;
+    use std::sync::atomic::AtomicUsize;
+
+    // Never run against the normal integration or a production database.
+    assert_eq!(std::env::var("CI").as_deref(), Ok("true"));
+    for key in ["TEST_DATABASE_URL", "TEST_MIGRATION_URL"] {
+        let url = std::env::var(key).unwrap();
+        assert!(url.ends_with("/router_bench_ci"));
+        assert!(url.contains("@localhost:5432/"));
+    }
+    let count: usize = std::env::var("MOCK_FLEET_SIZE").unwrap().parse().unwrap();
+    assert!([10, 50, 100, 500, 1000].contains(&count));
+    let low = match std::env::var("MOCK_FLEET_MODE").as_deref() {
+        Ok("normal") => false,
+        Ok("low") => true,
+        _ => panic!("set MOCK_FLEET_MODE to normal or low"),
+    };
+    let app = setup().await.expect("disposable database required");
+    let platform = app.platform_session().await;
+    let mut targets = Vec::with_capacity(count);
+    let mut mocks = Vec::new();
+    // More than one tenant at fleet sizes >100. Reuse a mock listener per
+    // tenant, but use independent encrypted credentials and job rows.
+    for base in (0..count).step_by(100) {
+        let (tenant, owner) = app.create_isp(&platform).await;
+        let cookie = app.owner_session(&owner).await;
+        let mock = MockRouter::start(MockOptions {
+            tls: Some(test_tls_config()),
+            ..MockOptions::default()
+        })
+        .await;
+        for i in 0..(count - base).min(100) {
+            let reply = app
+                .post(
+                    "/api/routers",
+                    Some(&cookie),
+                    json!({
+                        "metadata":{"name":format!("Fleet mock {i}")},
+                        "connection":{
+                            "management_ip":format!("10.29.0.{}",i+1),
+                            "tls_fingerprint":PIN.trim(),
+                            "username":USER,"password":PASSWORD
+                        }
+                    }),
+                )
+                .await;
+            assert_eq!(reply.status, StatusCode::CREATED, "{:?}", reply.body);
+            let router = reply.body["id"].as_str().unwrap().parse().unwrap();
+            targets.push(MockTarget::new(tenant, router, mock.address).unwrap());
+        }
+        mocks.push(mock);
+    }
+    let mut scheduler = Scheduler::new(app.state.clone(), targets).unwrap();
+    let setup_clock = std::time::Instant::now();
+    scheduler.enroll().await.unwrap();
+    let enrollment_ms = setup_clock.elapsed().as_millis();
+    scheduler.set_low_resource(low);
+
+    // Linux process-wide CPU ticks, not host-wide CPU or a production
+    // capacity claim. Ignore setup CPU in the measured interval.
+    fn cpu_ticks() -> u64 {
+        let stat = std::fs::read_to_string("/proc/self/stat").unwrap();
+        let fields: Vec<_> = stat.rsplit_once(')').unwrap().1.split_whitespace().collect();
+        fields[11].parse::<u64>().unwrap() + fields[12].parse::<u64>().unwrap()
+    }
+    fn rss_kib() -> usize {
+        let status = std::fs::read_to_string("/proc/self/status").unwrap();
+        status
+            .lines()
+            .find_map(|line| line.strip_prefix("VmRSS:"))
+            .unwrap()
+            .split_whitespace()
+            .next()
+            .unwrap()
+            .parse()
+            .unwrap()
+    }
+
+    let baseline_rss = rss_kib();
+    let cpu_start = cpu_ticks();
+    let clock = std::time::Instant::now();
+    let peak_rss = Arc::new(AtomicUsize::new(baseline_rss));
+    let peak_busy = Arc::new(AtomicUsize::new(0));
+    let pool = app.app_pool.clone();
+    let rss = peak_rss.clone();
+    let busy = peak_busy.clone();
+    let monitor = tokio::spawn(async move {
+        loop {
+            rss.fetch_max(rss_kib(), Ordering::Relaxed);
+            busy.fetch_max(
+                (pool.size() as usize).saturating_sub(pool.num_idle()),
+                Ordering::Relaxed,
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    });
+    let mut published = 0;
+    let mut skipped = 0;
+    let mut durations = Vec::new();
+    let mut rotation = 0;
+    // Measure an accelerated initial sweep, not recurring five-second
+    // production pacing. Stop before any successful job can become due
+    // again; otherwise repeat reads would contaminate coverage.
+    while published < count && clock.elapsed() < Duration::from_secs(80) {
+        let start = std::time::Instant::now();
+        let report = scheduler.tick().await;
+        durations.push(start.elapsed().as_micros());
+        assert_eq!(report.failed + report.discarded, 0, "{report:?}");
+        published += report.published;
+        skipped += report.skipped;
+        rotation = report.rotation;
+        if report.published == 0 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    }
+    let wall = clock.elapsed().as_secs_f64();
+    let cpu = cpu_ticks().saturating_sub(cpu_start);
+    monitor.abort();
+    let _ = monitor.await;
+    let distinct: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM isp.router_jobs WHERE last_result='ok'")
+            .fetch_one(&app.migrator_pool)
+            .await
+            .unwrap();
+    assert_eq!(published, count, "initial sweep incomplete");
+    assert_eq!(distinct as usize, count, "duplicate or missed router");
+    let commands: usize = mocks
+        .iter()
+        .map(|m| m.stats.commands.load(Ordering::SeqCst))
+        .sum();
+    assert_eq!(commands, 4 * count);
+    durations.sort_unstable();
+    let p95 = durations[(durations.len() * 95).div_ceil(100) - 1];
+    println!(
+        "MOCK_FLEET_RESULT size={count} low={low} published={published} skipped={skipped} \
+         rotations={rotation} enrollment_ms={enrollment_ms} elapsed_s={wall:.3} \
+         reads_per_s={:.2} cpu_ticks={cpu} baseline_rss_kib={baseline_rss} \
+         sampled_peak_rss_kib={} sampled_peak_busy_db={} tick_p95_us={p95} commands={commands}",
+        published as f64 / wall,
+        peak_rss.load(Ordering::Relaxed),
+        peak_busy.load(Ordering::Relaxed),
+    );
+}
