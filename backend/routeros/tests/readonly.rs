@@ -45,7 +45,10 @@ async fn read_path_is_tls_only_and_never_emits_mutation() {
     }
     assert_eq!(mock.stats.logins.load(Ordering::SeqCst), 2);
     assert_eq!(mock.stats.commands.load(Ordering::SeqCst), 8);
-    assert_eq!(mock.stats.unexpected_read_commands.load(Ordering::SeqCst), 0);
+    assert_eq!(
+        mock.stats.unexpected_read_commands.load(Ordering::SeqCst),
+        0
+    );
 }
 
 #[tokio::test]
@@ -94,6 +97,9 @@ async fn oversized_truncated_timeout_and_row_limit_are_not_observations() {
         if matches!(fault, ReadFault::Slow) {
             assert_eq!(result, Err(ReadFailure::Timeout));
         }
-        assert_eq!(mock.stats.unexpected_read_commands.load(Ordering::SeqCst), 0);
+        assert_eq!(
+            mock.stats.unexpected_read_commands.load(Ordering::SeqCst),
+            0
+        );
     }
 }
