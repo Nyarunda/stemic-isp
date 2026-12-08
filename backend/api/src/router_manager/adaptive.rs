@@ -142,14 +142,38 @@ mod tests {
     #[test]
     fn health_never_promotes_stale_or_unverified_data() {
         use HealthStatus::*;
-        assert_eq!(classify(false, true, true, true, "ok", Some(10), Some(10)), Unknown);
-        assert_eq!(classify(true, false, true, true, "ok", Some(10), Some(10)), Stale);
-        assert_eq!(classify(true, true, true, true, "ok", Some(84), Some(84)), Healthy);
-        assert_eq!(classify(true, true, true, true, "ok", Some(85), Some(10)), Degraded);
-        assert_eq!(classify(true, true, false, false, "timeout", None, None), Unreachable);
-        assert_eq!(classify(true, true, false, false, "tls", None, None), Degraded);
-        assert_eq!(classify(true, true, false, false, "blocked", None, None), Unknown);
-        assert_eq!(classify(true, true, true, false, "ok", Some(10), Some(10)), Degraded);
+        assert_eq!(
+            classify(false, true, true, true, "ok", Some(10), Some(10)),
+            Unknown
+        );
+        assert_eq!(
+            classify(true, false, true, true, "ok", Some(10), Some(10)),
+            Stale
+        );
+        assert_eq!(
+            classify(true, true, true, true, "ok", Some(84), Some(84)),
+            Healthy
+        );
+        assert_eq!(
+            classify(true, true, true, true, "ok", Some(85), Some(10)),
+            Degraded
+        );
+        assert_eq!(
+            classify(true, true, false, false, "timeout", None, None),
+            Unreachable
+        );
+        assert_eq!(
+            classify(true, true, false, false, "tls", None, None),
+            Degraded
+        );
+        assert_eq!(
+            classify(true, true, false, false, "blocked", None, None),
+            Unknown
+        );
+        assert_eq!(
+            classify(true, true, true, false, "ok", Some(10), Some(10)),
+            Degraded
+        );
     }
 
     #[test]

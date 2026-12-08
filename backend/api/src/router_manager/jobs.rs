@@ -5,8 +5,8 @@ use std::collections::BTreeMap;
 
 use tokio::task::JoinSet;
 
-use super::*;
 use super::adaptive;
+use super::*;
 use crate::db::Scope;
 
 const MAX_TARGETS: usize = 1000;
@@ -112,7 +112,9 @@ impl Scheduler {
             self.cursor = (self.cursor + 1) % self.targets.len();
             let state = self.state.clone();
             let worker = self.worker;
-            tasks.spawn(async move { process(&state, tenant, &targets, worker, low_resource).await });
+            tasks.spawn(
+                async move { process(&state, tenant, &targets, worker, low_resource).await },
+            );
         }
         while let Some(result) = tasks.join_next().await {
             match result {
@@ -395,7 +397,8 @@ async fn process(
     let Ok(_permit) = state.router_read_slots.try_acquire() else {
         return Ok(None);
     };
-    let Some(ClaimedRead { work, prepared }) = begin(state, tenant, targets, worker, low_resource).await?
+    let Some(ClaimedRead { work, prepared }) =
+        begin(state, tenant, targets, worker, low_resource).await?
     else {
         return Ok(None);
     };
@@ -472,7 +475,10 @@ async fn finish(
     }
     let complete = valid && result.is_ok();
     let terminal = !valid
-        || result.as_ref().err().is_some_and(|failure| adaptive::permanent_failure(*failure))
+        || result
+            .as_ref()
+            .err()
+            .is_some_and(|failure| adaptive::permanent_failure(*failure))
         || work.attempt >= MAX_ATTEMPTS;
     let next = if complete {
         "queued"
