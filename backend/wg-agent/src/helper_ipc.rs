@@ -1,8 +1,10 @@
 //! Lab-only bounded Unix IPC and simulated resource helper.
 //!
-//! No listener creation, arbitrary path, SQL client, network execution,
+//! No listener creation, arbitrary path, network execution,
 //! privileges or service entry point. An operator-owned supervisor must
 //! supply the accepted stream and independently acquired mock evidence.
+//! Optional DB-gated simulation uses the independent verifier without
+//! turning its DB proof into mock host or resource evidence.
 //! The real journal is reused unchanged; the fencer is a shadow model,
 //! not proof of database, kernel, host-lock or firewall authority.
 
@@ -23,6 +25,7 @@ use crate::fencing::{
     MockRequest, MockSnapshot,
 };
 use crate::fencing_journal::{JournalIdentity, LabJournal};
+use crate::postgres_lock::epoch_verifier::{EpochBinding, LabEpochVerifier};
 
 const SOCKET: &str = "/run/isp-wg-helper-lab/control.sock";
 const WINDOW: Duration = Duration::from_secs(5);
@@ -199,6 +202,57 @@ pub trait LabEvidenceSource {
     fn snapshot(&mut self) -> Result<LabSnapshot, HelperError>;
 }
 
+// Private gate: DB evidence remains independent of the mock model and
+// never supplies any MockEvidence field. The unguarded variant is used
+// only by the explicitly mock-only entry point.
+trait EpochGate {
+    async fn check(&mut self, binding: MockBinding, epoch: i64) -> Result<(), HelperError>;
+}
+
+struct MockOnly;
+
+impl EpochGate for MockOnly {
+    async fn check(&mut self, _: MockBinding, _: i64) -> Result<(), HelperError> {
+        Ok(())
+    }
+}
+
+struct DatabaseGate {
+    verifier: LabEpochVerifier,
+    last_sequence: u64,
+}
+
+fn epoch_binding(binding: MockBinding, epoch: i64) -> Result<EpochBinding, HelperError> {
+    EpochBinding::new(
+        epoch,
+        binding.installation,
+        binding.resource,
+        binding.primary,
+        binding.controller,
+        binding.challenge,
+    )
+    .map_err(|_| HelperError::Evidence)
+}
+
+impl EpochGate for DatabaseGate {
+    async fn check(&mut self, binding: MockBinding, epoch: i64) -> Result<(), HelperError> {
+        let expected = epoch_binding(binding, epoch)?;
+        let proof = self
+            .verifier
+            .verify()
+            .await
+            .map_err(|_| HelperError::Evidence)?;
+        let sequence = proof
+            .consume(&expected, Instant::now())
+            .map_err(|_| HelperError::Evidence)?;
+        if self.last_sequence.checked_add(1) != Some(sequence) {
+            return Err(HelperError::Evidence);
+        }
+        self.last_sequence = sequence;
+        Ok(())
+    }
+}
+
 trait Journal {
     fn current(&mut self) -> Result<(i64, bool), HelperError>;
     fn persist(&mut self, epoch: i64) -> Result<(), HelperError>;
@@ -227,10 +281,11 @@ struct Session<J> {
 }
 
 impl<J: Journal> Session<J> {
-    fn admit(
+    async fn admit(
         mut journal: J,
         binding: MockBinding,
         source: &mut impl LabEvidenceSource,
+        gate: &mut impl EpochGate,
     ) -> Result<Self, HelperError> {
         let (high_water, _) = journal.current()?;
         // The unchanged model cannot import a persisted positive epoch.
@@ -243,6 +298,7 @@ impl<J: Journal> Session<J> {
         if first.epoch <= high_water {
             return Err(HelperError::Journal);
         }
+        gate.check(binding, first.epoch).await?;
         model
             .prepare_admission(&first, Instant::now())
             .map_err(|_| HelperError::Evidence)?;
@@ -253,6 +309,7 @@ impl<J: Journal> Session<J> {
         }
         // Re-verify after the durable write. A failed proof burns the epoch
         // and must not emit an admission acknowledgement.
+        gate.check(binding, epoch).await?;
         let second = source.evidence()?;
         model
             .persist_admission(&mut shadow, &second, Instant::now(), MockPersist::Confirmed)
@@ -274,11 +331,14 @@ impl<J: Journal> Session<J> {
         Ok(())
     }
 
-    fn simulate(
+    async fn simulate(
         &mut self,
         request: &MockRequest,
         source: &mut impl LabEvidenceSource,
+        gate: &mut impl EpochGate,
     ) -> Result<u8, HelperError> {
+        self.verify_disk()?;
+        gate.check(self.binding, self.epoch).await?;
         self.verify_disk()?;
         let proof = source.evidence()?;
         let snapshot = source.snapshot()?;
@@ -297,6 +357,7 @@ impl<J: Journal> Session<J> {
         };
         // No dispatch adapter exists. The lab harness independently supplies
         // a simulated post-operation observation; no success reply alone.
+        gate.check(self.binding, self.epoch).await?;
         let after = source.evidence()?;
         let observed = source.snapshot()?;
         self.verify_disk()?;
@@ -316,6 +377,7 @@ impl<J: Journal> Session<J> {
         &mut self,
         stream: &mut UnixStream,
         source: &mut impl LabEvidenceSource,
+        gate: &mut impl EpochGate,
     ) -> Result<(), HelperError> {
         self.model
             .check_supervisor_deadline(Instant::now())
@@ -325,7 +387,7 @@ impl<J: Journal> Session<J> {
             .check_supervisor_deadline(Instant::now())
             .map_err(|_| HelperError::Stopped)?;
         let code = match decode(&frame, self.binding) {
-            Ok(request) => self.simulate(&request, source)?,
+            Ok(request) => self.simulate(&request, source, gate).await?,
             Err(HelperError::Protocol) => REJECT,
             Err(error) => return Err(error),
         };
@@ -341,10 +403,43 @@ impl<J: Journal> Session<J> {
 /// lab helper has terminated. Cancellation closes the stream and journal;
 /// this is safe only because no real work can be in flight.
 pub async fn run_lab(
+    stream: UnixStream,
+    peer: ExpectedPeer,
+    binding: MockBinding,
+    source: &mut impl LabEvidenceSource,
+) -> Result<(), HelperError> {
+    run_with_gate(stream, peer, binding, source, &mut MockOnly).await
+}
+
+/// Optional DB-gated simulation; NOT a real resource executor. The
+/// supervisor supplies the expected pending epoch and binding outside IPC.
+/// Mock snapshots and host evidence remain mock-only. No grant, issuer,
+/// reporting, listener or network mutation is introduced by this function.
+/// Calling it against a real database requires separate lab approval.
+pub async fn run_db_gated_lab(
+    stream: UnixStream,
+    peer: ExpectedPeer,
+    binding: MockBinding,
+    epoch: i64,
+    source: &mut impl LabEvidenceSource,
+) -> Result<(), HelperError> {
+    check_endpoint(&stream, &peer)?;
+    let verifier = LabEpochVerifier::connect(epoch_binding(binding, epoch)?)
+        .await
+        .map_err(|_| HelperError::Evidence)?;
+    let mut gate = DatabaseGate {
+        verifier,
+        last_sequence: 0,
+    };
+    run_with_gate(stream, peer, binding, source, &mut gate).await
+}
+
+async fn run_with_gate(
     mut stream: UnixStream,
     peer: ExpectedPeer,
     binding: MockBinding,
     source: &mut impl LabEvidenceSource,
+    gate: &mut impl EpochGate,
 ) -> Result<(), HelperError> {
     check_endpoint(&stream, &peer)?;
     let journal = LabJournal::open_lab(JournalIdentity {
@@ -352,7 +447,7 @@ pub async fn run_lab(
         resource: binding.resource,
     })
     .map_err(|_| HelperError::Journal)?;
-    let mut session = Session::admit(journal, binding, source)?;
+    let mut session = Session::admit(journal, binding, source, gate).await?;
     check_endpoint(&stream, &peer)?;
     // Only emitted after real disk persistence and fresh model evidence.
     reply(&mut stream, ACK).await?;
@@ -361,7 +456,7 @@ pub async fn run_lab(
             session.model.stop();
             return Err(error);
         }
-        if let Err(error) = session.serve_one(&mut stream, source).await {
+        if let Err(error) = session.serve_one(&mut stream, source, gate).await {
             session.model.stop();
             return Err(error);
         }
@@ -504,8 +599,8 @@ mod tests {
         assert!(decode(&bad, binding()).is_ok());
     }
 
-    #[test]
-    fn admission_refuses_stale_or_failed_persistence_and_burns_uncertain_ack() {
+    #[tokio::test]
+    async fn admission_refuses_stale_or_failed_persistence_and_burns_uncertain_ack() {
         for (initial, fail, fail_after, expected) in [
             (1, false, false, 1),
             (0, true, false, 0),
@@ -520,7 +615,11 @@ mod tests {
                 fail_after_persist: fail_after,
                 ..Source::default()
             };
-            assert!(Session::admit(journal, binding(), &mut source).is_err());
+            assert!(
+                Session::admit(journal, binding(), &mut source, &mut MockOnly)
+                    .await
+                    .is_err()
+            );
             assert_eq!(epoch.get(), expected);
         }
     }
@@ -537,18 +636,79 @@ mod tests {
             },
             binding(),
             &mut source,
+            &mut MockOnly,
         )
+        .await
         .expect("admit");
         assert_eq!(epoch.get(), 1);
         for expected in [ACK, REJECT] {
             client.write_all(&frame()).await.expect("request");
             session
-                .serve_one(&mut server, &mut source)
+                .serve_one(&mut server, &mut source, &mut MockOnly)
                 .await
                 .expect("serve");
             let mut response = [0; 2];
             client.read_exact(&mut response).await.expect("response");
             assert_eq!(response, [VERSION, expected]);
+        }
+    }
+
+    struct TestGate {
+        checks: usize,
+        fail_at: usize,
+    }
+
+    impl EpochGate for TestGate {
+        async fn check(&mut self, _: MockBinding, epoch: i64) -> Result<(), HelperError> {
+            self.checks += 1;
+            if epoch != 1 || self.checks == self.fail_at {
+                return Err(HelperError::Evidence);
+            }
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn gate_failure_before_or_after_persistence_is_fail_closed() {
+        for (fail_at, expected_epoch) in [(1, 0), (2, 1)] {
+            let epoch = Rc::new(Cell::new(0));
+            let journal = MemoryJournal {
+                epoch: epoch.clone(),
+                fail: false,
+            };
+            let mut gate = TestGate { checks: 0, fail_at };
+            let result =
+                Session::admit(journal, binding(), &mut Source::default(), &mut gate).await;
+            assert!(matches!(result, Err(HelperError::Evidence)));
+            assert_eq!(epoch.get(), expected_epoch);
+        }
+    }
+
+    #[tokio::test]
+    async fn database_gate_failure_prevents_simulated_operation_ack() {
+        for fail_at in [3, 4] {
+            let (mut client, mut server) = UnixStream::pair().expect("socket pair");
+            let mut source = Source::default();
+            let mut gate = TestGate { checks: 0, fail_at };
+            let mut session = Session::admit(
+                MemoryJournal {
+                    epoch: Rc::new(Cell::new(0)),
+                    fail: false,
+                },
+                binding(),
+                &mut source,
+                &mut gate,
+            )
+            .await
+            .expect("admit");
+            client.write_all(&frame()).await.expect("request");
+            assert_eq!(
+                session.serve_one(&mut server, &mut source, &mut gate).await,
+                Err(HelperError::Evidence)
+            );
+            drop(server);
+            let mut response = [0; 2];
+            assert_eq!(client.read(&mut response).await.expect("eof"), 0);
         }
     }
 
