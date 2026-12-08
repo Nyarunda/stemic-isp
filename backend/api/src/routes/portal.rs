@@ -170,7 +170,7 @@ fn system(tenant_id: Option<Uuid>) -> Scope {
 
 /// The ISP behind a portal address, or NotFound for an unknown, inactive or
 /// switched-off one. All three look the same to the caller.
-async fn resolve(state: &AppState, meta: &ClientMeta, slug: &str) -> ApiResult<Uuid> {
+pub(crate) async fn resolve(state: &AppState, meta: &ClientMeta, slug: &str) -> ApiResult<Uuid> {
     state.portal_limit.check(meta.ip.as_deref())?;
     if slug.is_empty() || slug.len() > 64 {
         return Err(ApiError::NotFound);
@@ -248,7 +248,7 @@ pub struct NewOrder {
 }
 
 /// A Kenyan mobile number in `+254` form, or None.
-fn kenyan_mobile(input: &str) -> Option<String> {
+pub(crate) fn kenyan_mobile(input: &str) -> Option<String> {
     let phone = normalise_phone(input)?;
     let digits = phone.strip_prefix("+254")?;
     let ok = digits.len() == 9
