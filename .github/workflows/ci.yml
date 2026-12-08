@@ -9,6 +9,11 @@ on:
       soak_minutes:
         description: Steady-load minutes for the soak job (30-60 for a full run)
         default: "30"
+      mock_fleet:
+        description: Optional accelerated synthetic router fleet benchmark size
+        type: choice
+        options: ["10", "50", "100", "500", "1000"]
+        default: "10"
 
 permissions:
   contents: read
@@ -156,6 +161,30 @@ jobs:
       - name: Unit and integration tests
         run: cargo test --workspace $CARGO_LOCKED -- --nocapture
 
+      - name: Adaptive mock fleet benchmark (disposable DB, normal and low)
+        env:
+          MOCK_FLEET_SIZE: ${{ inputs.mock_fleet || '10' }}
+        run: |
+          set -euo pipefail
+          case "$MOCK_FLEET_SIZE" in 10|50|100|500|1000) ;; *) exit 1;; esac
+          trap 'PGDATABASE=postgres dropdb --if-exists router_bench_ci' EXIT
+          getconf CLK_TCK
+          for mode in normal low; do
+            createdb router_bench_ci
+            export PGDATABASE=router_bench_ci
+            psql -v ON_ERROR_STOP=1 -v migrator_password=ci_migrator_only -v app_password=ci_app_only -f infrastructure/postgres/bootstrap.sql
+            for f in migrations/*.sql; do
+              PGUSER=isp_migrator PGPASSWORD=ci_migrator_only psql -v ON_ERROR_STOP=1 -1 -f "$f"
+            done
+            TEST_DATABASE_URL=postgres://isp_app:ci_app_only@localhost:5432/router_bench_ci \
+            TEST_MIGRATION_URL=postgres://isp_migrator:ci_migrator_only@localhost:5432/router_bench_ci \
+            MOCK_FLEET_MODE="$mode" cargo test -p isp-api --test router_manager $CARGO_LOCKED \
+              adaptive_mock_fleet_benchmark -- --ignored --exact --nocapture | tee "mock-fleet-$mode.log"
+            grep -q MOCK_FLEET_RESULT "mock-fleet-$mode.log"
+            PGDATABASE=postgres dropdb router_bench_ci
+            export PGDATABASE=isp
+          done
+
       - name: SQL tenant isolation test
         run: |
           psql -v ON_ERROR_STOP=1 -f tests/tenant_isolation.sql | tee isolation.log
@@ -242,13 +271,13 @@ jobs:
         run: |
           psql -v ON_ERROR_STOP=1 -v migrator_password=ci_migrator_only -v app_password=ci_app_only \
             -f infrastructure/postgres/bootstrap.sql
-      - name: Migrate (adopts versions 1-2, applies 3-31)
+      - name: Migrate (adopts versions 1-2, applies 3-32)
         run: |
           cargo run -q --bin isp-migrate | tee upgrade.log
           grep -q "baseline: recorded existing migration 1" upgrade.log
           grep -q "baseline: recorded existing migration 2" upgrade.log
           ! grep -q pending upgrade.log
-          test "$(psql -tAc 'SELECT max(version) FROM isp.schema_version')" = "31"
+          test "$(psql -tAc 'SELECT max(version) FROM isp.schema_version')" = "32"
           test "$(psql -tAc "SELECT count(*) FROM isp.tenants WHERE slug = 'existing-isp'")" = "1"
           psql -v ON_ERROR_STOP=1 -f tests/tenant_isolation.sql | grep -q PASS
 

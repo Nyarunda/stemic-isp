@@ -36,6 +36,7 @@ pub enum ReadFault {
 pub struct MockOptions {
     pub legacy_login: bool,
     pub interfaces: usize,
+    pub cpu_percent: i16,
     pub read_fault: ReadFault,
     /// Test barrier for a successful resource read, after login.
     pub resource_gate: Option<Arc<tokio::sync::Notify>>,
@@ -48,6 +49,7 @@ impl Default for MockOptions {
         Self {
             legacy_login: false,
             interfaces: 8,
+            cpu_percent: 3,
             read_fault: ReadFault::None,
             resource_gate: None,
             tls: None,
@@ -300,7 +302,7 @@ where
                         s("=cpu-frequency=864"),
                         s("=total-hdd-space=134217728"),
                         s("=free-hdd-space=100000000"),
-                        s("=cpu-load=3"),
+                        format!("=cpu-load={}", options.cpu_percent),
                         s("=free-memory=850000000"),
                         s("=total-memory=1073741824"),
                         s("=uptime=1w2d3h"),
