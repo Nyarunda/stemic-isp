@@ -59,9 +59,9 @@ BEGIN
     END IF;
     -- Serialize allocation/expiry cleanup, only for the short claim tx.
     -- This is not a session lock and is never held during network I/O.
-    IF NOT pg_try_advisory_xact_lock(1398035021, 22) THEN
-        RETURN 'global_busy';
-    END IF;
+    -- The application sets a short lock/statement timeout; avoid shedding
+    -- unrelated devices just because another claim is being committed.
+    PERFORM pg_advisory_xact_lock(1398035021, 22);
     v_now := clock_timestamp();
     DELETE FROM isp.router_read_claims WHERE expires_at <= v_now;
     IF EXISTS (SELECT 1 FROM isp.router_read_claims
