@@ -385,3 +385,168 @@ async fn staff_permissions_and_isolation_hold() {
 async fn isp_second(app: &TestApp) -> Isp {
     isp(app).await
 }
+
+#[tokio::test]
+async fn expired_batches_expire_their_unused_vouchers_and_book_breakage_once() {
+    let Some(app) = common::setup().await else {
+        return;
+    };
+    let (isp, _slug, plan, agent) = setup_isp(&app).await;
+    // A live batch made normally must be left alone.
+    let live = batch(&app, &isp, agent, plan, 2, &unique("live-key")).await;
+    assert_eq!(live.status, StatusCode::CREATED, "{:?}", live.body);
+
+    // An already-expired batch of three, written straight to the database (a real
+    // batch cannot be backdated).
+    let tenant_scope = Scope {
+        tenant_id: Some(isp.tenant),
+        ..Scope::default()
+    };
+    let creator: Uuid = {
+        let mut tx = db::begin_scoped(&app.app_pool, &tenant_scope)
+            .await
+            .unwrap();
+        let id = sqlx::query_scalar(
+            "SELECT created_by FROM isp.agents WHERE tenant_id = $1 AND id = $2",
+        )
+        .bind(isp.tenant)
+        .bind(agent)
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+        id
+    };
+    let old_batch = Uuid::new_v4();
+    {
+        let mut tx = db::begin_scoped(
+            &app.app_pool,
+            &Scope {
+                user_id: Some(creator),
+                tenant_id: Some(isp.tenant),
+                ..Scope::default()
+            },
+        )
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO isp.voucher_batches (tenant_id, id, agent_id, plan_id, plan_name, \
+                 duration_minutes, net_minor, tax_minor, face_minor, commission_bp, quantity, \
+                 expires_at, idempotency_key, created_by) \
+             VALUES ($1, $2, $3, $4, 'Old pass', 60, 10000, 0, 10000, 1000, 3, \
+                 now() - interval '1 day', $5, $6)",
+        )
+        .bind(isp.tenant)
+        .bind(old_batch)
+        .bind(agent)
+        .bind(plan)
+        .bind(unique("old-batch"))
+        .bind(creator)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        for n in 0..3u8 {
+            sqlx::query(
+                "INSERT INTO isp.vouchers (tenant_id, batch_id, code_hash, last4) \
+                 VALUES ($1, $2, $3, 'ABCD')",
+            )
+            .bind(isp.tenant)
+            .bind(old_batch)
+            .bind(vec![n + 1; 32])
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        }
+        tx.commit().await.unwrap();
+    }
+
+    // The database refuses to expire a voucher of a batch that is still running.
+    {
+        let mut tx = db::begin_scoped(
+            &app.app_pool,
+            &Scope {
+                tenant_id: Some(isp.tenant),
+                system_worker: true,
+                ..Scope::default()
+            },
+        )
+        .await
+        .unwrap();
+        let refused = sqlx::query(
+            "UPDATE isp.vouchers SET state = 'expired' WHERE tenant_id = $1 AND batch_id <> $2",
+        )
+        .bind(isp.tenant)
+        .bind(old_batch)
+        .execute(&mut *tx)
+        .await;
+        assert!(refused.is_err());
+    }
+
+    assert!(
+        isp_api::voucher_expiry::expire_due(&app.state)
+            .await
+            .unwrap()
+            >= 1
+    );
+    // Again: nothing left to do for this batch, and no second journal entry.
+    isp_api::voucher_expiry::expire_due(&app.state)
+        .await
+        .unwrap();
+
+    let mut tx = db::begin_scoped(&app.app_pool, &tenant_scope)
+        .await
+        .unwrap();
+    let states: Vec<(String, i64)> = sqlx::query_as(
+        "SELECT state, count(*) FROM isp.vouchers WHERE tenant_id = $1 AND batch_id = $2 GROUP BY state",
+    )
+    .bind(isp.tenant)
+    .bind(old_batch)
+    .fetch_all(&mut *tx)
+    .await
+    .unwrap();
+    assert_eq!(states, vec![("expired".to_string(), 3)]);
+    let live_issued: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM isp.vouchers WHERE tenant_id = $1 AND batch_id <> $2 AND state = 'issued'",
+    )
+    .bind(isp.tenant)
+    .bind(old_batch)
+    .fetch_one(&mut *tx)
+    .await
+    .unwrap();
+    assert_eq!(live_issued, 2);
+    let lines: Vec<(String, i64, i64)> = sqlx::query_as(
+        "SELECT a.code, l.debit_minor, l.credit_minor FROM isp.journal_entries e \
+           JOIN isp.journal_lines l ON (l.tenant_id, l.entry_id) = (e.tenant_id, e.id) \
+           JOIN isp.accounts a ON (a.tenant_id, a.id) = (l.tenant_id, l.account_id) \
+          WHERE e.tenant_id = $1 AND e.idempotency_key = $2 ORDER BY a.code",
+    )
+    .bind(isp.tenant)
+    .bind(format!("voucher-expiry:{old_batch}"))
+    .fetch_all(&mut *tx)
+    .await
+    .unwrap();
+    assert_eq!(
+        lines,
+        vec![
+            ("2400".to_string(), 30_000, 0),
+            ("4950".to_string(), 0, 30_000)
+        ]
+    );
+    tx.commit().await.unwrap();
+
+    // Staff see the expired count on the batch.
+    let batches = app
+        .get(&format!("/api/agents/{agent}/batches"), &isp.admin)
+        .await;
+    let old = batches
+        .body
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|b| b["id"] == old_batch.to_string())
+        .unwrap();
+    assert_eq!(
+        (old["issued"].as_i64(), old["expired"].as_i64()),
+        (Some(0), Some(3))
+    );
+}

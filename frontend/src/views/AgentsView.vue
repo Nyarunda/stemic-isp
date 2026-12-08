@@ -6,7 +6,7 @@ import { can } from '../session'
 interface Agent { id: string; name: string; phone: string; commission_bp: number; status: string; float_minor: number }
 interface Batch {
   id: string; agent_id: string; plan_name: string; duration_minutes: number; face_minor: number
-  commission_bp: number; quantity: number; expires_at: string; issued: number; redeemed: number
+  commission_bp: number; quantity: number; expires_at: string; issued: number; redeemed: number; expired: number
 }
 interface Issued { batch: Batch; codes: string[] }
 
@@ -203,7 +203,7 @@ onMounted(load)
         <div class="card-header"><h2>Batches</h2></div>
         <div class="table-wrap">
           <table>
-            <thead><tr><th>Pass</th><th>Value each</th><th>Made</th><th>Unused</th><th>Redeemed</th><th>Expires</th></tr></thead>
+            <thead><tr><th>Pass</th><th>Value each</th><th>Made</th><th>Unused</th><th>Redeemed</th><th>Expired</th><th>Expires</th></tr></thead>
             <tbody>
               <tr v-for="batch in batches" :key="batch.id">
                 <td><div class="cell-primary">{{ batch.plan_name }}</div><div class="cell-secondary">{{ formatDuration(batch.duration_minutes) }}</div></td>
@@ -211,6 +211,7 @@ onMounted(load)
                 <td>{{ batch.quantity }}</td>
                 <td>{{ batch.issued }}</td>
                 <td>{{ batch.redeemed }}</td>
+                <td>{{ batch.expired }}</td>
                 <td>{{ formatTime(batch.expires_at) }}</td>
               </tr>
             </tbody>

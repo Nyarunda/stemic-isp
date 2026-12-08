@@ -20,6 +20,7 @@ pub mod secrets_store;
 pub mod sms;
 pub mod sms_notices;
 pub mod state;
+pub mod voucher_expiry;
 
 use axum::routing::{get, patch, post, put};
 use axum::{middleware as axum_middleware, Extension, Router};

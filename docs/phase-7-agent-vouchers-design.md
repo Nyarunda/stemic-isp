@@ -96,3 +96,16 @@ Staff: Agents list and detail, create batch (plan, quantity, expiry, agent), dow
 4. Default expiry 12 months; second-approval threshold value?
 5. Tax at redemption (recommended)?
 6. Printed scratch cards: PDF print sheet now, or CSV only?
+
+
+## Expiry and breakage (built, migration 0031)
+
+A job runs every ten minutes. For each batch past its expiry with vouchers still `issued`,
+it marks them `expired` and posts one journal entry, key `voucher-expiry:<batch>`:
+Dr 2400 Deferred voucher revenue, Cr 4950 Voucher breakage income, for the face value of the
+vouchers that expired. The ISP keeps the money; no tax is recognised, since no service was
+supplied (tax is recognised at redemption). The agent's float is not changed. A voucher can
+only expire once and only after its batch expiry (database trigger); redemption was already
+refused after expiry. The batch list shows an Expired count; the audit log records
+`vouchers.batch_expired`. Owner decision assumed: breakage is ISP income (open question 3).
+Not built: voiding, second approval, fraud alerts, and the breakage line in the billing report.
