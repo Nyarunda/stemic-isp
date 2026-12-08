@@ -210,6 +210,13 @@ export function formatDuration(minutes: number): string {
 }
 
 export interface HotspotPlanSales { plan_id: string; plan_name: string; passes: number; gross_minor: number; net_minor: number; tax_minor: number }
+export interface VoucherReport {
+  sold_vouchers: number; sales_minor: number; redeemed_vouchers: number; redeemed_net_minor: number
+  redeemed_tax_minor: number; released_minor: number; commission_minor: number; expired_vouchers: number
+  breakage_minor: number; recognised_minor: number; deferred_minor: number; deferred_expected_minor: number
+  expected_sales_minor: number; expected_redeemed_net_minor: number; expected_breakage_minor: number
+  reconciled: boolean
+}
 export interface BillingReport {
   revenue_minor: number; tax_minor: number; cash_minor: number; mpesa_minor: number; bank_minor: number
   refunds_minor: number; invoices_issued: number; wallet_liability_minor: number
