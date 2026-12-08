@@ -22,8 +22,8 @@ use axum::routing::{get, patch, post, put};
 use axum::{middleware as axum_middleware, Extension, Router};
 
 use crate::routes::{
-    auth as auth_routes, customers, health, invitations, journal as journal_routes, phone, plans,
-    platform, platform_staff, platform_support, routers, tenant, wireguard,
+    auth as auth_routes, billing, customers, health, invitations, journal as journal_routes, phone,
+    plans, platform, platform_staff, platform_support, routers, tenant, wireguard,
 };
 use crate::state::AppState;
 
@@ -132,6 +132,17 @@ pub fn app(state: AppState) -> Router {
         .route("/customers/{id}/reactivate", post(customers::reactivate))
         .route("/customers/{id}/close", post(customers::close))
         .route("/customers/{id}/erase", post(customers::erase))
+        .route("/customers/{id}/payments", post(billing::record_payment))
+        .route("/customers/{id}/wallet", get(billing::get_wallet))
+        .route(
+            "/customers/{id}/wallet/movements",
+            get(billing::list_movements),
+        )
+        .route(
+            "/customers/{id}/wallet/adjustments",
+            post(billing::adjust_wallet),
+        )
+        .route("/payments", get(billing::list_payments))
         .route("/routers", get(routers::list).post(routers::register))
         .route("/routers/{id}", get(routers::get).patch(routers::update))
         .route(

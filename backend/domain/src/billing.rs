@@ -255,6 +255,41 @@ pub fn plan_reversal(
     Ok(unwound)
 }
 
+/// Largest single payment or adjustment the schema accepts (minor units).
+pub const MAX_MONEY_MINOR: i64 = 1_000_000_000_000;
+
+/// How staff-recorded payments map to the asset account that receives them.
+/// Cash and "other" go to the cash account until they are banked.
+pub fn payment_asset_code(method: &str) -> Option<&'static str> {
+    match method {
+        "cash" | "other" => Some("1010"),
+        "mpesa" => Some("1020"),
+        "bank" => Some("1030"),
+        _ => None,
+    }
+}
+
+/// M-Pesa and bank payments are traceable only by their receipt or
+/// transaction reference, so staff must give one. Cash may omit it.
+pub fn payment_needs_reference(method: &str) -> bool {
+    matches!(method, "mpesa" | "bank")
+}
+
+/// A receipt reference as typed: trimmed, 1 to 100 printable characters.
+pub fn clean_reference(input: &str) -> Option<String> {
+    let value = input.trim();
+    if value.is_empty() || value.chars().count() > 100 || value.chars().any(char::is_control) {
+        None
+    } else {
+        Some(value.to_string())
+    }
+}
+
+/// An amount in minor units that the schema will accept.
+pub fn valid_money(amount_minor: i64) -> bool {
+    (1..=MAX_MONEY_MINOR).contains(&amount_minor)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -484,5 +519,22 @@ mod tests {
             plan_reversal(0, 1_000, &[]),
             Err(BillingError::Shortfall(1_000))
         );
+    }
+
+    #[test]
+    fn payment_accounts_references_and_amounts() {
+        assert_eq!(payment_asset_code("cash"), Some("1010"));
+        assert_eq!(payment_asset_code("other"), Some("1010"));
+        assert_eq!(payment_asset_code("mpesa"), Some("1020"));
+        assert_eq!(payment_asset_code("bank"), Some("1030"));
+        assert_eq!(payment_asset_code("card"), None);
+        assert!(payment_needs_reference("mpesa") && payment_needs_reference("bank"));
+        assert!(!payment_needs_reference("cash"));
+        assert_eq!(clean_reference("  SGH7K2  ").as_deref(), Some("SGH7K2"));
+        assert_eq!(clean_reference("   "), None);
+        assert_eq!(clean_reference("a\nb"), None);
+        assert_eq!(clean_reference(&"x".repeat(101)), None);
+        assert!(valid_money(1) && valid_money(MAX_MONEY_MINOR));
+        assert!(!valid_money(0) && !valid_money(-5) && !valid_money(MAX_MONEY_MINOR + 1));
     }
 }
