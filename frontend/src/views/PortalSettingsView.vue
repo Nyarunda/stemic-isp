@@ -1,0 +1,87 @@
+<script setup lang="ts">
+import { computed, onMounted, reactive, ref, watch } from 'vue'
+import { api, type PortalSettings } from '../api'
+import { can, session } from '../session'
+
+const loading = ref(true)
+const busy = ref(false)
+const error = ref('')
+const notice = ref('')
+const canEdit = computed(() => can('tenant.manage'))
+const form = reactive<PortalSettings>({
+  display_name: '', theme: 'clean', accent_color: '#0f766e', care_phone: '', notice: '', enabled: false,
+})
+const link = computed(() => `${window.location.origin}/portal/${session.me?.active_tenant?.slug ?? ''}`)
+const themes = [
+  ['clean', 'Clean (light)'], ['dark', 'Dark'], ['sunrise', 'Sunrise'], ['forest', 'Forest'], ['classic', 'Classic blue-grey'],
+] as const
+
+async function load() {
+  loading.value = true
+  error.value = ''
+  try {
+    Object.assign(form, await api<PortalSettings>('GET', '/portal-settings'))
+  } catch (e) {
+    error.value = e instanceof Error ? e.message : String(e)
+  } finally {
+    loading.value = false
+  }
+}
+
+async function save() {
+  if (busy.value) return
+  const tenantId = session.me?.active_tenant?.id
+  busy.value = true
+  error.value = ''
+  notice.value = ''
+  try {
+    const saved = await api<PortalSettings>('PUT', '/portal-settings', { ...form })
+    if (session.me?.active_tenant?.id !== tenantId) return
+    Object.assign(form, saved)
+    notice.value = saved.enabled ? 'Saved. The hotspot page is on.' : 'Saved. The hotspot page is off.'
+  } catch (e) {
+    if (session.me?.active_tenant?.id === tenantId) error.value = e instanceof Error ? e.message : String(e)
+  } finally {
+    busy.value = false
+  }
+}
+
+onMounted(load)
+watch(() => session.me?.active_tenant?.id, () => { notice.value = ''; void load() })
+</script>
+
+<template>
+  <div class="stack">
+    <div class="page-header">
+      <div>
+        <h1>Hotspot portal</h1>
+        <p class="description">The page customers see when they join your WiFi: your timed passes and a way to pay. Passes come from your hotspot plans. Turning a pass on at the router is a separate step.</p>
+      </div>
+    </div>
+    <p v-if="notice" class="notice" role="status">{{ notice }}</p>
+    <p v-if="error" class="error-text" role="alert">{{ error }}</p>
+    <p v-if="loading" class="empty">Loading…</p>
+    <form v-else class="card" @submit.prevent="save">
+      <div class="card-content form-grid">
+        <div class="field"><label for="s-name">Name shown to customers</label><input id="s-name" v-model="form.display_name" class="input" maxlength="60" :disabled="!canEdit" required /></div>
+        <div class="field">
+          <label for="s-theme">Look</label>
+          <select id="s-theme" v-model="form.theme" class="input" :disabled="!canEdit">
+            <option v-for="t in themes" :key="t[0]" :value="t[0]">{{ t[1] }}</option>
+          </select>
+        </div>
+        <div class="field"><label for="s-colour">Accent colour</label><input id="s-colour" v-model="form.accent_color" class="input" type="color" :disabled="!canEdit" /></div>
+        <div class="field"><label for="s-care">Customer care number</label><input id="s-care" v-model="form.care_phone" class="input" maxlength="20" :disabled="!canEdit" /></div>
+        <div class="field"><label for="s-notice">Notice (optional, up to 280 characters)</label><textarea id="s-notice" v-model="form.notice" class="input" maxlength="280" rows="3" :disabled="!canEdit" /></div>
+        <div class="field"><label><input v-model="form.enabled" type="checkbox" :disabled="!canEdit" /> Hotspot page is on</label></div>
+        <div v-if="canEdit" class="actions"><button class="btn" type="submit" :disabled="busy">{{ busy ? 'Saving…' : 'Save' }}</button></div>
+      </div>
+      <div class="card-content"><p class="cell-secondary">Page address: <span class="mono">{{ link }}</span></p></div>
+    </form>
+  </div>
+</template>
+
+<style scoped>
+.actions { display: flex; gap: 8px; align-items: center; }
+.stack { display: flex; flex-direction: column; gap: 16px; }
+</style>

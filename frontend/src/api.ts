@@ -189,3 +189,21 @@ export interface RefundPreview {
 export function newKey(): string {
   return crypto.randomUUID()
 }
+
+// ----- hotspot portal (Phase 6D) -----
+export interface PortalSettings {
+  display_name: string; theme: 'clean' | 'dark' | 'sunrise' | 'forest' | 'classic'
+  accent_color: string; care_phone: string; notice: string; enabled: boolean
+}
+export interface PassOffer { id: string; name: string; duration_minutes: number; price_minor: number }
+export interface PortalPage extends PortalSettings { plans: PassOffer[] }
+export interface HotspotOrder {
+  id: string; plan_name: string; duration_minutes: number; gross_minor: number
+  status: 'pending' | 'paid'; expires_at: string
+}
+
+export function formatDuration(minutes: number): string {
+  if (minutes % 1440 === 0) { const d = minutes / 1440; return d === 1 ? '1 day' : `${d} days` }
+  if (minutes % 60 === 0) { const h = minutes / 60; return h === 1 ? '1 hour' : `${h} hours` }
+  return `${minutes} minutes`
+}

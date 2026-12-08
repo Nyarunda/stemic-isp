@@ -31,6 +31,8 @@ pub struct Config {
     pub invitation_sendmail_path: String,
     /// SMS sending; off unless `SMS_ENABLED=true`.
     pub sms: crate::sms::SmsConfig,
+    /// Hotspot portal mock payment, for development only: `PORTAL_MOCK_PAYMENTS=true`.
+    pub portal_mock_payments: bool,
 }
 
 impl fmt::Debug for Config {
@@ -123,6 +125,7 @@ impl Config {
             invitation_mail_from,
             invitation_sendmail_path,
             sms,
+            portal_mock_payments: env::var("PORTAL_MOCK_PAYMENTS").as_deref() == Ok("true"),
             session_idle: Duration::minutes(optional_number("SESSION_IDLE_MINUTES", 30_i64)?),
             session_absolute: Duration::hours(optional_number("SESSION_ABSOLUTE_HOURS", 12_i64)?),
             max_failed_logins: optional_number("MAX_FAILED_LOGINS", 5)?,
