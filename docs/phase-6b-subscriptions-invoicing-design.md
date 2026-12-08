@@ -283,3 +283,18 @@ converted on the server.
 5. All money movement is atomic through the existing journal and outbox.
 6. **Refund tool: yes.** Prorated wallet credits for unused subscription time, with authorization, journal postings, mandatory reasons and audit. No automatic refunds and no real M-Pesa or other payouts.
 7. **Separation of duties: yes.** Staff cannot reverse payments they recorded themselves; only the ISP owner may reverse their own payment, with MFA and a mandatory reason.
+
+## Amendments made while writing migration 0017
+
+These refine the design above. Where this section and the earlier text disagree, this section wins.
+
+1. **Unwinding a partly refunded settlement is a partial mirror, not a full one.** A refund credits the wallet from revenue and tax payable (Dr 4100, Dr 2200, Cr 2100). Reversing the settlement with a full mirror of the original entry would then take the refunded amount out of revenue and the wallets account twice. The unwinding entry is therefore Dr 4100 net remaining, Dr 2200 tax remaining, Cr 2100 gross remaining, where "remaining" is the settlement minus its refund. `settlement_reversals` stores the `unwound_*` amounts (computed by trigger) and the deferred backing trigger refuses any other journal entry. A negative test proves a full mirror is refused.
+2. **Link direction.** `subscription_periods.settlement_id` (unique) points at the settlement, and `wallet_movements` point at their source (payment, settlement, reversal, refund, adjustment). Settlements do not carry `period_id` or `wallet_movement_id`; this avoids circular foreign keys. A settlement is backed at COMMIT by exactly one period and one movement.
+3. **`attempt_no`.** Settlements carry `attempt_no`, unique per invoice, instead of a partial index on a reversal marker. A reversed invoice re-settles as attempt 2 under a new settlement id.
+4. **Fingerprints are computed by the database** (`isp.payment_fingerprint` and the equivalent for other requests), so Rust and SQL cannot disagree about identity.
+5. **Wallet balance changes only through immutable `wallet_movements`**, applied by a trigger under the wallet row lock, which also refuses a negative balance.
+6. **Every money record is backed at COMMIT** by deferred constraint triggers that check the exact journal lines and the wallet movement.
+7. **Free plans are not supported in 0017.** An invoice's gross amount must be at least 1 minor unit.
+8. **A cancelled subscription keeps time it has already paid for.** Access intent continues to the end of the last effective period.
+9. **Seeding.** The seven accounts per ISP and each customer's wallet are created by triggers (and backfilled for existing ISPs and customers); the seed triggers set and restore `app.tenant_id` for the row's own tenant.
+10. **Suspensions.** Legacy suspended customers are backfilled as `administrative`. `suspension_reason` stays optional so the 6A suspend route keeps working; 6A routes now record the kind, time and actor.

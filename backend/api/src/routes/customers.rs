@@ -436,7 +436,8 @@ pub async fn suspend(
         Change {
             action: "customers.suspend",
             from: &["active"],
-            set_sql: "status='suspended'",
+            set_sql: "status='suspended', suspension_kind='administrative', \
+                      suspended_at=now(), suspended_by=isp.current_user_id()",
         },
     )
     .await
@@ -458,7 +459,8 @@ pub async fn reactivate(
         Change {
             action: "customers.reactivate",
             from: &["suspended"],
-            set_sql: "status='active'",
+            set_sql: "status='active', suspension_kind=NULL, suspended_at=NULL, \
+                      suspended_by=NULL, suspension_reason=NULL",
         },
     )
     .await
@@ -481,7 +483,8 @@ pub async fn close(
         Change {
             action: "customers.close",
             from: &["active", "suspended"],
-            set_sql: "status='closed', closed_at=now()",
+            set_sql: "status='closed', closed_at=now(), suspension_kind=NULL, suspended_at=NULL, \
+                      suspended_by=NULL, suspension_reason=NULL",
         },
     )
     .await

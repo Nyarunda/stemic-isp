@@ -116,6 +116,20 @@ jobs:
           psql -v ON_ERROR_STOP=1 -f tests/network_applied_state.sql
           python3 tests/network_applied_concurrency.py
 
+      - name: Billing schema (migration 0017) rules and concurrency tests
+        run: |
+          createdb billing_ci
+          trap 'PGDATABASE=postgres dropdb --if-exists billing_ci' EXIT
+          export PGDATABASE=billing_ci
+          psql -v ON_ERROR_STOP=1 -v migrator_password=ci_migrator_only -v app_password=ci_app_only -f infrastructure/postgres/bootstrap.sql
+          for f in migrations/00{01,02,03,04,05,06,07,08,09,10,11,12,13,14,15,16,17}_*.sql; do
+            PGUSER=isp_migrator PGPASSWORD=ci_migrator_only psql -v ON_ERROR_STOP=1 -1 -f "$f"
+          done
+          psql -v ON_ERROR_STOP=1 -f tests/billing_schema.sql | tee billing_schema.log
+          grep -q "PASS: billing schema" billing_schema.log
+          psql -v ON_ERROR_STOP=1 -f tests/billing_concurrency_fixture.sql
+          python3 tests/billing_concurrency.py
+
       - name: Unit and integration tests
         run: cargo test --workspace $CARGO_LOCKED -- --nocapture
 
@@ -205,13 +219,13 @@ jobs:
         run: |
           psql -v ON_ERROR_STOP=1 -v migrator_password=ci_migrator_only -v app_password=ci_app_only \
             -f infrastructure/postgres/bootstrap.sql
-      - name: Migrate (adopts versions 1-2, applies 3-16)
+      - name: Migrate (adopts versions 1-2, applies 3-17)
         run: |
           cargo run -q --bin isp-migrate | tee upgrade.log
           grep -q "baseline: recorded existing migration 1" upgrade.log
           grep -q "baseline: recorded existing migration 2" upgrade.log
           ! grep -q pending upgrade.log
-          test "$(psql -tAc 'SELECT max(version) FROM isp.schema_version')" = "16"
+          test "$(psql -tAc 'SELECT max(version) FROM isp.schema_version')" = "17"
           test "$(psql -tAc "SELECT count(*) FROM isp.tenants WHERE slug = 'existing-isp'")" = "1"
           psql -v ON_ERROR_STOP=1 -f tests/tenant_isolation.sql | grep -q PASS
 
