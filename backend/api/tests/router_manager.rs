@@ -77,6 +77,7 @@ async fn tenant_scoped_read_manager_and_redaction() {
         serde_json::Value::Null
     );
     assert_eq!(app.get(&health, &cookie).await.body["healthy"], false);
+    assert_eq!(app.get(&health, &cookie).await.body["status"], "unknown");
     assert_eq!(
         app.get(&observation, &other).await.status,
         StatusCode::NOT_FOUND
@@ -119,6 +120,7 @@ async fn tenant_scoped_read_manager_and_redaction() {
         result.body["observation_id"]
     );
     assert_eq!(app.get(&health, &cookie).await.body["healthy"], true);
+    assert_eq!(app.get(&health, &cookie).await.body["status"], "healthy");
     assert_eq!(
         app.post(&test, Some(&cookie), json!({})).await.status,
         StatusCode::TOO_MANY_REQUESTS
@@ -938,4 +940,113 @@ async fn abandoned_scheduled_read_cannot_consume_successor_claim() {
     .execute(&app.migrator_pool)
     .await
     .unwrap();
+}
+
+#[tokio::test]
+async fn adaptive_scheduler_sheds_load_and_rotates_tenants_without_extending_freshness() {
+    use isp_api::router_manager::jobs::Scheduler;
+
+    let Some(app) = setup().await else {
+        return;
+    };
+    let platform = app.platform_session().await;
+    let mut targets = Vec::new();
+    let mut fixtures = Vec::new();
+    for _ in 0..3 {
+        let (tenant, owner) = app.create_isp(&platform).await;
+        let cookie = app.owner_session(&owner).await;
+        let router = registered_router(&app, &cookie).await;
+        let mock = MockRouter::start(MockOptions {
+            tls: Some(test_tls_config()),
+            ..MockOptions::default()
+        })
+        .await;
+        targets.push(MockTarget::new(tenant, router, mock.address).unwrap());
+        fixtures.push((tenant, router, cookie, mock));
+    }
+    fixtures.sort_by_key(|fixture| fixture.0);
+    let mut scheduler = Scheduler::new(app.state.clone(), targets).unwrap();
+    scheduler.enroll().await.unwrap();
+    scheduler.set_low_resource(true);
+
+    // Preserve at least two local slots for manual reads. No cursor advance.
+    let held = app.state.router_read_slots.try_acquire_many(6).unwrap();
+    let report = scheduler.tick().await;
+    assert_eq!(report.attempted_tenants, 0);
+    assert!(report.low_resource);
+    drop(held);
+
+    let report = scheduler.tick().await;
+    assert_eq!(report.attempted_tenants, 2);
+    assert_eq!(report.published, 2, "{report:?}");
+    assert_eq!(fixtures[2].3.stats.commands.load(Ordering::SeqCst), 0);
+    let report = scheduler.tick().await;
+    assert_eq!(report.attempted_tenants, 2);
+    assert_eq!(report.published, 1, "{report:?}");
+    assert_eq!(report.skipped, 1);
+    for (tenant, router, cookie, mock) in &fixtures {
+        assert_eq!(mock.stats.commands.load(Ordering::SeqCst), 4);
+        assert_eq!(
+            mock.stats.unexpected_read_commands.load(Ordering::SeqCst),
+            0
+        );
+        let delay: f64 = sqlx::query_scalar(
+            "SELECT extract(epoch FROM due_at-updated_at)::float8 FROM isp.router_jobs \
+             WHERE tenant_id=$1 AND router_id=$2",
+        )
+        .bind(tenant)
+        .bind(router)
+        .fetch_one(&app.migrator_pool)
+        .await
+        .unwrap();
+        assert!((240.0..272.0).contains(&delay), "{delay}");
+        let path = format!("/api/routers/{router}/health");
+        assert_eq!(app.get(&path, cookie).await.body["status"], "healthy");
+    }
+
+    // Age a sample using DB fixture time only. A longer next polling
+    // interval is never an extension of health freshness.
+    let (tenant, router, cookie, _) = &fixtures[0];
+    let mut tx = begin_scoped(
+        &app.app_pool,
+        &Scope {
+            tenant_id: Some(*tenant),
+            ..Scope::default()
+        },
+    )
+    .await
+    .unwrap();
+    sqlx::query(
+        "UPDATE isp.router_observations SET captured_at=captured_at-interval '3 minutes', \
+         expires_at=expires_at-interval '3 minutes' WHERE tenant_id=$1 AND router_id=$2",
+    )
+    .bind(tenant)
+    .bind(router)
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+    let path = format!("/api/routers/{router}/health");
+    let stale = app.get(&path, cookie).await;
+    assert_eq!(stale.body["status"], "stale");
+    assert_eq!(stale.body["healthy"], false);
+    sqlx::query("UPDATE isp.router_jobs SET due_at=now()-interval '1 second' WHERE tenant_id=$1")
+        .bind(tenant)
+        .execute(&app.migrator_pool)
+        .await
+        .unwrap();
+    scheduler.set_low_resource(false);
+    let report = scheduler.tick().await;
+    assert_eq!(report.published, 1, "{report:?}");
+    let delay: f64 = sqlx::query_scalar(
+        "SELECT extract(epoch FROM due_at-updated_at)::float8 FROM isp.router_jobs \
+         WHERE tenant_id=$1 AND router_id=$2",
+    )
+    .bind(tenant)
+    .bind(router)
+    .fetch_one(&app.migrator_pool)
+    .await
+    .unwrap();
+    assert!((100.0..112.0).contains(&delay), "{delay}");
+    assert_eq!(app.get(&path, cookie).await.body["status"], "healthy");
 }
