@@ -247,4 +247,4 @@ REVOKE ALL ON FUNCTION isp.hotspot_mock_stage(uuid,bytea,integer),
 GRANT EXECUTE ON FUNCTION isp.hotspot_mock_stage(uuid,bytea,integer),
     isp.hotspot_mock_tick(integer),isp.hotspot_mock_prune(integer) TO isp_migrator;
 
-INSERT INTO isp.schema_version(version) VALUES (28);
+INSERT INTO isp.schema_version(version) VALUES (29);

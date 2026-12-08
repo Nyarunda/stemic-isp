@@ -1,4 +1,4 @@
-# Phase 3D.2B.14 — mock hotspot entitlement staging (schema 28)
+# Phase 3D.2B.14 — mock hotspot entitlement staging (schema 29)
 
 This slice implements a database-only mock job path, NOT a router or
 RADIUS worker. It adds no HTTP endpoint, executable startup hook, network
