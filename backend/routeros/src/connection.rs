@@ -358,7 +358,7 @@ async fn write_loop<W: AsyncWrite>(
             writer.write_all(&sentence).await?;
             writer.flush().await
         };
-        if let Err(error) = written.await {
+        if written.await.is_err() {
             tracing::debug!("router connection write failed");
             break;
         }
@@ -379,7 +379,7 @@ async fn read_loop<R: AsyncRead>(
         match reader.read(&mut chunk).await {
             Ok(0) => break 'session None,
             Ok(n) => decoder.feed(&chunk[..n]),
-            Err(error) => {
+            Err(_) => {
                 tracing::debug!("router connection read failed");
                 break 'session None;
             }
