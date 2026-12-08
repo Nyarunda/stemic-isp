@@ -1,0 +1,228 @@
+<script setup lang="ts">
+import { computed, onMounted, reactive, ref } from 'vue'
+import { ApiError, api, formatDuration, formatKes, formatTime, newKey, parseKes, type Plan } from '../api'
+import { can } from '../session'
+
+interface Agent { id: string; name: string; phone: string; commission_bp: number; status: string; float_minor: number }
+interface Batch {
+  id: string; agent_id: string; plan_name: string; duration_minutes: number; face_minor: number
+  commission_bp: number; quantity: number; expires_at: string; issued: number; redeemed: number
+}
+interface Issued { batch: Batch; codes: string[] }
+
+const agents = ref<Agent[]>([])
+const plans = ref<Plan[]>([])
+const batches = ref<Batch[]>([])
+const current = ref<Agent | null>(null)
+const issued = ref<Issued | null>(null)
+const busy = ref(false)
+const error = ref('')
+const notice = ref('')
+const canManage = computed(() => can('vouchers.manage'))
+const hotspotPlans = computed(() => plans.value.filter((p) => p.kind === 'hotspot' && !p.retired_at))
+const agentForm = reactive({ name: '', phone: '', commission_percent: '10' })
+const topForm = reactive({ amount: '', method: 'cash', reference: '' })
+const batchForm = reactive({ plan_id: '', quantity: 50, expires_in_days: 365 })
+let topKey = newKey()
+let batchKey = newKey()
+
+function message(e: unknown): string {
+  return e instanceof ApiError || e instanceof Error ? e.message : String(e)
+}
+
+async function load() {
+  error.value = ''
+  try {
+    agents.value = await api<Agent[]>('GET', '/agents')
+    if (can('plans.read')) plans.value = await api<Plan[]>('GET', '/plans')
+    if (!batchForm.plan_id && hotspotPlans.value.length) batchForm.plan_id = hotspotPlans.value[0]!.id
+    if (current.value) await open(agents.value.find((a) => a.id === current.value!.id) ?? null)
+  } catch (e) {
+    error.value = message(e)
+  }
+}
+
+async function open(agent: Agent | null) {
+  current.value = agent
+  issued.value = null
+  batches.value = agent ? await api<Batch[]>('GET', `/agents/${agent.id}/batches`) : []
+}
+
+async function createAgent() {
+  const bp = Math.round(Number(agentForm.commission_percent) * 100)
+  if (!agentForm.name.trim() || !Number.isFinite(bp) || bp < 0 || bp > 5000) {
+    error.value = 'Enter a name and a commission between 0 and 50 percent.'
+    return
+  }
+  busy.value = true
+  error.value = ''
+  try {
+    await api('POST', '/agents', { name: agentForm.name, phone: agentForm.phone, commission_bp: bp })
+    agentForm.name = ''
+    agentForm.phone = ''
+    notice.value = 'Agent added.'
+    await load()
+  } catch (e) {
+    error.value = message(e)
+  } finally {
+    busy.value = false
+  }
+}
+
+async function topUp() {
+  const amount = parseKes(topForm.amount)
+  if (!current.value || !amount) { error.value = 'Enter an amount like 5000 or 5000.50.'; return }
+  busy.value = true
+  error.value = ''
+  try {
+    await api('POST', `/agents/${current.value.id}/float`, {
+      amount_minor: amount, method: topForm.method, reference: topForm.reference, idempotency_key: topKey,
+    })
+    topKey = newKey()
+    topForm.amount = ''
+    topForm.reference = ''
+    notice.value = 'Float topped up.'
+    await load()
+  } catch (e) {
+    error.value = message(e)
+  } finally {
+    busy.value = false
+  }
+}
+
+async function createBatch() {
+  if (!current.value || !batchForm.plan_id) { error.value = 'Choose a hotspot plan.'; return }
+  busy.value = true
+  error.value = ''
+  try {
+    issued.value = await api<Issued>('POST', `/agents/${current.value.id}/batches`, {
+      plan_id: batchForm.plan_id, quantity: batchForm.quantity,
+      expires_in_days: batchForm.expires_in_days, idempotency_key: batchKey,
+    })
+    batchKey = newKey()
+    notice.value = ''
+    await load()
+  } catch (e) {
+    error.value = message(e)
+  } finally {
+    busy.value = false
+  }
+}
+
+function download() {
+  if (!issued.value) return
+  const rows = ['code,plan,minutes,expires', ...issued.value.codes.map((c) =>
+    `${c},"${issued.value!.batch.plan_name.replace(/"/g, '""')}",${issued.value!.batch.duration_minutes},${issued.value!.batch.expires_at}`)]
+  const url = URL.createObjectURL(new Blob([rows.join('\n') + '\n'], { type: 'text/csv' }))
+  const link = document.createElement('a')
+  link.href = url
+  link.download = `vouchers-${issued.value.batch.id.slice(0, 8)}.csv`
+  link.click()
+  URL.revokeObjectURL(url)
+}
+
+onMounted(load)
+</script>
+
+<template>
+  <div class="stack">
+    <div class="page-header">
+      <div>
+        <h1>Agents and vouchers</h1>
+        <p class="description">Agents buy voucher batches from a prepaid float and sell them on. A voucher works once. Nothing here changes a router.</p>
+      </div>
+    </div>
+    <p v-if="notice" class="notice" role="status">{{ notice }}</p>
+    <p v-if="error" class="error-text" role="alert">{{ error }}</p>
+
+    <form v-if="canManage" class="card" @submit.prevent="createAgent">
+      <div class="card-header"><h2>New agent</h2></div>
+      <div class="card-content form-grid">
+        <div class="field"><label for="agent-name">Name</label><input id="agent-name" v-model="agentForm.name" class="input" maxlength="80" required /></div>
+        <div class="field"><label for="agent-phone">Phone</label><input id="agent-phone" v-model="agentForm.phone" class="input" inputmode="tel" maxlength="20" /></div>
+        <div class="field"><label for="agent-commission">Commission (%)</label><input id="agent-commission" v-model="agentForm.commission_percent" class="input" inputmode="decimal" required /></div>
+        <div class="actions"><button class="btn" type="submit" :disabled="busy">Add agent</button></div>
+      </div>
+    </form>
+
+    <div class="card">
+      <div class="card-header"><h2>Agents</h2></div>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Agent</th><th>Commission</th><th>Float</th><th>Status</th><th><span class="sr-only">Open</span></th></tr></thead>
+          <tbody>
+            <tr v-for="agent in agents" :key="agent.id">
+              <td><div class="cell-primary">{{ agent.name }}</div><div class="cell-secondary">{{ agent.phone || 'no phone' }}</div></td>
+              <td>{{ (agent.commission_bp / 100).toFixed(2) }}%</td>
+              <td>{{ formatKes(agent.float_minor) }}</td>
+              <td>{{ agent.status }}</td>
+              <td><button class="btn btn-outline btn-sm" type="button" @click="open(agent)">Open</button></td>
+            </tr>
+          </tbody>
+        </table>
+        <p v-if="!agents.length" class="empty">No agents yet.</p>
+      </div>
+    </div>
+
+    <template v-if="current">
+      <div class="card">
+        <div class="card-header"><h2>{{ current.name }}</h2><p class="description">Float {{ formatKes(current.float_minor) }}</p></div>
+        <form v-if="canManage" class="card-content form-grid" @submit.prevent="topUp">
+          <div class="field"><label for="top-amount">Top up (KES)</label><input id="top-amount" v-model="topForm.amount" class="input" inputmode="decimal" placeholder="5000" required /></div>
+          <div class="field"><label for="top-method">Received by</label>
+            <select id="top-method" v-model="topForm.method" class="input"><option value="cash">Cash</option><option value="mpesa">M-Pesa</option><option value="bank">Bank</option></select></div>
+          <div class="field"><label for="top-ref">Reference (M-Pesa or bank)</label><input id="top-ref" v-model="topForm.reference" class="input" maxlength="64" /></div>
+          <div class="actions"><button class="btn" type="submit" :disabled="busy">Top up float</button></div>
+        </form>
+      </div>
+
+      <form v-if="canManage" class="card" @submit.prevent="createBatch">
+        <div class="card-header"><h2>New voucher batch</h2><p class="description">Paid from the agent's float at full value. The codes appear once, right after you create the batch.</p></div>
+        <div class="card-content form-grid">
+          <div class="field"><label for="batch-plan">Pass</label>
+            <select id="batch-plan" v-model="batchForm.plan_id" class="input" required>
+              <option v-for="plan in hotspotPlans" :key="plan.id" :value="plan.id">{{ plan.name }} ({{ formatKes(plan.price_minor) }})</option>
+            </select></div>
+          <div class="field"><label for="batch-qty">How many (1 to 500)</label><input id="batch-qty" v-model.number="batchForm.quantity" class="input" type="number" min="1" max="500" required /></div>
+          <div class="field"><label for="batch-days">Valid for (days)</label><input id="batch-days" v-model.number="batchForm.expires_in_days" class="input" type="number" min="1" max="730" required /></div>
+          <div class="actions"><button class="btn" type="submit" :disabled="busy || !hotspotPlans.length">Create batch</button></div>
+        </div>
+      </form>
+
+      <div v-if="issued" class="card" role="status">
+        <div class="card-header"><h2>Codes (shown once)</h2><p class="description">Download them now. They cannot be shown again.</p></div>
+        <div class="card-content">
+          <div class="actions"><button class="btn" type="button" @click="download">Download CSV</button></div>
+          <ul class="codes"><li v-for="code in issued.codes" :key="code">{{ code }}</li></ul>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-header"><h2>Batches</h2></div>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Pass</th><th>Value each</th><th>Made</th><th>Unused</th><th>Redeemed</th><th>Expires</th></tr></thead>
+            <tbody>
+              <tr v-for="batch in batches" :key="batch.id">
+                <td><div class="cell-primary">{{ batch.plan_name }}</div><div class="cell-secondary">{{ formatDuration(batch.duration_minutes) }}</div></td>
+                <td>{{ formatKes(batch.face_minor) }}</td>
+                <td>{{ batch.quantity }}</td>
+                <td>{{ batch.issued }}</td>
+                <td>{{ batch.redeemed }}</td>
+                <td>{{ formatTime(batch.expires_at) }}</td>
+              </tr>
+            </tbody>
+          </table>
+          <p v-if="!batches.length" class="empty">No batches yet.</p>
+        </div>
+      </div>
+    </template>
+  </div>
+</template>
+
+<style scoped>
+.actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.stack { display: flex; flex-direction: column; gap: 16px; }
+.codes { columns: 2 220px; list-style: none; padding: 0; margin: 12px 0 0; font-family: ui-monospace, monospace; }
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+</style>
