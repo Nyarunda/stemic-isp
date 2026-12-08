@@ -73,7 +73,7 @@ Revenue is recognised **on redemption** (cash-basis rule extended: the agent's c
 ## 7. Reconciliation
 
 - Daily job and a screen: per agent, float opening + top-ups - batches + voids = closing; vouchers issued = issued + redeemed + expired + voided counts; sum of deferred revenue (2400) equals face-less-commission of unredeemed vouchers. Any mismatch raises a finding and blocks new batches for that agent until reviewed.
-- **Statement per agent** (period): batches bought, vouchers redeemed, commission earned (settled by float credit at redemption or paid out; owner to choose, recommended: credited to float monthly so no cash payout code is needed).
+- **Statement per agent** (period): batches bought, vouchers redeemed, commission earned (settled by a float credit at each redemption, as built in slice 1; no cash payout code is needed).
 - Report additions in billing reports: voucher sales by plan and agent, redemption lag, breakage.
 
 ## 8. Screens
@@ -91,7 +91,7 @@ Staff: Agents list and detail, create batch (plan, quantity, expiry, agent), dow
 ## 10. Decisions needed from the owner
 
 1. Prepaid-only first (recommended), consignment later?
-2. Commission: credited to float monthly (recommended) or deducted at purchase only?
+2. Commission: decided and built as a float credit at each redemption (not monthly).
 3. Breakage (unredeemed expired vouchers) recognised as ISP income?
 4. Default expiry 12 months; second-approval threshold value?
 5. Tax at redemption (recommended)?
