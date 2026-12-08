@@ -5,8 +5,9 @@ mod common;
 #[path = "../../routeros/tests/mock/mod.rs"]
 mod mock;
 
-use axum::http::{Method, StatusCode};
-use common::{setup, unique, PASSWORD as ACCOUNT_PASSWORD};
+use axum::body::Body;
+use axum::http::{header, Method, Request, StatusCode};
+use common::{setup, unique, TestApp, ORIGIN, PASSWORD as ACCOUNT_PASSWORD};
 use isp_api::db::{begin_scoped, Scope};
 use isp_api::router_manager::MockTarget;
 use mock::{test_tls_config, MockOptions, MockRouter, ReadFault, PASSWORD, USER};
@@ -14,6 +15,8 @@ use serde_json::json;
 use std::io::{self, Write};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use tower::ServiceExt;
 use uuid::Uuid;
 
 const PIN: &str = include_str!("../../routeros/tests/tls/router.sha256");
@@ -111,6 +114,10 @@ async fn tenant_scoped_read_manager_and_redaction() {
     assert_eq!(result.status, StatusCode::OK, "{:?}", result.body);
     assert_eq!(result.body["result"], "ok");
     assert_eq!(result.body["healthy"], true);
+    assert_eq!(
+        result.body["last_good"]["observation_id"],
+        result.body["observation_id"]
+    );
     assert_eq!(app.get(&health, &cookie).await.body["healthy"], true);
     assert_eq!(
         app.post(&test, Some(&cookie), json!({})).await.status,
@@ -178,6 +185,16 @@ async fn tenant_scoped_read_manager_and_redaction() {
     assert_eq!(failure.body["complete"], false);
     assert_eq!(failure.body["healthy"], false);
     assert_eq!(failure.body["result"], "invalid_reply");
+    assert_eq!(
+        failure.body["last_good"]["observation_id"],
+        result.body["observation_id"]
+    );
+    assert_eq!(
+        failure.body["last_good"]["cpu_percent"],
+        result.body["cpu_percent"]
+    );
+    assert_eq!(failure.body["last_good"]["fresh"], true);
+    assert_eq!(failure.body["last_good"]["healthy"], false);
     assert_eq!(app.get(&health, &cookie).await.body["healthy"], false);
 
     let rotate = app
@@ -219,4 +236,211 @@ async fn tenant_scoped_read_manager_and_redaction() {
         assert!(!logs.contains(secret));
         assert!(!audit.contains(secret));
     }
+}
+
+
+async fn registered_router(app: &TestApp, cookie: &str) -> Uuid {
+    let created = app
+        .post(
+            "/api/routers",
+            Some(cookie),
+            json!({
+                "metadata":{"name":"Lease lab"},
+                "connection":{
+                    "management_ip":"10.0.0.8","tls_fingerprint":PIN.trim(),
+                    "username":USER,"password":PASSWORD
+                }
+            }),
+        )
+        .await;
+    assert_eq!(created.status, StatusCode::CREATED);
+    created.body["id"].as_str().unwrap().parse().unwrap()
+}
+
+fn start_read(
+    app: &TestApp,
+    cookie: &str,
+    router: Uuid,
+) -> tokio::task::JoinHandle<StatusCode> {
+    let request = Request::builder()
+        .method(Method::POST)
+        .uri(format!("/api/routers/{router}/test-connection"))
+        .header(header::COOKIE, cookie)
+        .header(header::ORIGIN, ORIGIN)
+        .body(Body::empty())
+        .unwrap();
+    let api = app.router.clone();
+    tokio::spawn(async move { api.oneshot(request).await.unwrap().status() })
+}
+
+async fn wait_for_read(mock: &MockRouter) {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while mock.stats.commands.load(Ordering::SeqCst) < 2 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("mock resource read started");
+}
+
+#[tokio::test]
+async fn edits_and_rotation_finish_during_io_and_stale_success_is_discarded() {
+    let Some(mut app) = setup().await else {
+        return;
+    };
+    let platform = app.platform_session().await;
+    let (tenant, owner) = app.create_isp(&platform).await;
+    let cookie = app.owner_session(&owner).await;
+    let router = registered_router(&app, &cookie).await;
+    let path = format!("/api/routers/{router}");
+    let gate = Arc::new(tokio::sync::Notify::new());
+    let mock = MockRouter::start(MockOptions {
+        tls: Some(test_tls_config()),
+        resource_gate: Some(gate.clone()),
+        ..MockOptions::default()
+    })
+    .await;
+    app.state.router_mock = MockTarget::new(tenant, router, mock.address);
+    app.router = isp_api::app(app.state.clone());
+    let task = start_read(&app, &cookie, router);
+    wait_for_read(&mock).await;
+    assert!(!task.is_finished());
+    let edits = tokio::time::timeout(Duration::from_secs(2), async {
+        let patch = app
+            .call(
+                Method::PATCH,
+                &path,
+                Some(&cookie),
+                Some(json!({"revision":1,"metadata":{"name":"Edited","site":"Lab"}})),
+            )
+            .await;
+        assert_eq!(patch.status, StatusCode::OK);
+        let rotate = app
+            .call(
+                Method::PUT,
+                &format!("{path}/credentials"),
+                Some(&cookie),
+                Some(json!({
+                    "revision":2,
+                    "connection":{
+                        "management_ip":"10.0.0.8","tls_fingerprint":PIN.trim(),
+                        "username":USER,"password":"new-write-only"
+                    }
+                })),
+            )
+            .await;
+        assert_eq!(rotate.status, StatusCode::OK);
+        assert_eq!(rotate.body["revision"], 3);
+    })
+    .await;
+    gate.notify_one();
+    edits.expect("PATCH and rotate must complete while mock I/O is blocked");
+    assert_eq!(task.await.unwrap(), StatusCode::CONFLICT);
+    // The mock sent a complete response (login and all three reads).
+    assert_eq!(mock.stats.commands.load(Ordering::SeqCst), 4);
+    assert_eq!(
+        app.get(&format!("{path}/observation"), &cookie).await.body,
+        serde_json::Value::Null
+    );
+    assert_eq!(
+        app.get(&format!("{path}/health"), &cookie).await.body["healthy"],
+        false
+    );
+}
+
+#[tokio::test]
+async fn cancelled_claim_expires_and_cannot_consume_successor() {
+    let Some(mut app) = setup().await else {
+        return;
+    };
+    let platform = app.platform_session().await;
+    let (tenant, owner) = app.create_isp(&platform).await;
+    let cookie = app.owner_session(&owner).await;
+    let router = registered_router(&app, &cookie).await;
+    let path = format!("/api/routers/{router}");
+    let gate = Arc::new(tokio::sync::Notify::new());
+    let mock = MockRouter::start(MockOptions {
+        tls: Some(test_tls_config()),
+        resource_gate: Some(gate.clone()),
+        ..MockOptions::default()
+    })
+    .await;
+    app.state.router_mock = MockTarget::new(tenant, router, mock.address);
+    app.router = isp_api::app(app.state.clone());
+    let task = start_read(&app, &cookie, router);
+    wait_for_read(&mock).await;
+    task.abort();
+    assert!(task.await.unwrap_err().is_cancelled());
+    gate.notify_one();
+    assert_eq!(app.state.router_read_slots.available_permits(), 8);
+    assert_eq!(
+        app.post(&format!("{path}/test-connection"), Some(&cookie), json!({}))
+            .await
+            .status,
+        StatusCode::TOO_MANY_REQUESTS
+    );
+
+    // Simulate passage of database time, preserving the exact 45 s lease
+    // invariant. No cleanup call or process-local state is needed.
+    let old: Uuid = sqlx::query_scalar(
+        "UPDATE isp.router_read_claims SET claimed_at=claimed_at-interval '1 minute', \
+         expires_at=expires_at-interval '1 minute' WHERE tenant_id=$1 AND router_id=$2 \
+         RETURNING claim_id",
+    )
+    .bind(tenant)
+    .bind(router)
+    .fetch_one(&app.migrator_pool)
+    .await
+    .unwrap();
+    let successor = Uuid::new_v4();
+    let mut tx = begin_scoped(
+        &app.app_pool,
+        &Scope {
+            tenant_id: Some(tenant),
+            ..Scope::default()
+        },
+    )
+    .await
+    .unwrap();
+    let claimed: String = sqlx::query_scalar("SELECT isp.router_read_claim($1,$2)")
+        .bind(router)
+        .bind(successor)
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+    assert_eq!(claimed, "claimed");
+    tx.commit().await.unwrap();
+
+    let mut tx = begin_scoped(
+        &app.app_pool,
+        &Scope {
+            tenant_id: Some(tenant),
+            ..Scope::default()
+        },
+    )
+    .await
+    .unwrap();
+    for (id, expected) in [(old, false), (successor, true), (successor, false)] {
+        let finished: bool = sqlx::query_scalar("SELECT isp.router_read_finish($1,$2)")
+            .bind(router)
+            .bind(id)
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap();
+        assert_eq!(finished, expected);
+    }
+    tx.commit().await.unwrap();
+    // Reclaim through the actual HTTP path, not only the SQL function.
+    let next = MockRouter::start(MockOptions {
+        tls: Some(test_tls_config()),
+        ..MockOptions::default()
+    })
+    .await;
+    app.state.router_mock = MockTarget::new(tenant, router, next.address);
+    app.router = isp_api::app(app.state.clone());
+    let result = app
+        .post(&format!("{path}/test-connection"), Some(&cookie), json!({}))
+        .await;
+    assert_eq!(result.status, StatusCode::OK);
+    assert_eq!(result.body["healthy"], true);
 }
