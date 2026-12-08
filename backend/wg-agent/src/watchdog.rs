@@ -69,6 +69,7 @@ pub enum Demand {
 /// is independently provisioned. There is deliberately no reset method.
 pub struct Watchdog {
     identity: WatchIdentity,
+    started: Instant,
     deadline: Instant,
     last_sequence: u64,
     last_capture: Option<Instant>,
@@ -82,6 +83,7 @@ impl Watchdog {
         }
         Ok(Self {
             identity,
+            started: now,
             deadline: now + LEASE,
             last_sequence: 0,
             last_capture: None,
@@ -112,6 +114,7 @@ impl Watchdog {
             return self.demand;
         }
         if observation.identity != self.identity
+            || observation.captured < self.started
             || self.last_sequence.checked_add(1) != Some(observation.sequence)
             || self
                 .last_capture
@@ -203,10 +206,7 @@ mod tests {
         let now = Instant::now();
         let mut watchdog = Watchdog::new(identity(), now).expect("identity");
         assert_eq!(watchdog.demand(), Demand::Quarantine);
-        assert_eq!(
-            watchdog.observe(healthy(1, now), now),
-            Demand::ObserveOnly
-        );
+        assert_eq!(watchdog.observe(healthy(1, now), now), Demand::ObserveOnly);
         assert_eq!(
             watchdog.tick(now + LEASE),
             Demand::Latched(Fault::LeaseExpired)
@@ -243,6 +243,7 @@ mod tests {
             healthy(0, now),
             healthy(2, now),
             healthy(1, now + LEASE),
+            healthy(1, now - Duration::from_secs(1)),
         ] {
             let mut watchdog = Watchdog::new(identity(), now).expect("identity");
             assert_eq!(
@@ -295,6 +296,18 @@ mod tests {
             assert_eq!(watchdog.observe(observation, now), Demand::Latched(fault));
             assert_eq!(watchdog.observe(healthy(2, now), now), Demand::Latched(fault));
         }
+    }
+
+    #[tokio::test]
+    async fn idle_observer_expires_without_helper_requests() {
+        let (_tx, rx) = mpsc::channel(1);
+        let (output, state) = watch::channel(Demand::Quarantine);
+        let watchdog = Watchdog::new(identity(), Instant::now()).expect("identity");
+        let result = time::timeout(LEASE + Duration::from_secs(2), run_lab(watchdog, rx, output))
+            .await
+            .expect("timer expired");
+        assert_eq!(result, Demand::Latched(Fault::LeaseExpired));
+        assert_eq!(*state.borrow(), Demand::Latched(Fault::LeaseExpired));
     }
 
     #[tokio::test]
