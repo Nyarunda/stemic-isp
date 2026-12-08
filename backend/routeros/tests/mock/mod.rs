@@ -186,9 +186,15 @@ where
         let path = String::from_utf8_lossy(&words[0]).into_owned();
         if !matches!(
             path.as_str(),
-            "/login" | "/system/resource/print" | "/system/package/print" | "/interface/print" | "/cancel"
+            "/login"
+                | "/system/resource/print"
+                | "/system/package/print"
+                | "/interface/print"
+                | "/cancel"
         ) {
-            stats.unexpected_read_commands.fetch_add(1, Ordering::SeqCst);
+            stats
+                .unexpected_read_commands
+                .fetch_add(1, Ordering::SeqCst);
         }
         let tag = word_with(&words, b".tag=");
         let tagged = |mut v: Vec<String>| {
