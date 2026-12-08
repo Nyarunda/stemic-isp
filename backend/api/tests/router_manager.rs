@@ -439,3 +439,141 @@ async fn cancelled_claim_expires_and_cannot_consume_successor() {
     assert_eq!(result.status, StatusCode::OK);
     assert_eq!(result.body["healthy"], true);
 }
+
+#[tokio::test]
+async fn scheduled_mock_reads_share_leases_and_preserve_good_data() {
+    use isp_api::router_manager::jobs::Scheduler;
+
+    let Some(mut app) = setup().await else {
+        return;
+    };
+    let platform = app.platform_session().await;
+    let (tenant, owner) = app.create_isp(&platform).await;
+    let (other_tenant, other_owner) = app.create_isp(&platform).await;
+    let cookie = app.owner_session(&owner).await;
+    let other = app.owner_session(&other_owner).await;
+    let router = registered_router(&app, &cookie).await;
+    let other_router = registered_router(&app, &other).await;
+    let gate = Arc::new(tokio::sync::Notify::new());
+    let mock = MockRouter::start(MockOptions {
+        tls: Some(test_tls_config()),
+        resource_gate: Some(gate.clone()),
+        ..MockOptions::default()
+    })
+    .await;
+    let peer = MockRouter::start(MockOptions {
+        tls: Some(test_tls_config()),
+        ..MockOptions::default()
+    })
+    .await;
+    let target = MockTarget::new(tenant, router, mock.address).unwrap();
+    let other_target = MockTarget::new(other_tenant, other_router, peer.address).unwrap();
+    app.state.router_mock = Some(target.clone());
+    app.router = isp_api::app(app.state.clone());
+    let mut scheduler = Scheduler::new(
+        app.state.clone(),
+        vec![target.clone(), other_target.clone()],
+    )
+    .unwrap();
+    scheduler.enroll().await.unwrap();
+    scheduler.enroll().await.unwrap();
+    let task = tokio::spawn(async move { scheduler.tick().await });
+    wait_for_read(&mock).await;
+    let path = format!("/api/routers/{router}");
+    let manual = app
+        .post(&format!("{path}/test-connection"), Some(&cookie), json!({}))
+        .await;
+    assert_eq!(manual.status, StatusCode::TOO_MANY_REQUESTS);
+    gate.notify_one();
+    let report = task.await.unwrap();
+    assert_eq!(report.published, 2, "{report:?}");
+    assert_eq!(mock.stats.commands.load(Ordering::SeqCst), 4);
+    assert_eq!(peer.stats.commands.load(Ordering::SeqCst), 4);
+    let good = app.get(&format!("{path}/observation"), &cookie).await;
+    assert_eq!(good.body["healthy"], true);
+    assert_eq!(
+        app.get(&format!("{path}/observation"), &other).await.status,
+        StatusCode::NOT_FOUND
+    );
+    // A normal user scope cannot enumerate scheduler internals.
+    let mut tx = begin_scoped(
+        &app.app_pool,
+        &Scope {
+            tenant_id: Some(tenant),
+            ..Scope::default()
+        },
+    )
+    .await
+    .unwrap();
+    let visible: i64 = sqlx::query_scalar("SELECT count(*) FROM isp.router_jobs")
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+    assert_eq!(visible, 0);
+    tx.rollback().await.unwrap();
+
+    // Move only the scheduled due time and attempt cooldown in test DB.
+    sqlx::query("UPDATE isp.router_jobs SET due_at=now()-interval '1 second' WHERE tenant_id=$1")
+        .bind(tenant)
+        .execute(&app.migrator_pool)
+        .await
+        .unwrap();
+    let mut tx = begin_scoped(
+        &app.app_pool,
+        &Scope {
+            tenant_id: Some(tenant),
+            ..Scope::default()
+        },
+    )
+    .await
+    .unwrap();
+    sqlx::query(
+        "UPDATE isp.router_observations SET captured_at=captured_at-interval '3 minutes', \
+         expires_at=expires_at-interval '3 minutes' WHERE tenant_id=$1 AND router_id=$2",
+    )
+    .bind(tenant)
+    .bind(router)
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+    let bad = MockRouter::start(MockOptions {
+        tls: Some(test_tls_config()),
+        read_fault: ReadFault::SecretEcho,
+        ..MockOptions::default()
+    })
+    .await;
+    let mut scheduler = Scheduler::new(
+        app.state.clone(),
+        vec![MockTarget::new(tenant, router, bad.address).unwrap()],
+    )
+    .unwrap();
+    let report = scheduler.tick().await;
+    assert_eq!(report.published, 1, "{report:?}");
+    let failed = app.get(&format!("{path}/observation"), &cookie).await;
+    assert_eq!(failed.body["healthy"], false);
+    assert_eq!(
+        failed.body["last_good"]["observation_id"],
+        good.body["observation_id"]
+    );
+    assert_eq!(failed.body["result"], "invalid_reply");
+    assert!(!failed.body.to_string().contains(PASSWORD));
+    assert_eq!(scheduler.tick().await.skipped, 1);
+    let retired = app
+        .post(
+            &format!("{path}/retire"),
+            Some(&cookie),
+            json!({"revision":1}),
+        )
+        .await;
+    assert_eq!(retired.status, StatusCode::OK);
+    assert_eq!(scheduler.tick().await.skipped, 1);
+    let state: String =
+        sqlx::query_scalar("SELECT state FROM isp.router_jobs WHERE tenant_id=$1 AND router_id=$2")
+            .bind(tenant)
+            .bind(router)
+            .fetch_one(&app.migrator_pool)
+            .await
+            .unwrap();
+    assert_eq!(state, "cancelled");
+}
