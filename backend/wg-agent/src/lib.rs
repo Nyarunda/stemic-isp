@@ -6,6 +6,8 @@
 
 pub mod fencing;
 #[cfg(target_os = "linux")]
+pub mod fencing_journal;
+#[cfg(target_os = "linux")]
 pub mod host_lock;
 #[cfg(target_os = "linux")]
 pub mod postgres_lock;
