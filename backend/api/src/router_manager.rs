@@ -125,10 +125,7 @@ async fn latest(
         if let Some(good) = &mut last_good {
             good.healthy = attempt.healthy;
         }
-        ObservationView {
-            attempt,
-            last_good,
-        }
+        ObservationView { attempt, last_good }
     }))
 }
 
