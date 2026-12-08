@@ -839,3 +839,103 @@ async fn operator_archive_is_scoped_and_prevents_automatic_reenrollment() {
     contender.rollback().await.unwrap();
     holder.rollback().await.unwrap();
 }
+
+#[tokio::test]
+async fn abandoned_scheduled_read_cannot_consume_successor_claim() {
+    use isp_api::router_manager::jobs::Scheduler;
+
+    let Some(app) = setup().await else {
+        return;
+    };
+    let platform = app.platform_session().await;
+    let (tenant, owner) = app.create_isp(&platform).await;
+    let cookie = app.owner_session(&owner).await;
+    let router = registered_router(&app, &cookie).await;
+    let gate = Arc::new(tokio::sync::Notify::new());
+    let mock = MockRouter::start(MockOptions {
+        tls: Some(test_tls_config()),
+        resource_gate: Some(gate.clone()),
+        ..MockOptions::default()
+    })
+    .await;
+    let mut scheduler = Scheduler::new(
+        app.state.clone(),
+        vec![MockTarget::new(tenant, router, mock.address).unwrap()],
+    )
+    .unwrap();
+    scheduler.enroll().await.unwrap();
+    let task = tokio::spawn(async move { scheduler.tick().await });
+    wait_for_read(&mock).await;
+
+    // Simulate expiry and successor ownership in the disposable database.
+    // No clock changes or live transport. The old mock is still gated.
+    let successor = Uuid::new_v4();
+    let worker = Uuid::new_v4();
+    let mut tx = app.migrator_pool.begin().await.unwrap();
+    sqlx::query(
+        "UPDATE isp.router_read_claims SET claim_id=$3,claimed_at=now(), \
+         expires_at=now()+interval '45 seconds' WHERE tenant_id=$1 AND router_id=$2",
+    )
+    .bind(tenant)
+    .bind(router)
+    .bind(successor)
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    sqlx::query(
+        "UPDATE isp.router_jobs SET claim_id=$3,worker_id=$4,lease_until=now()+interval '45 seconds' \
+         WHERE tenant_id=$1 AND router_id=$2",
+    )
+    .bind(tenant)
+    .bind(router)
+    .bind(successor)
+    .bind(worker)
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+    gate.notify_one();
+    let report = task.await.unwrap();
+    assert_eq!(report.published, 0);
+    assert_eq!(report.discarded, 1);
+    let row: (String, Uuid, Uuid) = sqlx::query_as(
+        "SELECT state,claim_id,worker_id FROM isp.router_jobs WHERE tenant_id=$1 AND router_id=$2",
+    )
+    .bind(tenant)
+    .bind(router)
+    .fetch_one(&app.migrator_pool)
+    .await
+    .unwrap();
+    assert_eq!(row, ("leased".into(), successor, worker));
+    let current: Uuid = sqlx::query_scalar(
+        "SELECT claim_id FROM isp.router_read_claims WHERE tenant_id=$1 AND router_id=$2",
+    )
+    .bind(tenant)
+    .bind(router)
+    .fetch_one(&app.migrator_pool)
+    .await
+    .unwrap();
+    assert_eq!(current, successor);
+    assert_eq!(
+        app.get(&format!("/api/routers/{router}/observation"), &cookie)
+            .await
+            .body,
+        serde_json::Value::Null
+    );
+    // Remove the synthetic successor before the other tests need slots.
+    sqlx::query("DELETE FROM isp.router_read_claims WHERE tenant_id=$1 AND router_id=$2")
+        .bind(tenant)
+        .bind(router)
+        .execute(&app.migrator_pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "UPDATE isp.router_jobs SET state='terminal',claim_id=NULL,worker_id=NULL,lease_until=NULL \
+         WHERE tenant_id=$1 AND router_id=$2",
+    )
+    .bind(tenant)
+    .bind(router)
+    .execute(&app.migrator_pool)
+    .await
+    .unwrap();
+}
