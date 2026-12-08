@@ -333,7 +333,7 @@ async fn begin(
 }
 
 fn retry_seconds(attempt: i32, id: Uuid) -> i64 {
-    let base = if attempt <= 1 { 120 } else { 240 };
+    let base = if attempt <= 1 { 149 } else { 240 };
     (base + i64::from(id.as_bytes()[0] % 30)).min(300)
 }
 
