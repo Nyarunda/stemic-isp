@@ -42,3 +42,29 @@ Start with the first two (the customer already acted and expects confirmation). 
 3. Message text kept 90 days. Decided.
 4. Default per-ISP daily cap 200. Decided (adjustable per ISP).
 5. Consent: opt-out flag only. Decided.
+
+
+## Slice 3: reminders (migration 0030)
+
+Three categories, each off until the ISP turns it on, each with its own lead time:
+invoice due soon (1 to 14 days before the due date), invoice overdue (1 to 30 days
+after) and PPPoE plan about to end (1 to 14 days before the end of the latest paid
+period). Reversed settlements do not count as paid or as service.
+
+- **Scan:** every 15 minutes the worker lists ISPs with a category on and queues
+  reminders. The event reference is `inv:<invoice>:due`, `inv:<invoice>:overdue` or
+  `sub:<subscription>:<period end>`, so the existing unique (tenant, kind, event_ref)
+  makes a repeated scan, or two instances, queue each reminder once. A renewal moves the
+  period end, so the next expiry gets its own reminder. A number gets at most one
+  reminder in 20 hours. Only Kenyan mobile numbers of customers that are not closed.
+  Overdue reminders stop after 60 days.
+- **Sending re-checks:** at send time the sender checks again that the category is on,
+  the invoice is still unpaid and not voided (or the plan not renewed), the customer is
+  not closed and the number has not opted out (this applies to every kind now). If not,
+  the notice is marked "not sent" with the reason, not failed.
+- **Hours and limits:** reminders wait out 20:00 to 08:00 Nairobi time and stay under 80%
+  of the ISP's daily limit, so receipts and pass notices keep the rest. Waiting does not
+  use a try. A reminder older than two days is dropped.
+- **Visibility:** the staff Messages list filters by the three new types and shows the
+  reason codes; the Reminders card sets switches and days.
+- **Not done:** per-attempt history, templates per ISP, and reminders for hotspot passes.

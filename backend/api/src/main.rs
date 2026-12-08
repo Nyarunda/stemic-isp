@@ -67,8 +67,16 @@ async fn main() -> Result<(), Box<dyn Error>> {
         let period = Duration::from_secs(10);
         let mut tick = tokio::time::interval_at(tokio::time::Instant::now() + period, period);
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let mut last_scan: Option<tokio::time::Instant> = None;
         loop {
             tick.tick().await;
+            // Reminders are scanned for every fifteen minutes; sending is every pass.
+            if last_scan.is_none_or(|at| at.elapsed() >= Duration::from_secs(900)) {
+                last_scan = Some(tokio::time::Instant::now());
+                if let Err(error) = isp_api::sms_notices::queue_reminders(&sms_state).await {
+                    tracing::warn!(%error, "SMS reminder scan failed");
+                }
+            }
             if let Err(error) = isp_api::sms_notices::run_once(&sms_state).await {
                 tracing::warn!(%error, "SMS notice pass failed");
             }

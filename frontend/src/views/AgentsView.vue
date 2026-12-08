@@ -95,13 +95,15 @@ async function createBatch() {
   busy.value = true
   error.value = ''
   try {
-    issued.value = await api<Issued>('POST', `/agents/${current.value.id}/batches`, {
+    const result = await api<Issued>('POST', `/agents/${current.value.id}/batches`, {
       plan_id: batchForm.plan_id, quantity: batchForm.quantity,
       expires_in_days: batchForm.expires_in_days, idempotency_key: batchKey,
     })
     batchKey = newKey()
     notice.value = ''
+    // Reloading the agent clears the codes panel, so show the codes after it.
     await load()
+    issued.value = result
   } catch (e) {
     error.value = message(e)
   } finally {
