@@ -1,6 +1,6 @@
 //! Lab-only bounded Unix IPC and simulated resource helper.
 //!
-//! No listener creation, arbitrary path, SQL client, network execution,
+//! No listener creation, arbitrary path, network execution,
 //! privileges or service entry point. An operator-owned supervisor must
 //! supply the accepted stream and independently acquired mock evidence.
 //! Optional DB-gated simulation uses the independent verifier without
@@ -675,8 +675,8 @@ mod tests {
                 fail: false,
             };
             let mut gate = TestGate { checks: 0, fail_at };
-            let result = Session::admit(journal, binding(), &mut Source::default(), &mut gate)
-                .await;
+            let result =
+                Session::admit(journal, binding(), &mut Source::default(), &mut gate).await;
             assert!(matches!(result, Err(HelperError::Evidence)));
             assert_eq!(epoch.get(), expected_epoch);
         }
@@ -701,7 +701,9 @@ mod tests {
             .expect("admit");
             client.write_all(&frame()).await.expect("request");
             assert_eq!(
-                session.serve_one(&mut server, &mut source, &mut gate).await,
+                session
+                    .serve_one(&mut server, &mut source, &mut gate)
+                    .await,
                 Err(HelperError::Evidence)
             );
             drop(server);
