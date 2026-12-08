@@ -9,6 +9,7 @@ pub mod plans;
 pub mod platform;
 pub mod platform_staff;
 pub mod platform_support;
+pub mod reversal;
 pub mod routers;
 pub mod settlement;
 pub mod subscriptions;
