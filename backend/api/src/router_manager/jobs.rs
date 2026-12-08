@@ -45,9 +45,7 @@ impl Scheduler {
         let mut grouped: BTreeMap<Uuid, Vec<MockTarget>> = BTreeMap::new();
         for target in targets {
             let group = grouped.entry(target.tenant).or_default();
-            if group.len() >= PER_TENANT
-                || group.iter().any(|item| item.router == target.router)
-            {
+            if group.len() >= PER_TENANT || group.iter().any(|item| item.router == target.router) {
                 return Err(ApiError::Conflict("invalid mock target set".into()));
             }
             group.push(target);
@@ -140,12 +138,11 @@ struct Work {
 
 async fn tenant_lock(conn: &mut PgConnection, tenant: Uuid) -> ApiResult<bool> {
     // Same short tenant lock as edits and manual reads; never across I/O.
-    let locked = sqlx::query_scalar(
-        "SELECT pg_try_advisory_xact_lock(hashtextextended($1, 1937011369))",
-    )
-    .bind(tenant.to_string())
-    .fetch_one(conn)
-    .await?;
+    let locked =
+        sqlx::query_scalar("SELECT pg_try_advisory_xact_lock(hashtextextended($1, 1937011369))")
+            .bind(tenant.to_string())
+            .fetch_one(conn)
+            .await?;
     Ok(locked)
 }
 
@@ -384,8 +381,8 @@ async fn process(
         tx.rollback().await?;
         return Ok(Some(false));
     }
-    let valid = active(&mut tx, tenant).await?
-        && current.as_ref() == Some(&(work.revision, work.pin));
+    let valid =
+        active(&mut tx, tenant).await? && current.as_ref() == Some(&(work.revision, work.pin));
     let code = if valid {
         result.as_ref().err().map_or("ok", |failure| failure.code())
     } else {
