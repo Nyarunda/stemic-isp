@@ -1,10 +1,13 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
-import { api, formatKes, parseKes, type Plan, type Services } from '../api'
+import { api, formatKes, formatTime, parseKes, type Plan, type PlanSales, type Services } from '../api'
 import { can, session } from '../session'
 
 const services = ref<Services>({ pppoe_enabled: false, hotspot_enabled: false })
 const plans = ref<Plan[]>([])
+const sales = ref<Record<string, PlanSales>>({})
+const picked = ref<string[]>([])
+const batch = reactive({ down_mbps: '', up_mbps: '' })
 const loading = ref(false)
 const busy = ref(false)
 const error = ref('')
@@ -25,6 +28,22 @@ const visible = computed(() => plans.value.filter((p) => showRetired.value || !p
 const anyService = computed(() => services.value.pppoe_enabled || services.value.hotspot_enabled)
 let generation = 0
 
+// One-click starting points for a hotspot pass; the price is still entered by hand.
+const passTemplates = [
+  { label: '30 minutes', minutes: 30 },
+  { label: '1 hour', minutes: 60 },
+  { label: '2 hours', minutes: 120 },
+  { label: '6 hours', minutes: 360 },
+  { label: '12 hours', minutes: 720 },
+  { label: '24 hours', minutes: 1440 },
+  { label: '7 days', minutes: 10080 },
+]
+
+function applyTemplate(template: { label: string; minutes: number }) {
+  form.duration_minutes = template.minutes
+  if (!form.name.trim()) form.name = template.label
+}
+
 const kbps = (mbps: string) => Math.round(Number(mbps) * 1000)
 const mbps = (value: number) => String(value / 1000)
 const speed = (down: number, up: number) => `${mbps(down)} / ${mbps(up)} Mbps`
@@ -42,15 +61,53 @@ function clearForm() {
   selected.value = null
 }
 
+async function applyBatch() {
+  if (busy.value || !picked.value.length) return
+  const down = kbps(batch.down_mbps)
+  const up = kbps(batch.up_mbps)
+  if (!Number.isFinite(down) || !Number.isFinite(up) || down <= 0 || up <= 0) {
+    error.value = 'Enter both speeds in Mbps, for example 5 and 2.'
+    return
+  }
+  if (!window.confirm(`Set ${picked.value.length} plan(s) to ${batch.down_mbps} / ${batch.up_mbps} Mbps? Changes apply to future use only.`)) return
+  const tenantId = session.me?.active_tenant?.id
+  busy.value = true
+  error.value = ''
+  notice.value = ''
+  try {
+    const items = picked.value.flatMap((id) => {
+      const plan = plans.value.find((candidate) => candidate.id === id)
+      return plan ? [{ id, revision: plan.revision }] : []
+    })
+    await api<Plan[]>('POST', '/plans/batch-speed', { items, down_kbps: down, up_kbps: up })
+    if (session.me?.active_tenant?.id !== tenantId) return
+    notice.value = `Speeds updated on ${items.length} plan(s).`
+    picked.value = []
+    batch.down_mbps = ''
+    batch.up_mbps = ''
+    await load()
+  } catch (e) {
+    if (session.me?.active_tenant?.id === tenantId) error.value = e instanceof Error ? e.message : String(e)
+  } finally {
+    busy.value = false
+  }
+}
+
 async function load() {
   const current = ++generation
   loading.value = true
   error.value = ''
   try {
-    const [s, p] = await Promise.all([api<Services>('GET', '/services'), api<Plan[]>('GET', '/plans')])
+    const [s, p, sold] = await Promise.all([
+      api<Services>('GET', '/services'),
+      api<Plan[]>('GET', '/plans'),
+      api<PlanSales[]>('GET', '/plans/hotspot-sales?days=30'),
+    ])
     if (generation !== current) return
     services.value = s
     plans.value = p
+    sales.value = Object.fromEntries(sold.map((row) => [row.plan_id, row]))
+    picked.value = picked.value.filter((id) => p.some((plan) => plan.id === id && !plan.retired_at))
   } catch (e) {
     if (generation === current) error.value = e instanceof Error ? e.message : String(e)
   } finally {
@@ -196,6 +253,12 @@ onUnmounted(() => { generation++ })
         <p class="description">Price changes affect future invoices only.</p>
       </div>
       <div class="card-content form-grid">
+        <div v-if="form.kind === 'hotspot' && mode === 'create'" class="field">
+          <label>Quick pass length</label>
+          <div class="actions">
+            <button v-for="template in passTemplates" :key="template.minutes" class="btn btn-outline btn-sm" type="button" @click="applyTemplate(template)">{{ template.label }}</button>
+          </div>
+        </div>
         <div class="field"><label for="plan-name">Name</label><input id="plan-name" v-model="form.name" class="input" maxlength="100" required /></div>
         <div class="field"><label for="plan-price">Price (KES)</label><input id="plan-price" v-model="form.price" class="input" inputmode="decimal" placeholder="1500.00" required /></div>
         <div v-if="form.kind === 'pppoe'" class="field"><label for="plan-months">Billing period (calendar months)</label><input id="plan-months" v-model.number="form.period_months" class="input" type="number" min="1" max="12" required /></div>
@@ -234,16 +297,30 @@ onUnmounted(() => { generation++ })
           </template>
         </div>
       </div>
+      <div v-if="canManage && picked.length" class="card-content form-grid">
+        <p class="description">{{ picked.length }} plan(s) selected. Set the same speed on all of them.</p>
+        <div class="field"><label for="batch-down">Download (Mbps)</label><input id="batch-down" v-model="batch.down_mbps" class="input" inputmode="decimal" /></div>
+        <div class="field"><label for="batch-up">Upload (Mbps)</label><input id="batch-up" v-model="batch.up_mbps" class="input" inputmode="decimal" /></div>
+        <div class="actions">
+          <button class="btn btn-sm" type="button" :disabled="busy" @click="applyBatch">Apply speeds</button>
+          <button class="btn btn-outline btn-sm" type="button" :disabled="busy" @click="picked = []">Clear selection</button>
+        </div>
+      </div>
       <div class="table-wrap">
         <table>
-          <thead><tr><th>Plan</th><th>Billing</th><th>Price</th><th>Speed</th><th>Fair use</th><th v-if="canManage">Actions</th></tr></thead>
+          <thead><tr><th v-if="canManage"><span class="sr-only">Select</span></th><th>Plan</th><th>Billing</th><th>Price</th><th>Speed</th><th>Fair use</th><th>Sold (30 days)</th><th v-if="canManage">Actions</th></tr></thead>
           <tbody>
             <tr v-for="plan in visible" :key="plan.id">
+              <td v-if="canManage"><input v-if="!plan.retired_at" v-model="picked" type="checkbox" :value="plan.id" :disabled="busy" :aria-label="'Select ' + plan.name" /></td>
               <td><div class="cell-primary">{{ plan.name }}</div><div class="cell-secondary">{{ plan.kind === 'pppoe' ? 'Monthly' : 'Hotspot' }}{{ plan.retired_at ? ' · retired' : '' }}</div></td>
               <td>{{ describe(plan) }}<div v-if="plan.kind === 'pppoe'" class="cell-secondary">{{ plan.grace_days }} grace day(s)</div></td>
               <td>{{ formatKes(plan.price_minor) }}</td>
               <td>{{ speed(plan.down_kbps, plan.up_kbps) }}</td>
               <td>{{ plan.data_cap_mb ? `${plan.data_cap_mb.toLocaleString('en-KE')} MB, then ${speed(plan.fup_down_kbps ?? 0, plan.fup_up_kbps ?? 0)}` : 'None' }}</td>
+              <td>
+                <template v-if="plan.kind === 'hotspot'">{{ sales[plan.id]?.passes_sold ?? 0 }}<div v-if="sales[plan.id]?.last_sold_at" class="cell-secondary">last {{ formatTime(sales[plan.id]!.last_sold_at!) }}</div></template>
+                <span v-else class="cell-secondary">n/a</span>
+              </td>
               <td v-if="canManage">
                 <div v-if="!plan.retired_at" class="actions">
                   <button class="btn btn-outline btn-sm" type="button" :disabled="busy" @click="openEdit(plan)">Edit</button>
@@ -263,4 +340,5 @@ onUnmounted(() => { generation++ })
 .actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 .stack { display: flex; flex-direction: column; gap: 16px; }
 .check { display: flex; gap: 8px; align-items: center; }
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 </style>

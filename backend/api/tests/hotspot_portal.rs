@@ -351,3 +351,222 @@ async fn bad_orders_are_refused_and_one_phone_cannot_flood_prompts() {
     .await;
     assert_eq!(other.status, StatusCode::CREATED);
 }
+
+async fn paid_order(app: &TestApp, base: &str, plan: Uuid, phone: &str) {
+    let created = public(
+        app,
+        Method::POST,
+        &format!("{base}/orders"),
+        Some(order(plan, phone, &unique("sale-key"))),
+    )
+    .await;
+    assert_eq!(created.status, StatusCode::CREATED, "{:?}", created.body);
+    let id = created.body["id"].as_str().unwrap().to_string();
+    let paid = public(
+        app,
+        Method::POST,
+        &format!("{base}/orders/{id}/mock-pay"),
+        None,
+    )
+    .await;
+    assert_eq!(paid.status, StatusCode::OK, "{:?}", paid.body);
+}
+
+#[tokio::test]
+async fn hotspot_sales_count_only_paid_passes_in_this_isp() {
+    let Some(app) = common::setup().await else {
+        return;
+    };
+    let isp = isp(&app).await;
+    let other = isp_other(&app).await;
+    let configured = call(
+        &app,
+        Method::PUT,
+        "/api/billing/settings",
+        &isp.owner,
+        json!({"invoice_lead_days": 5, "max_prepaid_periods": 12,
+            "finance_adjust_limit_minor": 0, "auto_suspend_days": null,
+            "time_zone": "Africa/Nairobi", "tax_mode": "exclusive", "tax_rate_bp": 1600,
+            "tax_name": "VAT", "tax_registration": ""}),
+    )
+    .await;
+    assert_eq!(configured.status, StatusCode::OK, "{:?}", configured.body);
+    enable_services(&app, &isp).await;
+    let busy = plan(&app, &isp, "hotspot", 10_000).await;
+    let quiet = plan(&app, &isp, "hotspot", 20_000).await;
+    let slug = open_hotspot(&app, &isp).await;
+    let base = format!("/api/public/portal/{slug}");
+
+    paid_order(&app, &base, busy, "0712 000 001").await;
+    paid_order(&app, &base, busy, "0712 000 002").await;
+    // A pending order is not a sale.
+    let pending = public(
+        &app,
+        Method::POST,
+        &format!("{base}/orders"),
+        Some(order(quiet, "0712 000 003", &unique("pending-key"))),
+    )
+    .await;
+    assert_eq!(pending.status, StatusCode::CREATED, "{:?}", pending.body);
+
+    let sales = app.get("/api/plans/hotspot-sales", &isp.viewer).await;
+    assert_eq!(sales.status, StatusCode::OK, "{:?}", sales.body);
+    let rows = sales.body.as_array().unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["plan_id"], busy.to_string());
+    assert_eq!(rows[0]["passes_sold"], 2);
+
+    // Another ISP sees nothing of it, and the window is bounded.
+    let theirs = app.get("/api/plans/hotspot-sales", &other.admin).await;
+    assert_eq!(theirs.status, StatusCode::OK);
+    assert!(theirs.body.as_array().unwrap().is_empty());
+    for days in ["0", "366"] {
+        let refused = app
+            .get(&format!("/api/plans/hotspot-sales?days={days}"), &isp.admin)
+            .await;
+        assert_eq!(refused.status, StatusCode::BAD_REQUEST, "days={days}");
+    }
+}
+
+async fn isp_other(app: &TestApp) -> Isp {
+    isp(app).await
+}
+
+#[tokio::test]
+async fn batch_speed_is_all_or_nothing_and_stays_inside_one_isp() {
+    let Some(app) = common::setup().await else {
+        return;
+    };
+    let isp = isp(&app).await;
+    let other = isp_other(&app).await;
+    enable_services(&app, &isp).await;
+    enable_services(&app, &other).await;
+    let a = plan(&app, &isp, "hotspot", 10_000).await;
+    let b = plan(&app, &isp, "hotspot", 20_000).await;
+    // A capped plan whose reduced speed is 500 kbps: new speeds below that are invalid.
+    let capped = call(
+        &app,
+        Method::POST,
+        "/api/plans",
+        &isp.admin,
+        json!({"kind": "hotspot", "terms": {"name": unique("Capped"), "price_minor": 5_000,
+            "duration_minutes": 60, "down_kbps": 5000, "up_kbps": 2000,
+            "data_cap_mb": 1000, "fup_down_kbps": 500, "fup_up_kbps": 200}}),
+    )
+    .await;
+    assert_eq!(capped.status, StatusCode::CREATED, "{:?}", capped.body);
+    let c: Uuid = capped.body["id"].as_str().unwrap().parse().unwrap();
+    let foreign = plan(&app, &other, "hotspot", 10_000).await;
+
+    let list = app.get("/api/plans", &isp.admin).await;
+    let revision = |id: Uuid| {
+        list.body
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["id"] == id.to_string())
+            .unwrap()["revision"]
+            .as_i64()
+            .unwrap()
+    };
+    let item = |id: Uuid| json!({"id": id, "revision": revision(id)});
+
+    // One invalid plan in the batch rejects everything.
+    let rejected = call(
+        &app,
+        Method::POST,
+        "/api/plans/batch-speed",
+        &isp.admin,
+        json!({"items": [item(a), item(c)], "down_kbps": 400, "up_kbps": 300}),
+    )
+    .await;
+    assert_eq!(
+        rejected.status,
+        StatusCode::BAD_REQUEST,
+        "{:?}",
+        rejected.body
+    );
+    let unchanged = app.get("/api/plans", &isp.admin).await;
+    let before = unchanged
+        .body
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["id"] == a.to_string())
+        .unwrap();
+    assert_eq!(before["down_kbps"], 5000);
+    assert_eq!(before["revision"], revision(a));
+
+    // Staff without plan rights cannot change speeds.
+    for cookie in [&isp.support, &isp.viewer] {
+        let denied = call(
+            &app,
+            Method::POST,
+            "/api/plans/batch-speed",
+            cookie,
+            json!({"items": [item(a)], "down_kbps": 8000, "up_kbps": 3000}),
+        )
+        .await;
+        assert_eq!(denied.status, StatusCode::FORBIDDEN, "{:?}", denied.body);
+    }
+
+    // Duplicates, empty and another ISP's plan are refused.
+    let duplicate = call(
+        &app,
+        Method::POST,
+        "/api/plans/batch-speed",
+        &isp.admin,
+        json!({"items": [item(a), item(a)], "down_kbps": 8000, "up_kbps": 3000}),
+    )
+    .await;
+    assert_eq!(duplicate.status, StatusCode::BAD_REQUEST);
+    let empty = call(
+        &app,
+        Method::POST,
+        "/api/plans/batch-speed",
+        &isp.admin,
+        json!({"items": [], "down_kbps": 8000, "up_kbps": 3000}),
+    )
+    .await;
+    assert_eq!(empty.status, StatusCode::BAD_REQUEST);
+    let across = call(
+        &app,
+        Method::POST,
+        "/api/plans/batch-speed",
+        &isp.admin,
+        json!({"items": [item(a), {"id": foreign, "revision": 1}],
+            "down_kbps": 8000, "up_kbps": 3000}),
+    )
+    .await;
+    assert_eq!(across.status, StatusCode::NOT_FOUND, "{:?}", across.body);
+
+    // A valid batch updates every plan and bumps each revision once.
+    let applied = call(
+        &app,
+        Method::POST,
+        "/api/plans/batch-speed",
+        &isp.admin,
+        json!({"items": [item(a), item(b)], "down_kbps": 8000, "up_kbps": 3000}),
+    )
+    .await;
+    assert_eq!(applied.status, StatusCode::OK, "{:?}", applied.body);
+    let rows = applied.body.as_array().unwrap();
+    assert_eq!(rows.len(), 2);
+    for row in rows {
+        assert_eq!(row["down_kbps"], 8000);
+        assert_eq!(row["up_kbps"], 3000);
+    }
+    // The old revisions are now stale.
+    let stale = call(
+        &app,
+        Method::POST,
+        "/api/plans/batch-speed",
+        &isp.admin,
+        json!({"items": [{"id": a, "revision": 1}], "down_kbps": 9000, "up_kbps": 3000}),
+    )
+    .await;
+    assert_eq!(stale.status, StatusCode::CONFLICT, "{:?}", stale.body);
+    // The other ISP's plan was never touched.
+    let theirs = app.get("/api/plans", &other.admin).await;
+    assert_eq!(theirs.body[0]["down_kbps"], 5000);
+}
