@@ -425,18 +425,16 @@ pub async fn approve_void(
             (unused, short)
         }
         _ => {
-            // Only unused rows are visible to the lock above, so count the rest.
+            // Skipped means used or expired, not earlier voids; they are not visible to the lock.
             let total: i64 = sqlx::query_scalar(
-                "SELECT count(*) FROM isp.vouchers WHERE tenant_id = $1 AND batch_id = $2",
+                "SELECT count(*) FROM isp.vouchers WHERE tenant_id = $1 AND batch_id = $2 \
+                    AND state IN ('redeemed', 'expired')",
             )
             .bind(tenant_id)
             .bind(request.batch_id)
             .fetch_one(&mut *tx)
             .await?;
-            let short = usize::try_from(total)
-                .unwrap_or(0)
-                .saturating_sub(unused.len());
-            (unused, short)
+            (unused, usize::try_from(total).unwrap_or(0))
         }
     };
     if request.on_conflict == "fail" && skipped > 0 {
