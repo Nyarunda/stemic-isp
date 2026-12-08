@@ -31,7 +31,17 @@ pub struct SmsSettings {
     pub receipts_enabled: bool,
     pub passes_enabled: bool,
     pub daily_cap: i32,
+    pub invoice_due_enabled: bool,
+    pub invoice_overdue_enabled: bool,
+    pub expiry_enabled: bool,
+    pub due_days_before: i32,
+    pub overdue_days_after: i32,
+    pub expiry_days_before: i32,
 }
+
+const SETTINGS_COLS: &str = "enabled, brand, sender_id, receipts_enabled, passes_enabled, \
+    daily_cap, invoice_due_enabled, invoice_overdue_enabled, expiry_enabled, \
+    due_days_before, overdue_days_after, expiry_days_before";
 
 #[derive(Serialize)]
 pub struct SmsOverview {
@@ -51,10 +61,9 @@ pub async fn get_settings(
 ) -> ApiResult<Json<SmsOverview>> {
     let tenant = ctx.require_tenant(Permission::TenantRead)?;
     let mut tx = db::begin_scoped(&state.pool, &ctx.tenant_scope(tenant)).await?;
-    let settings = sqlx::query_as::<_, SmsSettings>(
-        "SELECT enabled, brand, sender_id, receipts_enabled, passes_enabled, daily_cap \
-           FROM isp.sms_settings WHERE tenant_id = $1",
-    )
+    let settings = sqlx::query_as::<_, SmsSettings>(&format!(
+        "SELECT {SETTINGS_COLS} FROM isp.sms_settings WHERE tenant_id = $1"
+    ))
     .bind(tenant.tenant_id)
     .fetch_optional(&mut *tx)
     .await?;
@@ -95,6 +104,20 @@ pub struct PutSettings {
     pub receipts_enabled: bool,
     pub passes_enabled: bool,
     pub daily_cap: i32,
+    /// The reminder switches and lead times are optional: left out, they keep
+    /// their current value (off, and 3 days, for a new ISP).
+    #[serde(default)]
+    pub invoice_due_enabled: Option<bool>,
+    #[serde(default)]
+    pub invoice_overdue_enabled: Option<bool>,
+    #[serde(default)]
+    pub expiry_enabled: Option<bool>,
+    #[serde(default)]
+    pub due_days_before: Option<i32>,
+    #[serde(default)]
+    pub overdue_days_after: Option<i32>,
+    #[serde(default)]
+    pub expiry_days_before: Option<i32>,
 }
 
 pub async fn put_settings(
@@ -127,6 +150,13 @@ pub async fn put_settings(
     if !(1..=5000).contains(&request.daily_cap) {
         return Err(bad("daily limit must be 1 to 5000"));
     }
+    let in_range = |value: Option<i32>, max: i32| value.is_none_or(|v| (1..=max).contains(&v));
+    if !in_range(request.due_days_before, 14)
+        || !in_range(request.overdue_days_after, 30)
+        || !in_range(request.expiry_days_before, 14)
+    {
+        return Err(bad("reminder days must be 1 to 14 (30 for overdue)"));
+    }
     let mut tx = db::begin_scoped(&state.pool, &ctx.tenant_scope(tenant)).await?;
     auth::revalidate_tenant_mutation(
         &mut tx,
@@ -136,16 +166,24 @@ pub async fn put_settings(
         true,
     )
     .await?;
-    let saved = sqlx::query_as::<_, SmsSettings>(
+    let saved = sqlx::query_as::<_, SmsSettings>(&format!(
         "INSERT INTO isp.sms_settings (tenant_id, enabled, brand, sender_id, receipts_enabled, \
-             passes_enabled, daily_cap, updated_by) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8) \
+             passes_enabled, daily_cap, updated_by, invoice_due_enabled, invoice_overdue_enabled, \
+             expiry_enabled, due_days_before, overdue_days_after, expiry_days_before) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, coalesce($9, false), coalesce($10, false), \
+             coalesce($11, false), coalesce($12, 3), coalesce($13, 3), coalesce($14, 3)) \
          ON CONFLICT (tenant_id) DO UPDATE SET enabled = EXCLUDED.enabled, brand = EXCLUDED.brand, \
              sender_id = EXCLUDED.sender_id, receipts_enabled = EXCLUDED.receipts_enabled, \
              passes_enabled = EXCLUDED.passes_enabled, daily_cap = EXCLUDED.daily_cap, \
+             invoice_due_enabled = coalesce($9, isp.sms_settings.invoice_due_enabled), \
+             invoice_overdue_enabled = coalesce($10, isp.sms_settings.invoice_overdue_enabled), \
+             expiry_enabled = coalesce($11, isp.sms_settings.expiry_enabled), \
+             due_days_before = coalesce($12, isp.sms_settings.due_days_before), \
+             overdue_days_after = coalesce($13, isp.sms_settings.overdue_days_after), \
+             expiry_days_before = coalesce($14, isp.sms_settings.expiry_days_before), \
              updated_by = EXCLUDED.updated_by, updated_at = now() \
-         RETURNING enabled, brand, sender_id, receipts_enabled, passes_enabled, daily_cap",
-    )
+         RETURNING {SETTINGS_COLS}"
+    ))
     .bind(tenant.tenant_id)
     .bind(request.enabled)
     .bind(&brand)
@@ -154,6 +192,12 @@ pub async fn put_settings(
     .bind(request.passes_enabled)
     .bind(request.daily_cap)
     .bind(ctx.user_id)
+    .bind(request.invoice_due_enabled)
+    .bind(request.invoice_overdue_enabled)
+    .bind(request.expiry_enabled)
+    .bind(request.due_days_before)
+    .bind(request.overdue_days_after)
+    .bind(request.expiry_days_before)
     .fetch_one(&mut *tx)
     .await?;
     audit::record(
@@ -164,7 +208,12 @@ pub async fn put_settings(
             .ip(meta.ip.as_deref())
             .details(json!({
                 "enabled": saved.enabled, "receipts": saved.receipts_enabled,
-                "passes": saved.passes_enabled, "daily_cap": saved.daily_cap
+                "passes": saved.passes_enabled, "daily_cap": saved.daily_cap,
+                "invoice_due": saved.invoice_due_enabled,
+                "invoice_overdue": saved.invoice_overdue_enabled,
+                "expiry": saved.expiry_enabled,
+                "due_days": saved.due_days_before, "overdue_days": saved.overdue_days_after,
+                "expiry_days": saved.expiry_days_before
             })),
     )
     .await?;
@@ -397,10 +446,17 @@ pub async fn list_messages(
         .state
         .as_deref()
         .is_some_and(|v| !matches!(v, "queued" | "sent" | "failed" | "skipped"))
-        || filter
-            .kind
-            .as_deref()
-            .is_some_and(|v| !matches!(v, "payment_receipt" | "hotspot_pass" | "test"))
+        || filter.kind.as_deref().is_some_and(|v| {
+            !matches!(
+                v,
+                "payment_receipt"
+                    | "hotspot_pass"
+                    | "test"
+                    | "invoice_due"
+                    | "invoice_overdue"
+                    | "subscription_expiry"
+            )
+        })
         || !valid_date(&filter.from)
         || !valid_date(&filter.to)
     {
@@ -485,18 +541,23 @@ pub async fn resend_failed(
     if notice_state != "failed" {
         return Err(conflict("only a failed message can be sent again"));
     }
-    let settings: Option<(bool, bool, bool)> = sqlx::query_as(
-        "SELECT enabled, receipts_enabled, passes_enabled FROM isp.sms_settings WHERE tenant_id = $1",
+    let settings: Option<(bool, bool, bool, bool, bool, bool)> = sqlx::query_as(
+        "SELECT enabled, receipts_enabled, passes_enabled, invoice_due_enabled, \
+                invoice_overdue_enabled, expiry_enabled \
+           FROM isp.sms_settings WHERE tenant_id = $1",
     )
     .bind(tenant.tenant_id)
     .fetch_optional(&mut *tx)
     .await?;
-    let Some((enabled, receipts, passes)) = settings else {
+    let Some((enabled, receipts, passes, due, overdue, expiry)) = settings else {
         return Err(conflict("SMS notices are not set up for this ISP"));
     };
     let wanted = match kind.as_str() {
         "payment_receipt" => receipts,
         "hotspot_pass" => passes,
+        "invoice_due" => due,
+        "invoice_overdue" => overdue,
+        "subscription_expiry" => expiry,
         _ => true,
     };
     if !enabled || !wanted {

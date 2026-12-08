@@ -379,6 +379,7 @@ def browser_tests(playwright, state):
             ("Billing settings", "/billing/settings", "h1"),
             ("Portal settings", "/portal-settings", "h1"),
             ("Agents and vouchers", "/agents", "h1"),
+            ("SMS notices", "/sms", "h1"),
             ("Routers", "/routers", "h1"),
             ("Staff and roles", "/users", "h1"),
             ("Audit log", "/audit", "h1"),
@@ -456,6 +457,23 @@ def browser_tests(playwright, state):
 
         run(page, "Agents and vouchers", viewport, "create a batch and see the codes once",
             "Agents; Open Ruaka Kiosk; set 3; Create batch.", agents_screen)
+
+        def sms_reminders():
+            open_page(page, "/sms", "#sms-due-days")
+            page.fill("#sms-brand", "OxyWiFi")
+            page.get_by_label("Invoice due soon").check()
+            page.fill("#sms-due-days", "5")
+            page.get_by_role("button", name="Save reminders").click()
+            page.wait_for_selector("text=Settings saved.", timeout=15000)
+            page.reload()
+            page.wait_for_selector("#sms-due-days", timeout=15000)
+            expect(page.input_value("#sms-due-days") == "5", "reminder days were not saved")
+            expect(page.get_by_label("Invoice due soon").is_checked(), "reminder switch was not saved")
+            no_overflow(page)
+            snap(page, viewport, "sms-reminders")
+
+        run(page, "SMS notices", viewport, "turn on invoice reminders and keep the choice",
+            "Open SMS notices; tick Invoice due soon; set 5 days; Save reminders; reload.", sms_reminders)
 
         def router_forms():
             secret = ROUTER_SECRET_2 if viewport == "phone" else "e2e-only router secret 5518"

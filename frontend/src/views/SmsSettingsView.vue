@@ -3,7 +3,11 @@ import { computed, onMounted, reactive, ref } from 'vue'
 import { ApiError, api } from '../api'
 import { can } from '../session'
 
-interface Settings { enabled: boolean; brand: string; sender_id: string | null; receipts_enabled: boolean; passes_enabled: boolean; daily_cap: number }
+interface Settings {
+  enabled: boolean; brand: string; sender_id: string | null; receipts_enabled: boolean; passes_enabled: boolean; daily_cap: number
+  invoice_due_enabled: boolean; invoice_overdue_enabled: boolean; expiry_enabled: boolean
+  due_days_before: number; overdue_days_after: number; expiry_days_before: number
+}
 interface Overview {
   platform_enabled: boolean; settings: Settings | null; provider_configured: boolean
   sent_today: number; sent_this_month: number; queued: number; failed_30_days: number
@@ -13,7 +17,11 @@ interface Message { id: string; kind: string; phone: string; state: string; atte
 const messages = ref<Message[]>([])
 const filter = reactive({ state: '', kind: '', from: '', to: '' })
 const canResend = computed(() => can('customers.manage'))
-const kindLabel = (k: string) => (k === 'payment_receipt' ? 'Payment receipt' : k === 'hotspot_pass' ? 'Hotspot pass' : 'Test')
+const kindLabels: Record<string, string> = {
+  payment_receipt: 'Payment receipt', hotspot_pass: 'Hotspot pass', test: 'Test',
+  invoice_due: 'Invoice due', invoice_overdue: 'Invoice overdue', subscription_expiry: 'Plan expiry',
+}
+const kindLabel = (k: string) => kindLabels[k] ?? k
 const stateLabel = (s: string) => ({ queued: 'Pending', sent: 'Sent', failed: 'Failed', skipped: 'Not sent' } as Record<string, string>)[s] ?? s
 const reasons: Record<string, string> = {
   provider: 'The provider did not confirm delivery',
@@ -24,6 +32,10 @@ const reasons: Record<string, string> = {
   platform_off: 'SMS was off on the platform',
   no_settings: 'SMS was not set up',
   database: 'Temporary system error',
+  not_needed: 'Paid or renewed before it was sent',
+  opted_out: 'Number opted out',
+  stale: 'Too old to be useful',
+  quiet_hours: 'Waiting for daytime (8am to 8pm)',
 }
 const reason = (m: Message) => (m.last_error ? reasons[m.last_error] ?? 'Not sent' : '-')
 const overview = ref<Overview | null>(null)
@@ -31,7 +43,11 @@ const busy = ref(false)
 const error = ref('')
 const notice = ref('')
 const canManage = computed(() => can('tenant.manage'))
-const form = reactive({ enabled: false, brand: '', sender_id: '', receipts_enabled: true, passes_enabled: true, daily_cap: 200 })
+const form = reactive({
+  enabled: false, brand: '', sender_id: '', receipts_enabled: true, passes_enabled: true, daily_cap: 200,
+  invoice_due_enabled: false, invoice_overdue_enabled: false, expiry_enabled: false,
+  due_days_before: 3, overdue_days_after: 3, expiry_days_before: 3,
+})
 const provider = reactive({ username: '', api_key: '' })
 const testPhone = ref('')
 const optPhone = ref('')
@@ -124,6 +140,22 @@ onMounted(load)
       </div>
     </form>
 
+    <form class="card" @submit.prevent="save">
+      <div class="card-header">
+        <h2>Reminders</h2>
+        <p class="description">Sent between 8am and 8pm, once per invoice or expiry date, and not sent if the customer has paid or renewed by then. They use up to 80% of the daily limit.</p>
+      </div>
+      <div class="card-content form-grid">
+        <label class="check"><input v-model="form.invoice_due_enabled" type="checkbox" :disabled="!canManage" /> Invoice due soon</label>
+        <div class="field"><label for="sms-due-days">Days before the due date</label><input id="sms-due-days" v-model.number="form.due_days_before" class="input" type="number" min="1" max="14" :disabled="!canManage" /></div>
+        <label class="check"><input v-model="form.invoice_overdue_enabled" type="checkbox" :disabled="!canManage" /> Invoice overdue</label>
+        <div class="field"><label for="sms-overdue-days">Days after the due date</label><input id="sms-overdue-days" v-model.number="form.overdue_days_after" class="input" type="number" min="1" max="30" :disabled="!canManage" /></div>
+        <label class="check"><input v-model="form.expiry_enabled" type="checkbox" :disabled="!canManage" /> Plan about to end</label>
+        <div class="field"><label for="sms-expiry-days">Days before the plan ends</label><input id="sms-expiry-days" v-model.number="form.expiry_days_before" class="input" type="number" min="1" max="14" :disabled="!canManage" /></div>
+        <div v-if="canManage" class="actions"><button class="btn" type="submit" :disabled="busy">Save reminders</button></div>
+      </div>
+    </form>
+
     <form v-if="canManage" class="card" @submit.prevent="saveProvider">
       <div class="card-header">
         <h2>Your SMS provider</h2>
@@ -154,7 +186,7 @@ onMounted(load)
             </select></div>
           <div class="field"><label for="f-kind">Type</label>
             <select id="f-kind" v-model="filter.kind" class="input">
-              <option value="">All</option><option value="payment_receipt">Payment receipt</option><option value="hotspot_pass">Hotspot pass</option><option value="test">Test</option>
+              <option value="">All</option><option value="payment_receipt">Payment receipt</option><option value="hotspot_pass">Hotspot pass</option><option value="invoice_due">Invoice due</option><option value="invoice_overdue">Invoice overdue</option><option value="subscription_expiry">Plan expiry</option><option value="test">Test</option>
             </select></div>
           <div class="field"><label for="f-from">From</label><input id="f-from" v-model="filter.from" class="input" type="date" /></div>
           <div class="field"><label for="f-to">To</label><input id="f-to" v-model="filter.to" class="input" type="date" /></div>

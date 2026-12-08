@@ -29,6 +29,9 @@ pub enum Kind {
     PaymentReceipt,
     HotspotPass,
     Test,
+    InvoiceDue,
+    InvoiceOverdue,
+    SubscriptionExpiry,
 }
 
 impl Kind {
@@ -37,7 +40,67 @@ impl Kind {
             Kind::PaymentReceipt => "payment_receipt",
             Kind::HotspotPass => "hotspot_pass",
             Kind::Test => "test",
+            Kind::InvoiceDue => "invoice_due",
+            Kind::InvoiceOverdue => "invoice_overdue",
+            Kind::SubscriptionExpiry => "subscription_expiry",
         }
+    }
+
+    pub fn from_key(key: &str) -> Option<Kind> {
+        Some(match key {
+            "payment_receipt" => Kind::PaymentReceipt,
+            "hotspot_pass" => Kind::HotspotPass,
+            "test" => Kind::Test,
+            "invoice_due" => Kind::InvoiceDue,
+            "invoice_overdue" => Kind::InvoiceOverdue,
+            "subscription_expiry" => Kind::SubscriptionExpiry,
+            _ => return None,
+        })
+    }
+
+    /// Reminders are scheduled, not triggered by a payment: they wait out the
+    /// night, stay under part of the daily limit and are re-checked when sent.
+    pub fn is_reminder(self) -> bool {
+        matches!(
+            self,
+            Kind::InvoiceDue | Kind::InvoiceOverdue | Kind::SubscriptionExpiry
+        )
+    }
+}
+
+/// One ISP's SMS settings, as the scan and the sender read them.
+#[derive(sqlx::FromRow)]
+struct Row {
+    brand: String,
+    enabled: bool,
+    sender_id: Option<String>,
+    daily_cap: i32,
+    receipts_enabled: bool,
+    passes_enabled: bool,
+    invoice_due_enabled: bool,
+    invoice_overdue_enabled: bool,
+    expiry_enabled: bool,
+    due_days_before: i32,
+    overdue_days_after: i32,
+    expiry_days_before: i32,
+}
+
+const ROW_SQL: &str = "SELECT brand, enabled, sender_id, daily_cap, receipts_enabled, \
+    passes_enabled, invoice_due_enabled, invoice_overdue_enabled, expiry_enabled, \
+    due_days_before, overdue_days_after, expiry_days_before \
+    FROM isp.sms_settings WHERE tenant_id = $1";
+
+impl Row {
+    fn allows(&self, kind: Kind) -> bool {
+        self.enabled
+            && match kind {
+                Kind::PaymentReceipt => self.receipts_enabled,
+                Kind::HotspotPass => self.passes_enabled,
+                Kind::Test => true,
+                Kind::InvoiceDue => self.invoice_due_enabled,
+                Kind::InvoiceOverdue => self.invoice_overdue_enabled,
+                Kind::SubscriptionExpiry => self.expiry_enabled,
+            }
     }
 }
 
@@ -159,25 +222,18 @@ async fn enqueue_inner(
     event_ref: &str,
     phone: &str,
     text: impl FnOnce(&str) -> String,
-) -> Result<(), sqlx::Error> {
-    let settings: Option<(String, bool, bool, bool)> = sqlx::query_as(
-        "SELECT brand, enabled, receipts_enabled, passes_enabled \
-           FROM isp.sms_settings WHERE tenant_id = $1",
-    )
-    .bind(tenant)
-    .fetch_optional(&mut *conn)
-    .await?;
-    let Some((brand, enabled, receipts, passes)) = settings else {
-        return Ok(());
+) -> Result<bool, sqlx::Error> {
+    let settings: Option<Row> = sqlx::query_as(ROW_SQL)
+        .bind(tenant)
+        .fetch_optional(&mut *conn)
+        .await?;
+    let Some(settings) = settings else {
+        return Ok(false);
     };
-    let wanted = match kind {
-        Kind::PaymentReceipt => receipts,
-        Kind::HotspotPass => passes,
-        Kind::Test => true,
-    };
-    if !enabled || !wanted {
-        return Ok(());
+    if !settings.allows(kind) {
+        return Ok(false);
     }
+    let brand = settings.brand;
     let opted_out: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM isp.sms_opt_outs WHERE tenant_id = $1 AND phone = $2)",
     )
@@ -186,13 +242,13 @@ async fn enqueue_inner(
     .fetch_one(&mut *conn)
     .await?;
     if opted_out && kind != Kind::Test {
-        return Ok(());
+        return Ok(false);
     }
     let body = text(&brand);
     if !sms::valid_text(&body) {
-        return Ok(());
+        return Ok(false);
     }
-    sqlx::query(
+    let inserted = sqlx::query(
         "INSERT INTO isp.sms_notices (tenant_id, kind, event_ref, phone, body) \
          VALUES ($1, $2, $3, $4, $5) ON CONFLICT (tenant_id, kind, event_ref) DO NOTHING",
     )
@@ -202,8 +258,9 @@ async fn enqueue_inner(
     .bind(phone)
     .bind(body)
     .execute(&mut *conn)
-    .await?;
-    Ok(())
+    .await?
+    .rows_affected();
+    Ok(inserted > 0)
 }
 
 /// A receipt for a payment just recorded on `customer_id`.
@@ -309,14 +366,22 @@ pub struct Report {
 struct Due {
     tenant_id: Uuid,
     id: Uuid,
+    kind: String,
+    event_ref: String,
     phone: String,
     body: String,
     attempts: i32,
+    age_secs: i64,
 }
 
 /// One bounded pass: claim due notices (leasing each for five minutes, so a
 /// crashed worker's notices are tried again later), send them, record results.
 pub async fn run_once(state: &AppState) -> Result<Report, sqlx::Error> {
+    run_once_at(state, OffsetDateTime::now_utc()).await
+}
+
+/// As `run_once`, with the clock given (the night hold for reminders uses it).
+pub async fn run_once_at(state: &AppState, now: OffsetDateTime) -> Result<Report, sqlx::Error> {
     let mut report = Report::default();
     if !state.sms.enabled() {
         return Ok(report);
@@ -330,7 +395,8 @@ pub async fn run_once(state: &AppState) -> Result<Report, sqlx::Error> {
     .execute(&mut *tx)
     .await?;
     let due: Vec<Due> = sqlx::query_as(
-        "SELECT tenant_id, id, phone, body, attempts FROM isp.sms_notices \
+        "SELECT tenant_id, id, kind, event_ref, phone, body, attempts, \
+                extract(epoch from now() - created_at)::bigint AS age_secs FROM isp.sms_notices \
           WHERE state = 'queued' AND next_attempt_at <= now() AND body <> '' \
           ORDER BY next_attempt_at LIMIT $1 FOR UPDATE SKIP LOCKED",
     )
@@ -350,7 +416,7 @@ pub async fn run_once(state: &AppState) -> Result<Report, sqlx::Error> {
     }
     tx.commit().await?;
     for notice in due {
-        let outcome = send_one(state, &notice).await;
+        let outcome = send_one(state, &notice, now).await;
         record(state, &notice, outcome, &mut report).await?;
     }
     Ok(report)
@@ -360,9 +426,19 @@ enum Step {
     Sent,
     Skip(&'static str),
     Retry(&'static str),
+    /// Not now, and not a failure: try again later without using a try.
+    Defer(&'static str, i32),
 }
 
-async fn send_one(state: &AppState, notice: &Due) -> Step {
+/// Reminders go out 08:00 to 20:00 Nairobi time only.
+fn quiet_hours(now: OffsetDateTime) -> bool {
+    let hour = now
+        .to_offset(UtcOffset::from_hms(3, 0, 0).unwrap_or(UtcOffset::UTC))
+        .hour();
+    !(8..20).contains(&hour)
+}
+
+async fn send_one(state: &AppState, notice: &Due, now: OffsetDateTime) -> Step {
     let scope = Scope {
         tenant_id: Some(notice.tenant_id),
         system_worker: true,
@@ -371,18 +447,49 @@ async fn send_one(state: &AppState, notice: &Due) -> Step {
     let Ok(mut tx) = begin_scoped(&state.pool, &scope).await else {
         return Step::Retry("database");
     };
-    let settings: Option<(bool, Option<String>, i32)> = sqlx::query_as(
-        "SELECT enabled, sender_id, daily_cap FROM isp.sms_settings WHERE tenant_id = $1",
-    )
-    .bind(notice.tenant_id)
-    .fetch_optional(&mut *tx)
-    .await
-    .unwrap_or(None);
-    let Some((enabled, sender_id, cap)) = settings else {
+    let kind = Kind::from_key(&notice.kind);
+    let reminder = kind.is_some_and(Kind::is_reminder);
+    let settings: Option<Row> = sqlx::query_as(ROW_SQL)
+        .bind(notice.tenant_id)
+        .fetch_optional(&mut *tx)
+        .await
+        .unwrap_or(None);
+    let Some(settings) = settings else {
         return Step::Skip("no_settings");
     };
-    if !enabled {
+    if !settings.enabled {
         return Step::Skip("switched_off");
+    }
+    if let Some(kind) = kind {
+        if !settings.allows(kind) {
+            return Step::Skip("switched_off");
+        }
+        if reminder {
+            // A reminder that has waited two days is no longer useful.
+            if notice.age_secs > 2 * 86_400 {
+                return Step::Skip("stale");
+            }
+            if quiet_hours(now) {
+                return Step::Defer("quiet_hours", 30);
+            }
+            // Paid, voided, renewed or closed since it was queued: do not send.
+            if !reminder_still_needed(&mut tx, notice.tenant_id, kind, &notice.event_ref).await {
+                return Step::Skip("not_needed");
+            }
+        }
+        if kind != Kind::Test {
+            let opted_out: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM isp.sms_opt_outs WHERE tenant_id = $1 AND phone = $2)",
+            )
+            .bind(notice.tenant_id)
+            .bind(&notice.phone)
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap_or(true);
+            if opted_out {
+                return Step::Skip("opted_out");
+            }
+        }
     }
     let today: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM isp.sms_notices WHERE tenant_id = $1 AND state = 'sent' \
@@ -392,7 +499,13 @@ async fn send_one(state: &AppState, notice: &Due) -> Step {
     .fetch_one(&mut *tx)
     .await
     .unwrap_or(i64::MAX);
-    if today >= i64::from(cap) {
+    if reminder {
+        // Receipts and pass notices keep a fifth of the day's limit to themselves.
+        let reminder_cap = i64::from(settings.daily_cap) * 4 / 5;
+        if today >= reminder_cap.max(1) {
+            return Step::Defer("daily_cap", 60);
+        }
+    } else if today >= i64::from(settings.daily_cap) {
         return Step::Skip("daily_cap");
     }
     let credentials = load_credentials(&mut tx, state, notice.tenant_id).await;
@@ -404,7 +517,7 @@ async fn send_one(state: &AppState, notice: &Due) -> Step {
         .sms
         .send_with_credentials(
             &credentials,
-            sender_id.as_deref(),
+            settings.sender_id.as_deref(),
             &notice.phone,
             &notice.body,
         )
@@ -437,6 +550,10 @@ async fn record(
             report.failed += 1;
             ("failed", Some(code), 0)
         }
+        Step::Defer(code, minutes) => {
+            report.retried += 1;
+            ("deferred", Some(code), minutes)
+        }
         Step::Retry(code) => {
             report.retried += 1;
             (
@@ -447,10 +564,14 @@ async fn record(
         }
     };
     let mut tx = begin_scoped(&state.pool, &Scope::system_worker()).await?;
+    // A deferral stays queued and gives back the try the claim counted.
     sqlx::query(
-        "UPDATE isp.sms_notices SET state = $3, last_error = $4, \
+        "UPDATE isp.sms_notices SET \
+             state = CASE WHEN $3 = 'deferred' THEN 'queued' ELSE $3 END, last_error = $4, \
+             attempts = CASE WHEN $3 = 'deferred' THEN greatest(attempts - 1, 0) ELSE attempts END, \
              sent_at = CASE WHEN $3 = 'sent' THEN now() ELSE sent_at END, \
-             next_attempt_at = CASE WHEN $3 = 'queued' THEN now() + make_interval(mins => $5) \
+             next_attempt_at = CASE WHEN $3 IN ('queued', 'deferred') \
+                                    THEN now() + make_interval(mins => $5) \
                                     ELSE next_attempt_at END \
           WHERE tenant_id = $1 AND id = $2 AND state = 'queued'",
     )
@@ -462,6 +583,284 @@ async fn record(
     .execute(&mut *tx)
     .await?;
     tx.commit().await
+}
+
+/// Is the thing a reminder is about still true? Checked again when it is sent:
+/// an invoice paid or voided, a plan renewed, or a customer closed in between
+/// means there is nothing left to remind about.
+async fn reminder_still_needed(
+    conn: &mut PgConnection,
+    tenant: Uuid,
+    kind: Kind,
+    event_ref: &str,
+) -> bool {
+    let parts: Vec<&str> = event_ref.split(':').collect();
+    let id = parts.get(1).and_then(|p| Uuid::parse_str(p).ok());
+    let Some(id) = id else {
+        return false;
+    };
+    let result = match kind {
+        Kind::InvoiceDue | Kind::InvoiceOverdue => {
+            sqlx::query_scalar::<_, bool>(&format!(
+                "SELECT EXISTS(SELECT 1 FROM isp.invoices i \
+                   JOIN isp.customers c ON c.tenant_id = i.tenant_id AND c.id = i.customer_id \
+                   JOIN isp.subscriptions s ON s.tenant_id = i.tenant_id AND s.id = i.subscription_id \
+                  WHERE i.tenant_id = $1 AND i.id = $2 AND i.voided_at IS NULL \
+                    AND c.closed_at IS NULL AND s.status = 'active' AND {NOT_SETTLED})"
+            ))
+            .bind(tenant)
+            .bind(id)
+            .fetch_one(&mut *conn)
+            .await
+        }
+        Kind::SubscriptionExpiry => {
+            let Some(epoch) = parts.get(2).and_then(|p| p.parse::<i64>().ok()) else {
+                return false;
+            };
+            sqlx::query_scalar::<_, bool>(&format!(
+                "SELECT EXISTS(SELECT 1 FROM isp.subscriptions s \
+                   JOIN isp.customers c ON c.tenant_id = s.tenant_id AND c.id = s.customer_id \
+                   CROSS JOIN LATERAL ({COVER}) cov \
+                  WHERE s.tenant_id = $1 AND s.id = $2 AND s.status = 'active' \
+                    AND c.closed_at IS NULL AND cov.ends IS NOT NULL \
+                    AND extract(epoch from cov.ends)::bigint <= $3)"
+            ))
+            .bind(tenant)
+            .bind(id)
+            .bind(epoch)
+            .fetch_one(&mut *conn)
+            .await
+        }
+        _ => Ok(true),
+    };
+    result.unwrap_or(false)
+}
+
+/// The invoice has no settlement that is still standing (a reversed one does not count).
+const NOT_SETTLED: &str = "NOT EXISTS (SELECT 1 FROM isp.invoice_settlements st \
+    WHERE st.tenant_id = i.tenant_id AND st.invoice_id = i.id \
+      AND NOT EXISTS (SELECT 1 FROM isp.settlement_reversals r \
+           WHERE r.tenant_id = st.tenant_id AND r.settlement_id = st.id))";
+
+/// The end of the latest paid period of subscription `s` (reversed ones ignored).
+const COVER: &str = "SELECT max(p.ends_at) AS ends FROM isp.subscription_periods p \
+    WHERE p.tenant_id = s.tenant_id AND p.subscription_id = s.id \
+      AND NOT EXISTS (SELECT 1 FROM isp.settlement_reversals r \
+           WHERE r.tenant_id = p.tenant_id AND r.settlement_id = p.settlement_id)";
+
+const KENYAN: &str = "'^\\+254[17][0-9]{8}$'";
+const SCAN_LIMIT: i64 = 200;
+
+#[derive(sqlx::FromRow)]
+struct TenantRow {
+    tenant_id: Uuid,
+    #[sqlx(flatten)]
+    row: Row,
+}
+
+#[derive(sqlx::FromRow)]
+struct Candidate {
+    id: Uuid,
+    number: Option<String>,
+    amount_minor: Option<i64>,
+    at_epoch: i64,
+    phone: String,
+}
+
+fn date_at(epoch: i64) -> String {
+    OffsetDateTime::from_unix_timestamp(epoch)
+        .map(short_date)
+        .unwrap_or_default()
+}
+
+pub fn invoice_due_text(brand: &str, number: &str, amount_minor: i64, due_epoch: i64) -> String {
+    format!(
+        "{brand}: invoice {number} for {} is due on {}. Please pay to stay connected.",
+        kes(amount_minor),
+        date_at(due_epoch)
+    )
+}
+
+pub fn invoice_overdue_text(
+    brand: &str,
+    number: &str,
+    amount_minor: i64,
+    due_epoch: i64,
+) -> String {
+    format!(
+        "{brand}: invoice {number} for {} was due on {}. Please pay to avoid disconnection.",
+        kes(amount_minor),
+        date_at(due_epoch)
+    )
+}
+
+pub fn expiry_text(brand: &str, ends_epoch: i64) -> String {
+    format!(
+        "{brand}: your internet plan ends on {}. Renew to stay connected.",
+        date_at(ends_epoch)
+    )
+}
+
+/// Queues reminders for every ISP that has them on. Safe to run as often as you
+/// like: each invoice and each expiry date is queued once (the unique event
+/// reference), a number gets at most one reminder in 20 hours, and nothing is
+/// queued for a paid or voided invoice, a renewed plan, a closed customer, an
+/// opted-out number or a category that is switched off. Returns how many were queued.
+pub async fn queue_reminders_at(
+    state: &AppState,
+    now: OffsetDateTime,
+) -> Result<usize, sqlx::Error> {
+    if !state.sms.enabled() {
+        return Ok(0);
+    }
+    let mut tx = begin_scoped(&state.pool, &Scope::system_worker()).await?;
+    let tenants: Vec<TenantRow> = sqlx::query_as(
+        "SELECT tenant_id, brand, enabled, sender_id, daily_cap, receipts_enabled, \
+                passes_enabled, invoice_due_enabled, invoice_overdue_enabled, expiry_enabled, \
+                due_days_before, overdue_days_after, expiry_days_before \
+           FROM isp.sms_settings \
+          WHERE enabled AND (invoice_due_enabled OR invoice_overdue_enabled OR expiry_enabled) \
+          ORDER BY tenant_id LIMIT 500",
+    )
+    .fetch_all(&mut *tx)
+    .await?;
+    tx.rollback().await?;
+    let at = now.unix_timestamp();
+    let mut queued = 0;
+    for tenant in tenants {
+        let mut tx = begin_scoped(
+            &state.pool,
+            &Scope {
+                tenant_id: Some(tenant.tenant_id),
+                ..Scope::default()
+            },
+        )
+        .await?;
+        let mut phones: std::collections::HashSet<String> = sqlx::query_scalar(
+            "SELECT DISTINCT phone FROM isp.sms_notices WHERE tenant_id = $1 \
+                AND kind IN ('invoice_due', 'invoice_overdue', 'subscription_expiry') \
+                AND created_at > to_timestamp($2::bigint::float8) - interval '20 hours'",
+        )
+        .bind(tenant.tenant_id)
+        .bind(at)
+        .fetch_all(&mut *tx)
+        .await?
+        .into_iter()
+        .collect();
+        let row = &tenant.row;
+        let invoice_sql = |window: &str| {
+            format!(
+                "SELECT i.id, i.invoice_number AS number, i.gross_minor AS amount_minor, \
+                        extract(epoch from i.due_at)::bigint AS at_epoch, c.phone \
+                   FROM isp.invoices i \
+                   JOIN isp.customers c ON c.tenant_id = i.tenant_id AND c.id = i.customer_id \
+                   JOIN isp.subscriptions s ON s.tenant_id = i.tenant_id AND s.id = i.subscription_id \
+                  WHERE i.tenant_id = $1 AND i.voided_at IS NULL AND c.closed_at IS NULL \
+                    AND c.phone ~ {KENYAN} AND s.status = 'active' AND {window} AND {NOT_SETTLED} \
+                  ORDER BY i.due_at, i.id LIMIT {SCAN_LIMIT}"
+            )
+        };
+        if row.invoice_due_enabled {
+            let found: Vec<Candidate> = sqlx::query_as(&invoice_sql(
+                "i.due_at > to_timestamp($2::bigint::float8) \
+                 AND i.due_at <= to_timestamp($2::bigint::float8) + make_interval(days => $3)",
+            ))
+            .bind(tenant.tenant_id)
+            .bind(at)
+            .bind(row.due_days_before)
+            .fetch_all(&mut *tx)
+            .await?;
+            for c in found {
+                if !phones.insert(c.phone.clone()) {
+                    continue;
+                }
+                let (number, amount) = (c.number.unwrap_or_default(), c.amount_minor.unwrap_or(0));
+                if enqueue_inner(
+                    &mut tx,
+                    tenant.tenant_id,
+                    Kind::InvoiceDue,
+                    &format!("inv:{}:due", c.id),
+                    &c.phone,
+                    |brand| invoice_due_text(brand, &number, amount, c.at_epoch),
+                )
+                .await?
+                {
+                    queued += 1;
+                }
+            }
+        }
+        if row.invoice_overdue_enabled {
+            let found: Vec<Candidate> = sqlx::query_as(&invoice_sql(
+                "i.due_at <= to_timestamp($2::bigint::float8) - make_interval(days => $3) \
+                 AND i.due_at > to_timestamp($2::bigint::float8) - interval '60 days'",
+            ))
+            .bind(tenant.tenant_id)
+            .bind(at)
+            .bind(row.overdue_days_after)
+            .fetch_all(&mut *tx)
+            .await?;
+            for c in found {
+                if !phones.insert(c.phone.clone()) {
+                    continue;
+                }
+                let (number, amount) = (c.number.unwrap_or_default(), c.amount_minor.unwrap_or(0));
+                if enqueue_inner(
+                    &mut tx,
+                    tenant.tenant_id,
+                    Kind::InvoiceOverdue,
+                    &format!("inv:{}:overdue", c.id),
+                    &c.phone,
+                    |brand| invoice_overdue_text(brand, &number, amount, c.at_epoch),
+                )
+                .await?
+                {
+                    queued += 1;
+                }
+            }
+        }
+        if row.expiry_enabled {
+            let found: Vec<Candidate> = sqlx::query_as(&format!(
+                "SELECT s.id, NULL::text AS number, NULL::bigint AS amount_minor, \
+                        extract(epoch from cov.ends)::bigint AS at_epoch, c.phone \
+                   FROM isp.subscriptions s \
+                   JOIN isp.customers c ON c.tenant_id = s.tenant_id AND c.id = s.customer_id \
+                   CROSS JOIN LATERAL ({COVER}) cov \
+                  WHERE s.tenant_id = $1 AND s.status = 'active' AND c.status = 'active' \
+                    AND c.closed_at IS NULL AND c.phone ~ {KENYAN} \
+                    AND cov.ends > to_timestamp($2::bigint::float8) \
+                    AND cov.ends <= to_timestamp($2::bigint::float8) + make_interval(days => $3) \
+                  ORDER BY cov.ends, s.id LIMIT {SCAN_LIMIT}"
+            ))
+            .bind(tenant.tenant_id)
+            .bind(at)
+            .bind(row.expiry_days_before)
+            .fetch_all(&mut *tx)
+            .await?;
+            for c in found {
+                if !phones.insert(c.phone.clone()) {
+                    continue;
+                }
+                if enqueue_inner(
+                    &mut tx,
+                    tenant.tenant_id,
+                    Kind::SubscriptionExpiry,
+                    &format!("sub:{}:{}", c.id, c.at_epoch),
+                    &c.phone,
+                    |brand| expiry_text(brand, c.at_epoch),
+                )
+                .await?
+                {
+                    queued += 1;
+                }
+            }
+        }
+        tx.commit().await?;
+    }
+    Ok(queued)
+}
+
+pub async fn queue_reminders(state: &AppState) -> Result<usize, sqlx::Error> {
+    queue_reminders_at(state, OffsetDateTime::now_utc()).await
 }
 
 #[cfg(test)]
