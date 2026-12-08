@@ -973,6 +973,8 @@ async fn adaptive_scheduler_sheds_load_and_rotates_tenants_without_extending_fre
     let held = app.state.router_read_slots.try_acquire_many(6).unwrap();
     let report = scheduler.tick().await;
     assert_eq!(report.attempted_tenants, 0);
+    assert_eq!(report.rotation, 0);
+    assert_eq!(report.next_tenant_offset, 0);
     assert!(report.low_resource);
     drop(held);
 
@@ -980,10 +982,16 @@ async fn adaptive_scheduler_sheds_load_and_rotates_tenants_without_extending_fre
     assert_eq!(report.attempted_tenants, 2);
     assert_eq!(report.published, 2, "{report:?}");
     assert_eq!(fixtures[2].3.stats.commands.load(Ordering::SeqCst), 0);
+    assert_eq!(report.rotation, 0);
+    assert_eq!(report.next_tenant_offset, 2);
     let report = scheduler.tick().await;
     assert_eq!(report.attempted_tenants, 2);
     assert_eq!(report.published, 1, "{report:?}");
     assert_eq!(report.skipped, 1);
+    assert_eq!(report.rotation, 1);
+    assert_eq!(report.next_tenant_offset, 1);
+    assert_eq!(report.configured_tenants, 3);
+    assert_eq!(report.configured_targets, 3);
     for (tenant, router, cookie, mock) in &fixtures {
         assert_eq!(mock.stats.commands.load(Ordering::SeqCst), 4);
         assert_eq!(
@@ -1001,7 +1009,10 @@ async fn adaptive_scheduler_sheds_load_and_rotates_tenants_without_extending_fre
         .unwrap();
         assert!((240.0..272.0).contains(&delay), "{delay}");
         let path = format!("/api/routers/{router}/health");
-        assert_eq!(app.get(&path, cookie).await.body["status"], "healthy");
+        let health = app.get(&path, cookie).await.body;
+        assert_eq!(health["status"], "healthy");
+        assert_eq!(health["polling_slowed"], true);
+        assert_eq!(health["polling_slow_reason"], "local_pressure");
     }
 
     // Age a sample using DB fixture time only. A longer next polling
@@ -1030,6 +1041,7 @@ async fn adaptive_scheduler_sheds_load_and_rotates_tenants_without_extending_fre
     let stale = app.get(&path, cookie).await;
     assert_eq!(stale.body["status"], "stale");
     assert_eq!(stale.body["healthy"], false);
+    assert_eq!(stale.body["polling_slowed"], true);
     sqlx::query("UPDATE isp.router_jobs SET due_at=now()-interval '1 second' WHERE tenant_id=$1")
         .bind(tenant)
         .execute(&app.migrator_pool)
@@ -1048,5 +1060,200 @@ async fn adaptive_scheduler_sheds_load_and_rotates_tenants_without_extending_fre
     .await
     .unwrap();
     assert!((100.0..112.0).contains(&delay), "{delay}");
-    assert_eq!(app.get(&path, cookie).await.body["status"], "healthy");
+    let health = app.get(&path, cookie).await.body;
+    assert_eq!(health["status"], "healthy");
+    assert_eq!(health["polling_slowed"], false);
+    assert!(health["polling_slow_reason"].is_null());
+}
+
+#[tokio::test]
+async fn high_cpu_scheduler_cadence_and_failure_bands() {
+    use isp_api::router_manager::jobs::Scheduler;
+
+    let Some(app) = setup().await else {
+        return;
+    };
+    let platform = app.platform_session().await;
+    let (tenant, owner) = app.create_isp(&platform).await;
+    let cookie = app.owner_session(&owner).await;
+    let router = registered_router(&app, &cookie).await;
+    let hot = MockRouter::start(MockOptions {
+        tls: Some(test_tls_config()),
+        cpu_percent: 90,
+        ..MockOptions::default()
+    })
+    .await;
+    let mut scheduler = Scheduler::new(
+        app.state.clone(),
+        vec![MockTarget::new(tenant, router, hot.address).unwrap()],
+    )
+    .unwrap();
+    scheduler.enroll().await.unwrap();
+    let report = scheduler.tick().await;
+    assert_eq!(report.published, 1, "{report:?}");
+    let path = format!("/api/routers/{router}/health");
+    let health = app.get(&path, &cookie).await.body;
+    assert_eq!(health["status"], "degraded");
+    assert_eq!(health["polling_slowed"], true);
+    assert_eq!(health["polling_slow_reason"], "router_pressure");
+    assert_eq!(hot.stats.commands.load(Ordering::SeqCst), 4);
+    let delay: f64 = sqlx::query_scalar(
+        "SELECT extract(epoch FROM due_at-updated_at)::float8 FROM isp.router_jobs \
+         WHERE tenant_id=$1 AND router_id=$2",
+    )
+    .bind(tenant)
+    .bind(router)
+    .fetch_one(&app.migrator_pool)
+    .await
+    .unwrap();
+    assert!((149.0..181.0).contains(&delay), "{delay}");
+
+    let bad = MockRouter::start(MockOptions {
+        tls: Some(test_tls_config()),
+        read_fault: ReadFault::SecretEcho,
+        ..MockOptions::default()
+    })
+    .await;
+    let mut scheduler = Scheduler::new(
+        app.state.clone(),
+        vec![MockTarget::new(tenant, router, bad.address).unwrap()],
+    )
+    .unwrap();
+    for (attempt, minimum, maximum) in [(1, 149.0, 181.0), (2, 240.0, 272.0), (3, 270.0, 302.0)] {
+        // Advance only test fixture timestamps, never wall clock or lease.
+        let mut tx = begin_scoped(
+            &app.app_pool,
+            &Scope {
+                tenant_id: Some(tenant),
+                ..Scope::default()
+            },
+        )
+        .await
+        .unwrap();
+        sqlx::query(
+            "UPDATE isp.router_observations SET captured_at=now()-interval '3 minutes', \
+             expires_at=now()-interval '1 minute' WHERE tenant_id=$1 AND router_id=$2",
+        )
+        .bind(tenant)
+        .bind(router)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+        sqlx::query("UPDATE isp.router_jobs SET due_at=now()-interval '1 second' WHERE tenant_id=$1")
+            .bind(tenant)
+            .execute(&app.migrator_pool)
+            .await
+            .unwrap();
+        let report = scheduler.tick().await;
+        assert_eq!(report.published, 1, "{report:?}");
+        let row: (String, i32, f64) = sqlx::query_as(
+            "SELECT state,attempt_count,extract(epoch FROM due_at-updated_at)::float8 \
+             FROM isp.router_jobs WHERE tenant_id=$1 AND router_id=$2",
+        )
+        .bind(tenant)
+        .bind(router)
+        .fetch_one(&app.migrator_pool)
+        .await
+        .unwrap();
+        assert_eq!(row.0, "retry_wait");
+        assert_eq!(row.1, attempt);
+        assert!((minimum..maximum).contains(&row.2), "{row:?}");
+        let health = app.get(&path, &cookie).await.body;
+        assert_eq!(health["status"], "degraded");
+        assert_eq!(health["polling_slowed"], false);
+    }
+
+    // Expiry maintenance uses the OLD claim's deterministic jitter and
+    // never dispatches a fresh read before the resulting backoff.
+    let calls = bad.stats.commands.load(Ordering::SeqCst);
+    let claim = Uuid::from_bytes([17; 16]);
+    for (attempt, seconds) in [(1, 166.0), (2, 257.0), (3, 287.0), (5, 287.0)] {
+        sqlx::query(
+            "UPDATE isp.router_jobs SET state='leased',attempt_count=$3,claim_id=$4, \
+             worker_id=$4,lease_until=now()-interval '1 second' WHERE tenant_id=$1 AND router_id=$2",
+        )
+        .bind(tenant)
+        .bind(router)
+        .bind(attempt)
+        .bind(claim)
+        .execute(&app.migrator_pool)
+        .await
+        .unwrap();
+        assert_eq!(scheduler.tick().await.skipped, 1);
+        let row: (String, String, Option<Uuid>, f64) = sqlx::query_as(
+            "SELECT state,last_result,claim_id,extract(epoch FROM due_at-updated_at)::float8 \
+             FROM isp.router_jobs WHERE tenant_id=$1 AND router_id=$2",
+        )
+        .bind(tenant)
+        .bind(router)
+        .fetch_one(&app.migrator_pool)
+        .await
+        .unwrap();
+        let expected = if attempt == 5 { "terminal" } else { "retry_wait" };
+        assert_eq!(row, (expected.into(), "lease_expired".into(), None, seconds));
+        assert_eq!(bad.stats.commands.load(Ordering::SeqCst), calls);
+    }
+}
+
+#[tokio::test]
+async fn health_distinguishes_unreachable_and_actionable_trust_failures() {
+    let Some(app) = setup().await else {
+        return;
+    };
+    let platform = app.platform_session().await;
+    let (tenant, owner) = app.create_isp(&platform).await;
+    let cookie = app.owner_session(&owner).await;
+    let router = registered_router(&app, &cookie).await;
+    let path = format!("/api/routers/{router}/health");
+    // Inject only the same bounded redacted fields as a failed observation.
+    // No credentials, no TLS or RADIUS connections for these status fixtures.
+    for (result, expected, age) in [
+        ("timeout", "unreachable", 0),
+        ("invalid_reply", "degraded", 0),
+        ("authentication", "authentication_failed", 180),
+        ("tls", "tls_failed", 180),
+        ("unavailable", "stale", 180),
+    ] {
+        let mut tx = begin_scoped(
+            &app.app_pool,
+            &Scope {
+                tenant_id: Some(tenant),
+                ..Scope::default()
+            },
+        )
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO isp.router_observations(tenant_id,router_id,observation_id,router_revision, \
+             trust_revision,captured_at,expires_at,complete,result) \
+             VALUES($1,$2,$3,1,1,now()-$5*interval '1 second', \
+             now()-$5*interval '1 second'+interval '2 minutes',false,$4) \
+             ON CONFLICT(tenant_id,router_id) DO UPDATE SET observation_id=EXCLUDED.observation_id, \
+             captured_at=EXCLUDED.captured_at,expires_at=EXCLUDED.expires_at,result=EXCLUDED.result",
+        )
+        .bind(tenant)
+        .bind(router)
+        .bind(Uuid::new_v4())
+        .bind(result)
+        .bind(f64::from(age))
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+        let health = app.get(&path, &cookie).await.body;
+        assert_eq!(health["status"], expected);
+        assert_eq!(health["healthy"], false);
+        assert_eq!(health["polling_slowed"], false);
+    }
+    let patched = app
+        .call(
+            Method::PATCH,
+            &format!("/api/routers/{router}"),
+            Some(&cookie),
+            Some(json!({"revision":1,"metadata":{"name":"New revision","site":"Lab"}})),
+        )
+        .await;
+    assert_eq!(patched.status, StatusCode::OK);
+    assert_eq!(app.get(&path, &cookie).await.body["status"], "unknown");
 }
