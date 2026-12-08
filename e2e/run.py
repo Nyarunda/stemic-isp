@@ -256,6 +256,10 @@ def run(page, area, viewport, name, steps, action):
         results.append({"area": area, "viewport": viewport, "name": name, "ok": False, "steps": steps,
                         "detail": detail, "shot": shot})
         print(f"FAIL [{viewport}] {area}: {name} -> {detail}")
+        try:
+            print("   page:", page.url, "|", " ".join(page.inner_text("body").split())[:500])
+        except Exception:  # noqa: BLE001 - diagnostics only
+            pass
 
 
 def expect(condition, message):
