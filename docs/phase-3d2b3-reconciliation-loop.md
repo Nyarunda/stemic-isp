@@ -41,3 +41,18 @@ revision change, lock loss and cancelled read. Real host/network/DB
 access is not introduced. Rustfmt and compilation require CI (local
 toolchain unavailable). Migration 0016 remains reserved for applied
 state, followed by billing 0017. No live activation approved.
+
+## Follow-up: acquisition window and shared bound
+
+For every desired and observed read, record the local monotonic start
+immediately before the provider call. Reject captured times preceding
+that start, future timestamps and snapshots older than the existing
+five-second limit. Check each read before requesting the next; retain
+all original age/revision/lock checks. This prevents accidental cached
+answers with old capture times, even inside the general TTL. It does
+not authenticate a dishonest provider or prove kernel observation.
+Both the planner and observed-snapshot constructor use the domain's
+MAX_ALLOWED_IPS (64). Tests cover cached desired and observed data,
+future capture, permanent stop and the shared bound. No live provider,
+mutation, reporting grant, migration or new dependency. Post-mutation
+observation and resource fencing remain separate reviewed increments.
