@@ -1,0 +1,460 @@
+//! Scheduled read harness. Explicit mock targets only; the executable does
+//! not construct or run this scheduler. No arbitrary transport or commands.
+
+use std::collections::BTreeMap;
+
+use tokio::task::JoinSet;
+
+use super::*;
+use crate::db::Scope;
+
+const MAX_TARGETS: usize = 1000;
+const PER_TENANT: usize = 100;
+const MAX_ATTEMPTS: i32 = 5;
+
+fn scope(tenant: Uuid) -> Scope {
+    Scope {
+        tenant_id: Some(tenant),
+        system_worker: true,
+        ..Scope::default()
+    }
+}
+
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct TickReport {
+    pub published: usize,
+    pub discarded: usize,
+    pub skipped: usize,
+    pub failed: usize,
+}
+
+pub struct Scheduler {
+    state: AppState,
+    targets: Vec<(Uuid, Vec<MockTarget>)>,
+    cursor: usize,
+    worker: Uuid,
+}
+
+impl Scheduler {
+    /// A bounded, explicitly supplied synthetic target set. No inventory
+    /// discovery and no use of registered management addresses.
+    pub fn new(state: AppState, targets: Vec<MockTarget>) -> ApiResult<Self> {
+        if targets.len() > MAX_TARGETS {
+            return Err(ApiError::Unavailable);
+        }
+        let mut grouped: BTreeMap<Uuid, Vec<MockTarget>> = BTreeMap::new();
+        for target in targets {
+            let group = grouped.entry(target.tenant).or_default();
+            if group.len() >= PER_TENANT
+                || group.iter().any(|item| item.router == target.router)
+            {
+                return Err(ApiError::Conflict("invalid mock target set".into()));
+            }
+            group.push(target);
+        }
+        Ok(Self {
+            state,
+            targets: grouped.into_iter().collect(),
+            cursor: 0,
+            worker: Uuid::new_v4(),
+        })
+    }
+
+    /// Idempotent explicit enrollment; never called by the API executable.
+    pub async fn enroll(&self) -> ApiResult<()> {
+        for (tenant, targets) in &self.targets {
+            for target in targets {
+                let mut tx = db::begin_scoped(&self.state.pool, &scope(*tenant)).await?;
+                short_transaction(&mut tx).await?;
+                let status: String = sqlx::query_scalar("SELECT isp.router_job_enroll($1)")
+                    .bind(target.router)
+                    .fetch_one(&mut *tx)
+                    .await?;
+                match status.as_str() {
+                    "enrolled" | "existing" => tx.commit().await?,
+                    "missing" => return Err(ApiError::NotFound),
+                    _ => return Err(ApiError::Unavailable),
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// One bounded round-robin turn. One candidate per tenant, up to eight
+    /// tenants concurrently; the existing shared DB lease limits ALL reads.
+    /// JoinSet aborts children if the harness is cancelled.
+    pub async fn tick(&mut self) -> TickReport {
+        let mut report = TickReport::default();
+        let count = self.targets.len().min(8);
+        let mut tasks = JoinSet::new();
+        for _ in 0..count {
+            let (tenant, targets) = self.targets[self.cursor].clone();
+            self.cursor = (self.cursor + 1) % self.targets.len();
+            let state = self.state.clone();
+            let worker = self.worker;
+            tasks.spawn(async move { process(&state, tenant, &targets, worker).await });
+        }
+        while let Some(result) = tasks.join_next().await {
+            match result {
+                Ok(Ok(Some(true))) => report.published += 1,
+                Ok(Ok(Some(false))) => report.discarded += 1,
+                Ok(Ok(None)) => report.skipped += 1,
+                _ => report.failed += 1,
+            }
+        }
+        report
+    }
+
+    /// Explicit lab runner; dropping the future cancels in-flight reads.
+    /// No sleeps with a held SQL connection or read slot.
+    pub async fn run(&mut self) {
+        let mut timer = tokio::time::interval(StdDuration::from_secs(5));
+        timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        loop {
+            timer.tick().await;
+            if self.tick().await.failed > 0 {
+                tracing::warn!("mock router scheduler tick failed");
+            }
+        }
+    }
+}
+
+#[derive(sqlx::FromRow)]
+struct Candidate {
+    router_id: Uuid,
+    revision: i64,
+    tls_fingerprint: String,
+    attempt_count: i32,
+}
+
+struct Work {
+    router: Uuid,
+    revision: i64,
+    pin: String,
+    claim: Uuid,
+    captured: OffsetDateTime,
+    deadline: Instant,
+    attempt: i32,
+    prepared: Result<PreparedRead, ReadFailure>,
+}
+
+async fn tenant_lock(conn: &mut PgConnection, tenant: Uuid) -> ApiResult<bool> {
+    // Same short tenant lock as edits and manual reads; never across I/O.
+    let locked = sqlx::query_scalar(
+        "SELECT pg_try_advisory_xact_lock(hashtextextended($1, 1937011369))",
+    )
+    .bind(tenant.to_string())
+    .fetch_one(conn)
+    .await?;
+    Ok(locked)
+}
+
+async fn active(conn: &mut PgConnection, tenant: Uuid) -> ApiResult<bool> {
+    let active = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM isp.tenants WHERE id=$1 AND status='active')",
+    )
+    .bind(tenant)
+    .fetch_one(conn)
+    .await?;
+    Ok(active)
+}
+
+async fn maintenance(conn: &mut PgConnection, tenant: Uuid) -> ApiResult<()> {
+    // Expired leases are terminal or retryable; no immediate replay.
+    let expired: Vec<Uuid> = sqlx::query_scalar(
+        "UPDATE isp.router_jobs SET state=CASE WHEN attempt_count>=5 OR retry_deadline<=now() \
+         THEN 'terminal' ELSE 'retry_wait' END, last_result='lease_expired', \
+         due_at=now()+interval '149 seconds', updated_at=now(), \
+         claim_id=NULL,worker_id=NULL,lease_until=NULL \
+         WHERE tenant_id=$1 AND state='leased' AND lease_until<=clock_timestamp() RETURNING router_id",
+    )
+    .bind(tenant)
+    .fetch_all(&mut *conn)
+    .await?;
+    for router in expired {
+        audit::record(
+            &mut *conn,
+            &AuditEvent::new("routers.job_expired", Outcome::Failure)
+                .tenant(tenant)
+                .target("router", router),
+        )
+        .await?;
+    }
+    // Do not pretend a still-leased retired job has drained. Completion or
+    // expiry removes its claim. Retired devices cannot be claimed again.
+    let retired: Vec<Uuid> = sqlx::query_scalar(
+        "UPDATE isp.router_jobs j SET state='cancelled',last_result='retired',updated_at=now() \
+         FROM isp.routers r WHERE j.tenant_id=$1 AND r.tenant_id=j.tenant_id AND r.id=j.router_id \
+         AND r.retired_at IS NOT NULL AND j.state NOT IN ('leased','cancelled') RETURNING j.router_id",
+    )
+    .bind(tenant)
+    .fetch_all(&mut *conn)
+    .await?;
+    for router in retired {
+        audit::record(
+            &mut *conn,
+            &AuditEvent::new("routers.job_retired", Outcome::Success)
+                .tenant(tenant)
+                .target("router", router),
+        )
+        .await?;
+    }
+    // A new revision may recover a terminal trust/credential failure.
+    // The shared manual observation cooldown still applies before I/O.
+    sqlx::query(
+        "UPDATE isp.router_jobs j SET state='queued',router_revision=r.revision, \
+         trust_revision=r.revision,attempt_count=0,due_at=now(),updated_at=now(), \
+         retry_deadline=now()+interval '24 hours',last_result='revision_changed' \
+         FROM isp.routers r WHERE j.tenant_id=$1 AND r.tenant_id=j.tenant_id AND r.id=j.router_id \
+         AND r.retired_at IS NULL AND j.state NOT IN ('leased','cancelled') AND j.router_revision<>r.revision",
+    )
+    .bind(tenant)
+    .execute(&mut *conn)
+    .await?;
+    sqlx::query(
+        "UPDATE isp.router_jobs SET state='terminal',updated_at=now() \
+         WHERE tenant_id=$1 AND state IN ('queued','retry_wait') AND retry_deadline<=now()",
+    )
+    .bind(tenant)
+    .execute(&mut *conn)
+    .await?;
+    Ok(())
+}
+
+async fn begin(
+    state: &AppState,
+    tenant: Uuid,
+    targets: &[MockTarget],
+    worker: Uuid,
+) -> ApiResult<Option<Work>> {
+    let mut tx = db::begin_scoped(&state.pool, &scope(tenant)).await?;
+    short_transaction(&mut tx).await?;
+    if !tenant_lock(&mut tx, tenant).await? || !active(&mut tx, tenant).await? {
+        return Ok(None);
+    }
+    maintenance(&mut tx, tenant).await?;
+    let busy: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM isp.router_jobs WHERE tenant_id=$1 AND state='leased')",
+    )
+    .bind(tenant)
+    .fetch_one(&mut *tx)
+    .await?;
+    if busy {
+        tx.commit().await?;
+        return Ok(None);
+    }
+    let ids: Vec<Uuid> = targets.iter().map(|target| target.router).collect();
+    let candidates = sqlx::query_as::<_, Candidate>(
+        "SELECT j.router_id,r.revision,r.tls_fingerprint,j.attempt_count \
+         FROM isp.router_jobs j JOIN isp.routers r ON (r.tenant_id,r.id)=(j.tenant_id,j.router_id) \
+         WHERE j.tenant_id=$1 AND j.router_id=ANY($2) AND j.state IN ('queued','retry_wait') \
+         AND j.due_at<=clock_timestamp() AND j.attempt_count<5 AND r.retired_at IS NULL \
+         ORDER BY j.due_at,j.router_id LIMIT 8 FOR UPDATE OF j,r SKIP LOCKED",
+    )
+    .bind(tenant)
+    .bind(&ids)
+    .fetch_all(&mut *tx)
+    .await?;
+    for candidate in candidates {
+        let router = candidate.router_id;
+        let now: OffsetDateTime = sqlx::query_scalar("SELECT clock_timestamp()")
+            .fetch_one(&mut *tx)
+            .await?;
+        if let Some(previous) = latest(&mut tx, tenant, router).await? {
+            let attempt = previous.attempt;
+            let due = attempt.captured_at + retry_delay(attempt.observation_id, attempt.complete);
+            if now < due {
+                sqlx::query(
+                    "UPDATE isp.router_jobs SET due_at=$3 WHERE tenant_id=$1 AND router_id=$2",
+                )
+                .bind(tenant)
+                .bind(router)
+                .bind(due)
+                .execute(&mut *tx)
+                .await?;
+                continue;
+            }
+        }
+        let claim_id = Uuid::new_v4();
+        let deadline = Instant::now() + StdDuration::from_secs(30);
+        match claim(&mut tx, router, claim_id).await {
+            Ok(()) => {}
+            Err(ApiError::RateLimited) => continue,
+            Err(ApiError::Unavailable) => break,
+            Err(error) => return Err(error),
+        }
+        let target = targets
+            .iter()
+            .find(|target| target.router == router)
+            .ok_or(ApiError::NotFound)?;
+        let mut mock_state = state.clone();
+        mock_state.router_mock = Some(target.clone());
+        let prepared = prepare_read(
+            &mock_state,
+            &mut tx,
+            tenant,
+            router,
+            &candidate.tls_fingerprint,
+        )
+        .await;
+        sqlx::query(
+            "UPDATE isp.router_jobs SET state='leased',attempt_count=attempt_count+1, \
+             claim_id=$3,worker_id=$4,lease_until=$5::timestamptz+interval '45 seconds',updated_at=now() \
+             WHERE tenant_id=$1 AND router_id=$2",
+        )
+        .bind(tenant)
+        .bind(router)
+        .bind(claim_id)
+        .bind(worker)
+        .bind(now)
+        .execute(&mut *tx)
+        .await?;
+        audit::record(
+            &mut tx,
+            &AuditEvent::new("routers.job_claim", Outcome::Success)
+                .tenant(tenant)
+                .target("router", router),
+        )
+        .await?;
+        tx.commit().await?;
+        return Ok(Some(Work {
+            router,
+            revision: candidate.revision,
+            pin: candidate.tls_fingerprint,
+            claim: claim_id,
+            captured: now,
+            deadline,
+            attempt: candidate.attempt_count + 1,
+            prepared,
+        }));
+    }
+    tx.commit().await?;
+    Ok(None)
+}
+
+fn retry_seconds(attempt: i32, id: Uuid) -> i64 {
+    let base = if attempt <= 1 { 120 } else { 240 };
+    (base + i64::from(id.as_bytes()[0] % 30)).min(300)
+}
+
+async fn process(
+    state: &AppState,
+    tenant: Uuid,
+    targets: &[MockTarget],
+    worker: Uuid,
+) -> ApiResult<Option<bool>> {
+    let Ok(_permit) = state.router_read_slots.try_acquire() else {
+        return Ok(None);
+    };
+    let Some(work) = begin(state, tenant, targets, worker).await? else {
+        return Ok(None);
+    };
+    // Phase B: no SQL connection or transaction.
+    let result = read(work.prepared, work.deadline).await;
+    let mut tx = db::begin_scoped(&state.pool, &scope(tenant)).await?;
+    short_transaction(&mut tx).await?;
+    if !tenant_lock(&mut tx, tenant).await? {
+        return Ok(Some(false));
+    }
+    let current: Option<(i64, String)> = sqlx::query_as(
+        "SELECT revision,tls_fingerprint FROM isp.routers WHERE tenant_id=$1 AND id=$2 \
+         AND retired_at IS NULL FOR UPDATE NOWAIT",
+    )
+    .bind(tenant)
+    .bind(work.router)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let job_live: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM isp.router_jobs WHERE tenant_id=$1 AND router_id=$2 \
+         AND state='leased' AND claim_id=$3 AND worker_id=$4 AND lease_until>clock_timestamp())",
+    )
+    .bind(tenant)
+    .bind(work.router)
+    .bind(work.claim)
+    .bind(worker)
+    .fetch_one(&mut *tx)
+    .await?;
+    let owned: bool = sqlx::query_scalar("SELECT isp.router_read_finish($1,$2)")
+        .bind(work.router)
+        .bind(work.claim)
+        .fetch_one(&mut *tx)
+        .await?;
+    if !job_live || !owned {
+        // No publication and no update to a successor's job.
+        tx.rollback().await?;
+        return Ok(Some(false));
+    }
+    let valid = active(&mut tx, tenant).await?
+        && current.as_ref() == Some(&(work.revision, work.pin));
+    let code = if valid {
+        result.as_ref().err().map_or("ok", |failure| failure.code())
+    } else {
+        "discarded"
+    };
+    if valid {
+        publish(
+            &mut tx,
+            tenant,
+            work.router,
+            work.revision,
+            work.captured,
+            result,
+        )
+        .await?;
+    }
+    let complete = valid && result.is_ok();
+    let terminal = !valid
+        || matches!(
+            result,
+            Err(ReadFailure::Tls | ReadFailure::Authentication | ReadFailure::Blocked)
+        )
+        || work.attempt >= MAX_ATTEMPTS;
+    let next = if complete {
+        "queued"
+    } else if terminal {
+        "terminal"
+    } else {
+        "retry_wait"
+    };
+    // The manual cooldown uses the actual observation ID. Schedule no
+    // earlier than its maximum, so a tick need not spin on the cooldown.
+    let seconds = if complete {
+        89 + i64::from(work.claim.as_bytes()[0] % 30)
+    } else {
+        retry_seconds(work.attempt, work.claim).max(149)
+    };
+    sqlx::query(
+        "UPDATE isp.router_jobs SET state=$5,last_result=$6,due_at=clock_timestamp()+$7*interval '1 second', \
+         updated_at=now(),attempt_count=CASE WHEN $8 THEN 0 ELSE attempt_count END, \
+         retry_deadline=CASE WHEN $8 THEN now()+interval '24 hours' ELSE retry_deadline END, \
+         claim_id=NULL,worker_id=NULL,lease_until=NULL \
+         WHERE tenant_id=$1 AND router_id=$2 AND claim_id=$3 AND worker_id=$4",
+    )
+    .bind(tenant)
+    .bind(work.router)
+    .bind(work.claim)
+    .bind(worker)
+    .bind(next)
+    .bind(code)
+    .bind(seconds as f64)
+    .bind(complete)
+    .execute(&mut *tx)
+    .await?;
+    audit::record(
+        &mut tx,
+        &AuditEvent::new(
+            "routers.job_result",
+            if complete {
+                Outcome::Success
+            } else {
+                Outcome::Failure
+            },
+        )
+        .tenant(tenant)
+        .target("router", work.router)
+        .details(serde_json::json!({"result": code})),
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(Some(valid))
+}
