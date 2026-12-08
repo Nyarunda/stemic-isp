@@ -81,3 +81,47 @@ latency. No production resource sizing or performance improvement is
 asserted until actual comparable runs are collected. Large-fleet
 recurring coverage, host pressure sensing and DB acquisition timing
 are future work. Independent fencing and firewall gates remain blocked.
+
+## Verified baseline and large-fleet dispatch (2026-12-08)
+
+Source: [PR #86 CI run 48127859988](https://github.com/Nyarunda/stemic-isp/actions/runs/48127859988),
+[Rust job 147695681928](https://github.com/Nyarunda/stemic-isp/actions/runs/48127859988/job/147695681928),
+head e352f8f18c4492f448522f238dd45eeed12046e8. Both benchmark tests
+passed. The log contains the following actual measurements, not
+estimates. All ten jobs were covered in each mode, 40 commands,
+zero skips, ten tenant rotations and 19 ms enrollment.
+
+| Size | Mode | Sweep s | Reads/s | Tick p95 ms | CPU ticks | Baseline RSS KiB | Sampled peak RSS KiB | Sampled peak busy DB |
+| ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 10 | normal | 1.767 | 5.66 | 186.708 | 8 | 98924 | 99116 | 1 |
+| 10 | low | 2.474 | 4.04 | 358.815 | 9 | 98856 | 99080 | 1 |
+| 100 | normal / low | pending | pending | pending | pending | pending | pending | pending |
+| 500 | normal / low | pending | pending | pending | pending | pending | pending | pending |
+| 1000 | normal / low | pending | pending | pending | pending | pending | pending | pending |
+
+The ten-router case has only one tenant, so it does not measure the
+six-versus-two-tenant admission budget at scale. It cannot establish
+the comparative CPU/RAM benefit of low-resource mode. At larger
+sizes, the existing 80-second sweep limit can be reached before all
+jobs finish; record such a run as incomplete rather than extrapolate
+or treat it as passed. The harness currently stops before repeats,
+and does not print a full result row on incomplete coverage.
+
+Manual dispatch: use CI workflow on main, choose mock_fleet=100,
+500 and 1000 in separate runs. Each run already exercises both modes
+in separate disposable databases. An authenticated repository operator
+can invoke (from their own GitHub CLI session):
+
+```sh
+gh workflow run ci.yml --repo Nyarunda/stemic-isp --ref main -f mock_fleet=100 -f soak_minutes=3
+gh workflow run ci.yml --repo Nyarunda/stemic-isp --ref main -f mock_fleet=500 -f soak_minutes=3
+gh workflow run ci.yml --repo Nyarunda/stemic-isp --ref main -f mock_fleet=1000 -f soak_minutes=3
+```
+
+Record the exact run/head, environment, both result lines or failing
+assertion, coverage, CPU ticks, sampled RSS and busy DB connections.
+The connected GitHub interface used for this update supports reading
+workflow runs and rerunning existing jobs but does not expose a
+workflow-dispatch operation. The three larger runs have not been
+started or measured by this update. Do not substitute theoretical
+numbers. No live targets or credentials are involved.
