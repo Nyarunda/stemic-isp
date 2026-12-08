@@ -69,9 +69,15 @@ async fn tenant_scoped_read_manager_and_redaction() {
     let observation = format!("{path}/observation");
     let health = format!("{path}/health");
     let test = format!("{path}/test-connection");
-    assert_eq!(app.get(&observation, &cookie).await.body, serde_json::Value::Null);
+    assert_eq!(
+        app.get(&observation, &cookie).await.body,
+        serde_json::Value::Null
+    );
     assert_eq!(app.get(&health, &cookie).await.body["healthy"], false);
-    assert_eq!(app.get(&observation, &other).await.status, StatusCode::NOT_FOUND);
+    assert_eq!(
+        app.get(&observation, &other).await.status,
+        StatusCode::NOT_FOUND
+    );
     assert_eq!(app.get(&health, &other).await.status, StatusCode::NOT_FOUND);
     assert_eq!(
         app.post(&test, Some(&other), json!({})).await.status,
@@ -110,7 +116,10 @@ async fn tenant_scoped_read_manager_and_redaction() {
         app.post(&test, Some(&cookie), json!({})).await.status,
         StatusCode::TOO_MANY_REQUESTS
     );
-    assert_eq!(mock.stats.unexpected_read_commands.load(Ordering::SeqCst), 0);
+    assert_eq!(
+        mock.stats.unexpected_read_commands.load(Ordering::SeqCst),
+        0
+    );
     assert_eq!(mock.stats.logins.load(Ordering::SeqCst), 1);
 
     let mut foreign = begin_scoped(
