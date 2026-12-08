@@ -322,10 +322,20 @@ async fn reversal_unwinds_later_settlements_voids_periods_and_reopens_invoices()
         Method::POST,
         &format!("/api/payments/{id}/reverse"),
         &isp.owner,
-        reverse_body("duplicate entry", &unique("r")),
+        reverse_body("a different reason", &unique("r")),
     )
     .await;
     assert_eq!(twice.status, StatusCode::CONFLICT);
+    let repeat = call(
+        &app,
+        Method::POST,
+        &format!("/api/payments/{id}/reverse"),
+        &isp.owner,
+        reverse_body("duplicate entry", &unique("r")),
+    )
+    .await;
+    assert_eq!(repeat.status, StatusCode::OK);
+    assert_eq!(repeat.body["id"], done.body["id"]);
     pay(&app, &isp, customer, 100_000).await;
     assert_eq!(invoice(&app, &isp, &two["id"]).await["settled"], true);
     assert_eq!(periods(&app, &isp, subscription).await.len(), 3);
