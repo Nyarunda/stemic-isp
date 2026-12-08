@@ -468,6 +468,155 @@ pub async fn retire(
     Ok(Json(row))
 }
 
+// ----- hotspot sales counts and batch speed edit -----
+
+#[derive(Deserialize)]
+pub struct StatsQuery {
+    #[serde(default)]
+    pub days: Option<i32>,
+}
+
+#[derive(Serialize, sqlx::FromRow)]
+pub struct PlanSales {
+    pub plan_id: Uuid,
+    pub passes_sold: i64,
+    #[serde(with = "time::serde::rfc3339::option")]
+    pub last_sold_at: Option<OffsetDateTime>,
+}
+
+/// Paid hotspot passes per plan over a window of 1 to 365 days (default 30).
+/// Counts only: revenue belongs to the billing report, under billing.read.
+pub async fn hotspot_sales(
+    State(state): State<AppState>,
+    ctx: AuthContext,
+    axum::extract::Query(query): axum::extract::Query<StatsQuery>,
+) -> ApiResult<Json<Vec<PlanSales>>> {
+    let tenant = ctx.require_tenant(Permission::PlansRead)?;
+    let days = query.days.unwrap_or(30);
+    if !(1..=365).contains(&days) {
+        return Err(bad("days must be between 1 and 365"));
+    }
+    let mut tx = db::begin_scoped(&state.pool, &ctx.tenant_scope(tenant)).await?;
+    let rows = sqlx::query_as::<_, PlanSales>(
+        "SELECT plan_id, count(*)::bigint AS passes_sold, max(paid_at) AS last_sold_at \
+           FROM isp.hotspot_orders \
+          WHERE tenant_id=$1 AND status='paid' AND paid_at >= now() - make_interval(days => $2) \
+          GROUP BY plan_id ORDER BY plan_id LIMIT 500",
+    )
+    .bind(tenant.tenant_id)
+    .bind(days)
+    .fetch_all(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(Json(rows))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BatchItem {
+    pub id: Uuid,
+    pub revision: i64,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BatchSpeedRequest {
+    pub items: Vec<BatchItem>,
+    pub down_kbps: i32,
+    pub up_kbps: i32,
+}
+
+/// Sets the plan speeds on several plans at once. All or nothing: every plan
+/// must be current, active and still valid with the new speeds (a reduced
+/// speed after a data cap or grace period must stay lower than the plan
+/// speed), otherwise nothing changes.
+pub async fn batch_speed(
+    State(state): State<AppState>,
+    meta: ClientMeta,
+    ctx: AuthContext,
+    Json(request): Json<BatchSpeedRequest>,
+) -> ApiResult<Json<Vec<PlanView>>> {
+    let tenant = ctx.require_tenant(Permission::PlansManage)?;
+    if request.items.is_empty() || request.items.len() > 50 {
+        return Err(bad("choose 1 to 50 plans"));
+    }
+    let mut ids: Vec<Uuid> = request.items.iter().map(|item| item.id).collect();
+    ids.sort();
+    ids.dedup();
+    if ids.len() != request.items.len() {
+        return Err(bad("each plan can appear only once"));
+    }
+    // Lock in a fixed order so two concurrent batches cannot deadlock.
+    let mut items = request.items;
+    items.sort_by_key(|item| item.id);
+    let mut tx = db::begin_scoped(&state.pool, &ctx.tenant_scope(tenant)).await?;
+    auth::revalidate_tenant_mutation(
+        &mut tx,
+        &ctx,
+        tenant.tenant_id,
+        Permission::PlansManage,
+        true,
+    )
+    .await?;
+    let mut updated = Vec::with_capacity(items.len());
+    for item in &items {
+        let kind = require_current(&mut tx, tenant.tenant_id, item.id, item.revision).await?;
+        let plan = sqlx::query_as::<_, PlanView>(&format!(
+            "SELECT {FIELDS} FROM isp.service_plans WHERE tenant_id=$1 AND id=$2"
+        ))
+        .bind(tenant.tenant_id)
+        .bind(item.id)
+        .fetch_one(&mut *tx)
+        .await?;
+        let terms = Terms {
+            name: plan.name.clone(),
+            price_minor: plan.price_minor,
+            period_months: plan.period_months,
+            duration_minutes: plan.duration_minutes,
+            down_kbps: request.down_kbps,
+            up_kbps: request.up_kbps,
+            data_cap_mb: plan.data_cap_mb,
+            fup_down_kbps: plan.fup_down_kbps,
+            fup_up_kbps: plan.fup_up_kbps,
+            grace_days: plan.grace_days,
+            grace_down_kbps: plan.grace_down_kbps,
+            grace_up_kbps: plan.grace_up_kbps,
+        };
+        terms.validate(&kind).map_err(|error| match error {
+            ApiError::BadRequest(message) => bad(&format!("{}: {message}", plan.name.trim())),
+            other => other,
+        })?;
+        let row = sqlx::query_as::<_, PlanView>(&format!(
+            "UPDATE isp.service_plans SET down_kbps=$3, up_kbps=$4, \
+                 revision=revision+1, updated_at=now() \
+             WHERE tenant_id=$1 AND id=$2 RETURNING {FIELDS}"
+        ))
+        .bind(tenant.tenant_id)
+        .bind(item.id)
+        .bind(request.down_kbps)
+        .bind(request.up_kbps)
+        .fetch_one(&mut *tx)
+        .await?;
+        audit::record(
+            &mut tx,
+            &AuditEvent::new("plans.batch_speed", Outcome::Success)
+                .tenant(tenant.tenant_id)
+                .actor(ctx.user_id)
+                .target("plan", item.id)
+                .ip(meta.ip.as_deref())
+                .details(json!({
+                    "revision": row.revision,
+                    "down_kbps": request.down_kbps,
+                    "up_kbps": request.up_kbps
+                })),
+        )
+        .await?;
+        updated.push(row);
+    }
+    tx.commit().await?;
+    Ok(Json(updated))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

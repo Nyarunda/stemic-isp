@@ -96,6 +96,7 @@ export interface Plan {
   grace_days: number; grace_down_kbps: number | null; grace_up_kbps: number | null
   revision: number; retired_at: string | null; updated_at: string
 }
+export interface PlanSales { plan_id: string; passes_sold: number; last_sold_at: string | null }
 export interface Customer {
   id: string; account_number: string; name: string; phone: string | null; email: string | null
   site: string; notes: string; status: 'active' | 'suspended' | 'closed'; revision: number
