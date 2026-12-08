@@ -222,7 +222,10 @@ mod tests {
         let now = Instant::now();
         let mut watchdog = Watchdog::new(identity(), now).expect("identity");
         let receipt = now + Duration::from_secs(4);
-        assert_eq!(watchdog.observe(healthy(1, now), receipt), Demand::ObserveOnly);
+        assert_eq!(
+            watchdog.observe(healthy(1, now), receipt),
+            Demand::ObserveOnly
+        );
         assert_eq!(
             watchdog.tick(now + LEASE),
             Demand::Latched(Fault::LeaseExpired)
@@ -294,7 +297,10 @@ mod tests {
         ] {
             let mut watchdog = Watchdog::new(identity(), now).expect("identity");
             assert_eq!(watchdog.observe(observation, now), Demand::Latched(fault));
-            assert_eq!(watchdog.observe(healthy(2, now), now), Demand::Latched(fault));
+            assert_eq!(
+                watchdog.observe(healthy(2, now), now),
+                Demand::Latched(fault)
+            );
         }
     }
 
@@ -303,9 +309,12 @@ mod tests {
         let (_tx, rx) = mpsc::channel(1);
         let (output, state) = watch::channel(Demand::Quarantine);
         let watchdog = Watchdog::new(identity(), Instant::now()).expect("identity");
-        let result = time::timeout(LEASE + Duration::from_secs(2), run_lab(watchdog, rx, output))
-            .await
-            .expect("timer expired");
+        let result = time::timeout(
+            LEASE + Duration::from_secs(2),
+            run_lab(watchdog, rx, output),
+        )
+        .await
+        .expect("timer expired");
         assert_eq!(result, Demand::Latched(Fault::LeaseExpired));
         assert_eq!(*state.borrow(), Demand::Latched(Fault::LeaseExpired));
     }
