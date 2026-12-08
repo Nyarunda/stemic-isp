@@ -264,6 +264,15 @@ async fn receipts_queue_with_the_payment_send_once_and_never_block_it() {
     std::fs::remove_file(sender.dir.join("fail")).unwrap();
 
     // A hotspot pass bought on the portal queues its own confirmation.
+    let services = call(
+        &app,
+        Method::PUT,
+        "/api/services",
+        &admin,
+        json!({"pppoe_enabled": false, "hotspot_enabled": true}),
+    )
+    .await;
+    assert_eq!(services.status, StatusCode::OK, "{:?}", services.body);
     let plan = call(
         &app,
         Method::POST,
@@ -274,15 +283,6 @@ async fn receipts_queue_with_the_payment_send_once_and_never_block_it() {
     )
     .await;
     assert_eq!(plan.status, StatusCode::CREATED, "{:?}", plan.body);
-    // (Needs services and a portal; reuse the staff calls.)
-    call(
-        &app,
-        Method::PUT,
-        "/api/services",
-        &admin,
-        json!({"pppoe_enabled": false, "hotspot_enabled": true}),
-    )
-    .await;
     call(
         &app,
         Method::PUT,
