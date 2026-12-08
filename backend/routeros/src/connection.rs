@@ -359,7 +359,7 @@ async fn write_loop<W: AsyncWrite>(
             writer.flush().await
         };
         if let Err(error) = written.await {
-            tracing::debug!(%error, "router connection write failed");
+            tracing::debug!("router connection write failed");
             break;
         }
     }
@@ -380,7 +380,7 @@ async fn read_loop<R: AsyncRead>(
             Ok(0) => break 'session None,
             Ok(n) => decoder.feed(&chunk[..n]),
             Err(error) => {
-                tracing::debug!(%error, "router connection read failed");
+                tracing::debug!("router connection read failed");
                 break 'session None;
             }
         }
@@ -396,7 +396,7 @@ async fn read_loop<R: AsyncRead>(
             let reply = match Reply::parse(words) {
                 Ok(reply) => reply,
                 Err(error) => {
-                    tracing::warn!(%error, "unexpected reply from router; closing connection");
+                    tracing::warn!("unexpected reply from router; closing connection");
                     break 'session Some(error.to_string());
                 }
             };
