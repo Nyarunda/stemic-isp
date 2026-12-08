@@ -42,3 +42,28 @@ recovery must revalidate source, binding, deadline, capacity and
 independent evidence. Existing jobs still end only blocked_fencing
 or expired. No live MikroTik, WireGuard, firewall, TLS lab, RADIUS,
 payment or activation is authorized.
+
+## Follow-up: populated upgrade and cross-tenant contention
+
+PR #89 merged after all seven checks passed on commit
+03d50c019fe1658671dabcd7db12816869eb7237
+([CI run 48139321244](https://github.com/Nyarunda/stemic-isp/actions/runs/48139321244)).
+The original composite assertion combined mutations and snapshot reads;
+separate assertions passed without changing the capacity logic.
+
+The next test-only slice creates a separate disposable hotspot_cap_ci
+database at schema 32, inserts 1001 synthetic queued rows, and requires
+the 0033 migration to reject the over-cap upgrade atomically. After
+draining two jobs, the migration must backfill exactly 999 queued rows,
+preserve both terminal jobs, and remove its temporary broad read policy.
+Then two distinct tenants with committed synthetic paid-order journals
+compete for the final slot through hotspot_mock_stage. The test observes
+the actual blocking PID relationship. A committed winner must cause
+the loser to return full with no partial intent, binding, job or audit;
+a rolled-back winner must release capacity for the waiter. It checks
+counter and actual row count after each race, same-pass replay at full,
+and terminal slot reuse. No new migration or runtime implementation
+in this follow-up. CI results for the new tests are pending review.
+
+This is concurrency and upgrade evidence only, not production
+throughput, fencing or independent firewall evidence.
