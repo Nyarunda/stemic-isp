@@ -53,7 +53,7 @@ Refunding to float only increases the balance, so a void can never make float ne
 
 ## 4. Data model (proposed, migration 0034 or later, not written)
 
-- `voucher_voids`: `id`, `tenant_id`, `batch_id`, `agent_id`, `kind` (`full` or `partial`), `voucher_count`, `face_minor`, `refund_minor` (= count × face, checked), `reason_code` (enum: `wrong_agent`, `wrong_plan`, `lost_or_stolen`, `printing_fault`, `dispute`, `agent_ended`, `other`), `reason_note` (≤ 200 chars, required for `other`), `state` (`requested`, `approved`, `executed`, `rejected`, `cancelled`), `requested_by`, `approved_by`, `executed_at`, `idempotency_key`, `journal_entry_id`, `float_entry_id`, `created_at`. Append-only except the guarded state transition.
+- `voucher_voids`: `id`, `tenant_id`, `batch_id`, `agent_id`, `kind` (`full` or `partial`), `voucher_count`, `face_minor`, `refund_minor` (= count × face, checked), `reason_code` (enum: `wrong_agent`, `wrong_plan`, `lost_or_stolen`, `printing_fault`, `dispute`, `agent_ended`, `other`), `reason_note` (≤ 200 chars, required for `other`), `state` (`requested`, `executed`, `rejected`, `cancelled`; approval and execution are one step), `requested_by`, `approved_by`, `executed_at`, `idempotency_key`, `journal_entry_id`, `float_entry_id`, `created_at`. Append-only except the guarded state transition.
 - `voucher_void_items`: `void_id`, `voucher_id` unique across all voids, so a voucher can belong to at most one void; a unique constraint is the backstop against double voiding.
 - `vouchers.state` already allows `voided`; the guard function is extended to allow `issued → voided` only inside the void function, and only when the batch is unexpired.
 - `agent_float_entries.kind` gains `void_refund` (positive amount).
@@ -82,14 +82,14 @@ The request carries an `idempotency_key`, unique per ISP (same rule as batches: 
 | Step | Who | Needs |
 | --- | --- | --- |
 | Request a void | owner, admin, finance | `vouchers.void`, MFA verified in this session |
-| Approve and execute | owner, finance | `vouchers.void_approve`, MFA verified in this session, and not the same person as the requester |
+| Approve and execute | owner, finance | `vouchers.void_approve`, MFA verified in this session, and not the same person as the requester (except a sole-owner ISP, recorded as self-approved) |
 | View voids | owner, admin, finance, support | `vouchers.read` |
 
 - **MFA.** Both request and approval require an MFA-verified session using the same check as router credential reveal (`mfa_enabled` and `mfa_verified`), with the same error answers (MFA setup required, MFA required).
-- **Four-eyes approval.** A void moves money, so a second person approves. Proposed default: every void needs approval from a different owner or finance user. Owner decision needed on one possible shortcut: auto-approve when the value is at or below a threshold the ISP sets (default none, so approval is always required).
-- Requester cannot approve their own request, even as owner, unless the ISP has a single staff member (the sole owner may approve with MFA; this case is recorded as such).
+- **Four-eyes approval.** A void moves money, so a second person approves, always; there is no value threshold for auto-approval.
+- The requester cannot approve their own request, even as owner, unless the ISP has a single staff member (the sole owner may approve with MFA; recorded as self-approved).
 - A pending request holds no lock on vouchers. The vouchers can still be redeemed until approval executes; approval re-checks everything inside the transaction (section 5). A request that finds nothing voidable is rejected with the reason.
-- Requests expire after 7 days if not approved.
+- Requests do not lapse by time (owner decision); they stay pending until approved, rejected or cancelled.
 
 ## 8. Audit
 
@@ -125,12 +125,14 @@ Agent page, batch row: "Void…" opens a form (all unused, or enter a count, or 
 3. Billing-report "voided" line and reconciliation checks.
 4. Agent reconciliation statement (after financial reconciliation).
 
-## 13. Decisions needed from the owner
+## 13. Owner decisions (recorded 2026-12-08)
 
-1. Approval: always require a second approver (recommended), or allow auto-approval below an ISP-set threshold?
-2. Sole-owner ISPs: may the owner approve their own void with MFA (recommended, recorded as such)?
-3. Reason codes: is the list in section 4 right, and is a note required only for `other`?
-4. Full-batch void with some vouchers already redeemed: skip the redeemed ones and void the rest (recommended), or fail the whole request?
-5. Request expiry after 7 days: acceptable?
-6. Refund destination is always the agent's float, never cash. Confirm.
-7. The existing expiry job changes to value expiry by vouchers actually expired (needed once voids exist). Confirm.
+1. **Approval:** every void needs a second approver (owner or finance, never the requester). No auto-approval threshold.
+2. **Sole-owner ISPs:** the owner may approve their own void with MFA; it is recorded as self-approved.
+3. **Reason codes:** as listed in section 4; a note is required only for `other`.
+4. **Full-batch void with redeemed vouchers:** skip the redeemed ones and void the rest, recording how many were skipped. A void by pasted code list still fails entirely if any listed code is no longer unused.
+5. **Request expiry:** an unapproved request does not lapse. It stays pending until approved, rejected or cancelled by the requester. Approval still re-checks everything at execution time, so a stale request that finds nothing voidable is rejected with the reason.
+6. **Refund destination:** always the agent's float, never cash.
+7. **Expiry job:** breakage is valued by vouchers actually expired, not face times the batch quantity.
+
+Status: design approved on these points. Implementation (migration 0034 or later, coordinated with ChatGPT) starts only when the owner says so.
