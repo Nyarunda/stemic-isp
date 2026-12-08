@@ -189,3 +189,9 @@ export interface RefundPreview {
 export function newKey(): string {
   return crypto.randomUUID()
 }
+
+export interface BillingReport {
+  revenue_minor: number; tax_minor: number; cash_minor: number; mpesa_minor: number; bank_minor: number
+  refunds_minor: number; invoices_issued: number; wallet_liability_minor: number
+  outstanding_invoices: number; outstanding_minor: number
+}
