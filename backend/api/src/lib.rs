@@ -165,6 +165,8 @@ pub fn app(state: AppState) -> Router {
         .route("/sms/provider", put(sms_routes::put_provider))
         .route("/sms/test", post(sms_routes::send_test))
         .route("/sms/opt-outs", put(sms_routes::put_opt_out))
+        .route("/sms/failed", get(sms_routes::list_failed))
+        .route("/sms/failed/{id}/resend", post(sms_routes::resend_failed))
         .route(
             "/agents",
             get(vouchers::list_agents).post(vouchers::create_agent),

@@ -9,6 +9,10 @@ interface Overview {
   sent_today: number; sent_this_month: number; queued: number; failed_30_days: number
 }
 
+interface Failed { id: string; kind: string; phone: string; last_error: string | null; attempts: number; created_at: string; can_resend: boolean }
+const failed = ref<Failed[]>([])
+const canResend = computed(() => can('customers.manage'))
+const kindLabel = (k: string) => (k === 'payment_receipt' ? 'Payment receipt' : k === 'hotspot_pass' ? 'Hotspot pass' : 'Test')
 const overview = ref<Overview | null>(null)
 const busy = ref(false)
 const error = ref('')
@@ -28,6 +32,7 @@ async function load() {
     overview.value = await api<Overview>('GET', '/sms/settings')
     const s = overview.value.settings
     if (s) Object.assign(form, { ...s, sender_id: s.sender_id ?? '' })
+    failed.value = await api<Failed[]>('GET', '/sms/failed')
   } catch (e) {
     error.value = message(e)
   }
@@ -55,6 +60,7 @@ const saveProvider = () => act(async () => {
   provider.api_key = ''
 }, 'Provider login saved. It cannot be shown again.')
 const sendTest = () => act(() => api('POST', '/sms/test', { phone: testPhone.value }), 'Test message queued.')
+const resend = (id: string) => act(() => api('POST', `/sms/failed/${id}/resend`), 'Queued to send again.')
 const optOut = (opted_out: boolean) => act(() => api('PUT', '/sms/opt-outs', { phone: optPhone.value, opted_out }), opted_out ? 'Number will not get notices.' : 'Number will get notices again.')
 
 onMounted(load)
@@ -114,6 +120,24 @@ onMounted(load)
         <div class="actions"><button class="btn" type="submit" :disabled="busy">Send test</button></div>
       </div>
     </form>
+
+    <div v-if="failed.length" class="card">
+      <div class="card-header"><h2>Failed messages</h2><p class="description">Last 30 days. Sending again gives a message three fresh tries.</p></div>
+      <div class="card-content">
+        <table class="table">
+          <thead><tr><th>When</th><th>Type</th><th>Phone</th><th>Reason</th><th></th></tr></thead>
+          <tbody>
+            <tr v-for="f in failed" :key="f.id">
+              <td>{{ f.created_at.replace('T', ' ').slice(0, 16) }}</td>
+              <td>{{ kindLabel(f.kind) }}</td>
+              <td>{{ f.phone }}</td>
+              <td>{{ f.last_error || '-' }}</td>
+              <td><button v-if="canResend && f.can_resend" class="btn btn-outline" type="button" :disabled="busy" @click="resend(f.id)">Send again</button></td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
 
     <div v-if="canManage" class="card">
       <div class="card-header"><h2>Do not message a number</h2><p class="description">For customers who asked not to get notices.</p></div>

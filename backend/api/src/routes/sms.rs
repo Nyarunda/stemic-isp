@@ -2,7 +2,7 @@
 //! write-only: it is stored encrypted, replaced rather than read, and never
 //! returned, logged or audited.
 
-use axum::extract::State;
+use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::Json;
 use isp_domain::Permission;
@@ -343,4 +343,85 @@ pub async fn put_opt_out(
     .await?;
     tx.commit().await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Serialize, sqlx::FromRow)]
+pub struct FailedNotice {
+    pub id: uuid::Uuid,
+    pub kind: String,
+    pub phone: String,
+    pub last_error: Option<String>,
+    pub attempts: i32,
+    pub created_at: String,
+    /// False once the message text has been cleared (after 90 days): it cannot be sent again.
+    pub can_resend: bool,
+}
+
+/// Failed notices from the last 30 days, newest first. No message text is returned.
+pub async fn list_failed(
+    State(state): State<AppState>,
+    ctx: AuthContext,
+) -> ApiResult<Json<Vec<FailedNotice>>> {
+    let tenant = ctx.require_tenant(Permission::CustomersRead)?;
+    let mut tx = db::begin_scoped(&state.pool, &ctx.tenant_scope(tenant)).await?;
+    let rows = sqlx::query_as::<_, FailedNotice>(
+        "SELECT id, kind, phone, last_error, attempts, \
+                to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS created_at, \
+                body <> '' AS can_resend \
+           FROM isp.sms_notices \
+          WHERE tenant_id = $1 AND state = 'failed' AND created_at > now() - interval '30 days' \
+          ORDER BY created_at DESC LIMIT 100",
+    )
+    .bind(tenant.tenant_id)
+    .fetch_all(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(Json(rows))
+}
+
+/// Puts one failed notice back in the queue for a fresh three tries. The worker
+/// still applies the opt-out list, the daily limit and the ISP switches.
+pub async fn resend_failed(
+    State(state): State<AppState>,
+    meta: ClientMeta,
+    ctx: AuthContext,
+    Path(id): Path<uuid::Uuid>,
+) -> ApiResult<StatusCode> {
+    let tenant = ctx.require_tenant(Permission::CustomersManage)?;
+    let mut tx = db::begin_scoped(&state.pool, &ctx.tenant_scope(tenant)).await?;
+    auth::revalidate_tenant_mutation(
+        &mut tx,
+        &ctx,
+        tenant.tenant_id,
+        Permission::CustomersManage,
+        false,
+    )
+    .await?;
+    let changed = sqlx::query(
+        "UPDATE isp.sms_notices SET state = 'queued', attempts = 0, last_error = NULL, \
+                next_attempt_at = now() \
+          WHERE tenant_id = $1 AND id = $2 AND state = 'failed' AND body <> '' \
+            AND created_at > now() - interval '30 days'",
+    )
+    .bind(tenant.tenant_id)
+    .bind(id)
+    .execute(&mut *tx)
+    .await?
+    .rows_affected();
+    if changed == 0 {
+        return Err(ApiError::Conflict(
+            "this message cannot be sent again".into(),
+        ));
+    }
+    audit::record(
+        &mut tx,
+        &AuditEvent::new("sms.resend", Outcome::Success)
+            .tenant(tenant.tenant_id)
+            .actor(ctx.user_id)
+            .ip(meta.ip.as_deref())
+            .details(json!({ "notice_id": id })),
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(StatusCode::ACCEPTED)
 }

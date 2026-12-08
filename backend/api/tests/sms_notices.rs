@@ -263,6 +263,46 @@ async fn receipts_queue_with_the_payment_send_once_and_never_block_it() {
     assert_eq!((last.1.as_str(), last.2), ("failed", 3));
     std::fs::remove_file(sender.dir.join("fail")).unwrap();
 
+    // Staff see the failure (no text) and can send it again; other ISPs cannot.
+    let failed = app
+        .call(Method::GET, "/api/sms/failed", Some(&support), None)
+        .await;
+    assert_eq!(failed.status, StatusCode::OK, "{:?}", failed.body);
+    let failed_rows = failed.body.as_array().unwrap();
+    assert_eq!(failed_rows.len(), 1);
+    assert!(failed_rows[0].get("body").is_none());
+    let notice_id = failed_rows[0]["id"].as_str().unwrap().to_string();
+    let denied = app
+        .call(
+            Method::POST,
+            &format!("/api/sms/failed/{notice_id}/resend"),
+            Some(&support),
+            None,
+        )
+        .await;
+    assert_eq!(denied.status, StatusCode::FORBIDDEN, "{:?}", denied.body);
+    let resent = app
+        .call(
+            Method::POST,
+            &format!("/api/sms/failed/{notice_id}/resend"),
+            Some(&admin),
+            None,
+        )
+        .await;
+    assert_eq!(resent.status, StatusCode::ACCEPTED, "{:?}", resent.body);
+    let again = app
+        .call(
+            Method::POST,
+            &format!("/api/sms/failed/{notice_id}/resend"),
+            Some(&admin),
+            None,
+        )
+        .await;
+    assert_eq!(again.status, StatusCode::CONFLICT, "{:?}", again.body);
+    assert_eq!(run_once(&app.state).await.unwrap().sent, 1);
+    let states = notice_states(&app, tenant).await;
+    assert_eq!(states.last().unwrap().1, "sent");
+
     // A hotspot pass bought on the portal queues its own confirmation.
     let services = call(
         &app,
