@@ -14,6 +14,7 @@ pub mod invitation_mail;
 pub mod journal;
 pub mod middleware;
 pub mod outbox;
+pub mod router_manager;
 pub mod routes;
 pub mod secrets_store;
 pub mod sms;
@@ -187,6 +188,15 @@ pub fn app(state: AppState) -> Router {
         .route("/invoices/{id}/void", post(subscriptions::void_invoice))
         .route("/routers", get(routers::list).post(routers::register))
         .route("/routers/{id}", get(routers::get).patch(routers::update))
+        .route(
+            "/routers/{id}/observation",
+            get(router_manager::observation),
+        )
+        .route("/routers/{id}/health", get(router_manager::health))
+        .route(
+            "/routers/{id}/test-connection",
+            post(router_manager::test_connection),
+        )
         .route(
             "/routers/{id}/credentials",
             put(routers::rotate_credentials),
