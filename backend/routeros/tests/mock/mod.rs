@@ -37,6 +37,8 @@ pub struct MockOptions {
     pub legacy_login: bool,
     pub interfaces: usize,
     pub read_fault: ReadFault,
+    /// Test barrier for a successful resource read, after login.
+    pub resource_gate: Option<Arc<tokio::sync::Notify>>,
     /// Serve API-SSL with this configuration instead of the plain API.
     pub tls: Option<Arc<rustls::ServerConfig>>,
 }
@@ -47,6 +49,7 @@ impl Default for MockOptions {
             legacy_login: false,
             interfaces: 8,
             read_fault: ReadFault::None,
+            resource_gate: None,
             tls: None,
         }
     }
@@ -261,6 +264,9 @@ where
                 reply(&writer, &tagged(vec![s("!done")])).await;
             }
             "/system/resource/print" => {
+                if let Some(gate) = &options.resource_gate {
+                    gate.notified().await;
+                }
                 match options.read_fault {
                     ReadFault::None => {}
                     ReadFault::Oversized => {
