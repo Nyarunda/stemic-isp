@@ -10,6 +10,9 @@ No tenant advisory lock or router row lock is required in this fallback.
 It publishes no observation, preserves the attempt count, deadline and
 bounded jittered retry policy, and audits abandonment. A SQL failure,
 cancellation or expired lease leaves normal expiry/recovery as fallback.
+If the worker is cancelled mid-job, before abandon can execute, the
+persisted claim remains until the original 45-second lease expires;
+no early release or proof of physical termination is assumed.
 A lost or replaced claim cannot release its successor.
 
 Operator-only invoker-rights archive/restore functions require the
