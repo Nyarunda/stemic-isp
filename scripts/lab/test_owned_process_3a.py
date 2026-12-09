@@ -42,6 +42,9 @@ class AccountingTests(unittest.TestCase):
         a.finish(other, True)
         self.assertEqual(a.state(), ("uncertain", 1, 0))
         with self.assertRaises(lab.Blocked):
+            a.finish(token, True)
+        self.assertEqual(a.state(), ("uncertain", 1, 0))
+        with self.assertRaises(lab.Blocked):
             a.claim_role("reader")
 
     def test_exact_direct_child_reaping(self):
@@ -58,6 +61,36 @@ class AccountingTests(unittest.TestCase):
             wait.assert_called_once_with(100, owned.os.WNOHANG)
             self.assertEqual([c.args[0] for c in close.call_args_list], [7, 8])
         self.assertEqual(children.accounting.state(), ("sealed", 0, 0))
+
+    def test_parent_admission_checks_membership_before_release(self):
+        children = owned.OwnedChildren.__new__(owned.OwnedChildren)
+        children.accounting = owned.Accounting()
+        children.approval = {}
+        children.group = Mock()
+        children.group.fd = 20
+        events = []
+        def write(fd, value):
+            events.append(("write", fd, value))
+            return len(value)
+        with patch.object(owned, "gate"), patch.object(children, "check_owner"), \
+                patch.object(owned.ext.contain, "context"), \
+                patch.object(owned, "verify_unit"), \
+                patch.object(owned.os, "pipe2", side_effect=[(3, 4), (5, 6)]), \
+                patch.object(owned.os, "fork", return_value=100), \
+                patch.object(owned.os, "pidfd_open", return_value=7), \
+                patch.object(owned.os, "close"), patch.object(owned.os, "set_blocking"), \
+                patch.object(owned.os, "open", return_value=8), \
+                patch.object(owned.os, "write", side_effect=write), \
+                patch.object(owned, "Path") as path:
+            def membership():
+                events.append(("membership",))
+                return "0::" + owned.ext.CGROUP_RELATIVE
+            path.return_value.read_text.side_effect = membership
+            self.assertEqual(children.start("supervisor"), "supervisor")
+            self.assertEqual(events, [("write", 8, b"100"), ("membership",),
+                                      ("write", 6, b"G")])
+        self.assertEqual(children.accounting.state(), ("open", 0, 1))
+        self.assertEqual(children.accounting.children["supervisor"]["pidfd"], 7)
 
     def test_timeout_never_removes_unreaped_child(self):
         children = owned.OwnedChildren.__new__(owned.OwnedChildren)
@@ -190,6 +223,17 @@ class RetentionTests(unittest.TestCase):
                 self.assertEqual([c.args[0] for c in sync.call_args_list], [8, 7])
                 self.assertEqual(sink.total, 0 if fail else 1)
                 self.assertEqual(sink.failed, fail)
+
+    def test_failed_retention_keeps_stream_samples_and_latches(self):
+        from readback_stream_3a import Stream
+        reader = Stream("down", 1, 1, 0)
+        first = reader_sample(phase="down")
+        reader.feed(json.dumps(first).encode() + b"\n", 21, 1, 1)
+        self.assertEqual(len(reader.samples), 1)
+        with self.assertRaises(lab.Blocked):
+            reader.retain_samples(lambda batch: False)
+        self.assertTrue(reader.failed)
+        self.assertEqual(reader.samples, [first])
 
     def test_hard_gates_before_os_calls(self):
         with patch.object(owned.os, "fork") as fork, \
