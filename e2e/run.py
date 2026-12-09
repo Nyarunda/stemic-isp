@@ -266,6 +266,12 @@ def run(page, area, viewport, name, steps, action):
             pass
 
 
+def centre_click(locator):
+    """Scrolls a control to the middle of the screen first, clear of the sticky top bar."""
+    locator.evaluate("e => e.scrollIntoView({block: 'center', inline: 'center'})")
+    locator.click()
+
+
 def expect(condition, message):
     if not condition:
         raise AssertionError(message)
@@ -492,35 +498,19 @@ def browser_tests(playwright, state):
             page.select_option("#void-mode", "count")
             page.fill("#void-count", "1")
             page.select_option("#void-reason", "wrong_plan")
-            page.get_by_role("button", name="Request void").click()
+            centre_click(page.get_by_role("button", name="Request void"))
             page.wait_for_selector("[data-testid=void-list] tbody tr:has-text('Waiting for approval')", timeout=15000)
             row = page.locator("[data-testid=void-list] tbody tr", has_text="Waiting for approval").first
             expect(row.count() == 1, "the requested void is not listed as waiting")
             expect("your request" in row.inner_text(), "the request should say it is the owner's own")
             # Asking moves no money, and the owner cannot approve their own while others exist.
-            approve = row.get_by_role("button", name="Approve")
-            try:
-                approve.click(timeout=5000)
-            except Exception:  # noqa: BLE001 - print what is in the way, then fail
-                print("   diag:", page.evaluate("""() => {
-                    const b = [...document.querySelectorAll('button')].find(x => x.textContent.trim() === 'Approve');
-                    if (!b) return 'no approve button';
-                    b.scrollIntoView({block: 'center', inline: 'center'});
-                    const r = b.getBoundingClientRect();
-                    const hit = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2);
-                    const wrap = b.closest('.table-wrap');
-                    const rect = (e) => { const q = e.getBoundingClientRect(); return [q.x, q.y, q.width, q.height].map(Math.round); };
-                    return JSON.stringify({button: rect(b), hit: hit && hit.outerHTML.slice(0, 80), hitRect: hit && rect(hit),
-                        wrap: wrap && rect(wrap), wrapScroll: wrap && [wrap.scrollLeft, wrap.scrollWidth, wrap.clientWidth],
-                        vw: window.innerWidth, vh: window.innerHeight, sy: window.scrollY});
-                }"""))
-                raise
+            centre_click(row.get_by_role("button", name="Approve"))
             page.wait_for_selector("[role=alert]", timeout=15000)
             expect(page.locator("[data-testid=void-list] tbody tr", has_text="Waiting for approval").count() == 1,
                    "a refused approval must leave the request open")
             no_overflow(page)
             snap(page, viewport, "agents-void-request")
-            page.locator("[data-testid=void-list] tbody tr", has_text="Waiting for approval").first.get_by_role("button", name="Cancel").click()
+            centre_click(page.locator("[data-testid=void-list] tbody tr", has_text="Waiting for approval").first.get_by_role("button", name="Cancel"))
             page.wait_for_selector("text=Request cancelled.", timeout=15000)
             page.wait_for_selector("[data-testid=void-list] tbody tr:has-text('cancelled')", timeout=15000)
 
