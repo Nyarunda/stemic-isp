@@ -133,6 +133,8 @@ def verify_install(a):
         ("launcher_3a.py", a["launcher_sha256"]),
         ("closed_only_3a.py", a["worker_sha256"]),
         ("ipv6_linklocal_3a.py", a["ipv6_fixture_sha256"]),
+        ("probe_udp_3a.py", a["probe_sha256"]),
+        ("probe_evidence_3a.py", a["evidence_sha256"]),
     ):
         path = INSTALL / name
         info = path.lstat()
@@ -431,16 +433,6 @@ def verify_role(a, role, cap):
     lab.check_namespace(a)
 
 
-def verify_extended_install(a):
-    for name, key in (("probe_udp_3a.py", "probe_sha256"),
-                      ("probe_evidence_3a.py", "evidence_sha256")):
-        path = INSTALL / name
-        info = path.lstat()
-        require(lab.root_owned(info, stat.S_ISREG) and info.st_nlink == 1
-                and hashlib.sha256(path.read_bytes()).hexdigest() == a[key],
-                "extended_install_digest_mismatch")
-
-
 def launch_extended(task, case=None, phase=None, nonce=None):
     require(EXECUTION_READY and lab.EXECUTION_READY and ipv6.EXECUTION_READY
             and evidence.EXECUTION_READY and probe.EXECUTION_READY,
@@ -451,7 +443,6 @@ def launch_extended(task, case=None, phase=None, nonce=None):
     a = lab.read_approval()
     validate_mapping(a)
     check_initial_context(a)
-    verify_extended_install(a)
     role, cap, pin, identity, argv = extended_plan(a, task, case, phase, nonce)
     lib = libc()
     enter_network(a, lib, pin, identity)
