@@ -76,6 +76,8 @@ impl Binding {
             ]
             .into_iter()
             .all(|id| id != 0)
+            && self.controller != self.enforcer
+            && self.controller != self.observer
             && self.helper != self.enforcer
             && self.helper != self.observer
             && self.enforcer != self.observer
@@ -257,7 +259,12 @@ pub fn decide(mut state: State, input: Input) -> Transition {
         return state.close();
     }
     if recovering {
-        if !state.closed || !newer {
+        if !state.closed
+            || !newer
+            || state.binding.is_some_and(|old| {
+                old.helper == binding.helper || old.challenge == binding.challenge
+            })
+        {
             return state.close();
         }
     } else if state.closed || state.binding != Some(binding) || now >= state.deadline {
@@ -267,6 +274,9 @@ pub fn decide(mut state: State, input: Input) -> Transition {
         return state.close();
     }
     if input.action == Action::Tick {
+        if input.fencing.is_some() || input.firewall.is_some() {
+            return state.close();
+        }
         return Transition {
             state,
             decision: Decision::StayClosed,
