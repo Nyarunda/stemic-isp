@@ -109,6 +109,22 @@ class EndpointTests(unittest.TestCase):
         with self.assertRaises(lab.Blocked):
             probe.endpoint_pair(a, "v6-output-right", "denied")
 
+    def test_source_binding_and_non_host_address(self):
+        a = approval()
+        for family in ("4", "6"):
+            sender = a["probe_endpoints"]["left"]["addresses"][family]
+            wrong = a["probe_endpoints"]["resource_left"]["addresses"][family]
+            probe.validate_source((sender, probe.SOURCE_PORT), sender)
+            with self.assertRaises(lab.Blocked):
+                probe.validate_source((wrong, probe.SOURCE_PORT), sender)
+            with self.assertRaises(lab.Blocked):
+                probe.validate_source((sender, probe.PORT), sender)
+        net = next(n for n in map(ipaddress.ip_network, lab.NETWORKS["sl3a_left"])
+                   if n.version == 4)
+        for value in (net.network_address, net.broadcast_address):
+            with self.assertRaises(lab.Blocked):
+                probe.address("left", 4, str(value))
+
     def test_extended_plan_no_arbitrary_target_or_argv(self):
         a = approval()
         for case in evidence.CASE_IDS:
