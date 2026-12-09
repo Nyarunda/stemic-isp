@@ -88,6 +88,7 @@ class Accounting:
         self.sealed = False
         self.uncertain = False
         self.active = {}
+        self.unknown = set()
         self.children = {}
         self.used_roles = set()
         self.next_token = 1
@@ -112,10 +113,12 @@ class Accounting:
     def finish(self, token, known):
         require(type(token) is int and token in self.active and type(known) is bool,
                 "unknown_operation")
+        require(token not in self.unknown, "uncertain_operation_cannot_complete")
         if known:
             del self.active[token]
         else:
             # Unknown completion remains outstanding forever in this lifecycle.
+            self.unknown.add(token)
             self.fail()
 
     def claim_role(self, role):
@@ -220,9 +223,12 @@ class OwnedChildren:
             os.close(go_w)
             descriptors.remove(go_w)
             self.accounting.finish(token, True)
-            return record
+            return role
         except BaseException:
-            self.accounting.finish(token, False)
+            if token in self.accounting.active and token not in self.accounting.unknown:
+                self.accounting.finish(token, False)
+            else:
+                self.accounting.fail()
             # Closing the private barrier prevents a not-yet-admitted child
             # from executing. A possibly admitted child remains tracked for
             # fixed-group containment and exact direct-child reaping.
@@ -300,7 +306,10 @@ class OwnedChildren:
             self.accounting.finish(token, result is True)
             return result is True
         except BaseException:
-            self.accounting.finish(token, False)
+            if token in self.accounting.active and token not in self.accounting.unknown:
+                self.accounting.finish(token, False)
+            else:
+                self.accounting.fail()
             raise
 
 
