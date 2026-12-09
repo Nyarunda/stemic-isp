@@ -59,6 +59,43 @@ def demand(supervisor_alive, last_heartbeat_ns, now_ns, reader_status, witness_s
     return None
 
 
+class SupervisorHeartbeat:
+    """Pure validator for the separately bound supervisor stdout pipe.
+
+    The future external owner must bound frames and authenticate the
+    child/pipe before accepting any heartbeat. A heartbeat never proves
+    firewall state.
+    """
+    def __init__(self, started_ns):
+        require(lab.integer(started_ns), "invalid_supervisor_start")
+        self.last = started_ns
+        self.seen = False
+        self.failed = False
+
+    def accept(self, raw, now_ns):
+        try:
+            require(not self.failed and isinstance(raw, bytes)
+                    and 0 < len(raw) <= contain.MAX_EVENT_BYTES,
+                    "invalid_supervisor_frame")
+            event = lab.parse_json(raw)
+            require(isinstance(event, dict)
+                    and set(event) == {"event", "monotonic_ns", "owner_self_review"}
+                    and event["event"] == "supervisor_heartbeat_not_proof"
+                    and event["owner_self_review"] is True,
+                    "unexpected_supervisor_frame")
+            stamp = event["monotonic_ns"]
+            require(lab.integer(stamp) and lab.integer(now_ns)
+                    and self.last < stamp <= now_ns
+                    and now_ns - stamp < SUPERVISOR_TIMEOUT_NS,
+                    "stale_supervisor_heartbeat")
+            self.last = stamp
+            self.seen = True
+            return True
+        except Exception:
+            self.failed = True
+            return False
+
+
 def close_fixed_peers(a, reason):
     """Independent fixed target fallback, no reliance on supervisor PID.
 
@@ -236,7 +273,8 @@ def bind_owner(a, group, verify_drain):
     for name, key in (("external_containment_3a.py", "external_containment_sha256"),
                       ("readback_stream_3a.py", "readback_stream_sha256"),
                       ("witness_3a.py", "witness_sha256"),
-                      ("fixture_network_3a.py", "fixture_network_sha256")):
+                      ("fixture_network_3a.py", "fixture_network_sha256"),
+                      ("fault_lifecycle_3a.py", "fault_lifecycle_sha256")):
         path = launcher.INSTALL / name
         info = path.lstat()
         require(lab.root_owned(info, stat.S_ISREG) and info.st_nlink == 1
@@ -248,7 +286,7 @@ def bind_owner(a, group, verify_drain):
                  group.terminate, verify_drain)
 
 
-def poll_step(owner, supervisor_pidfd, heartbeat_ns, reader, boot, generation,
+def poll_step(owner, supervisor_pidfd, heartbeat, reader, boot, generation,
               witness_status, witness_deadline_ns=None):
     """One real gated polling step, called by the future external loop.
 
@@ -263,7 +301,8 @@ def poll_step(owner, supervisor_pidfd, heartbeat_ns, reader, boot, generation,
         return owner.result
     try:
         require(lab.integer(supervisor_pidfd) and supervisor_pidfd > 2
-                and isinstance(reader, stream.BoundReader),
+                and isinstance(reader, stream.BoundReader)
+                and isinstance(heartbeat, SupervisorHeartbeat),
                 "invalid_external_process_binding")
         poller = select.poll()
         poller.register(supervisor_pidfd, select.POLLIN)
@@ -273,9 +312,17 @@ def poll_step(owner, supervisor_pidfd, heartbeat_ns, reader, boot, generation,
         if witness_status == "pending":
             require(lab.integer(witness_deadline_ns)
                     and now < witness_deadline_ns, "witness_window_expired")
-        return owner.tick(alive, heartbeat_ns, now, reader_status, witness_status)
+        if heartbeat.failed:
+            return owner.contain("supervisor_stall")
+        return owner.tick(alive, heartbeat.last, now, reader_status, witness_status)
     except Exception:
         return owner.contain("uncertain")
+
+
+def stop_hook(a, group, verify_drain):
+    """Separate close-only stop candidate, never a restart or teardown."""
+    gate()
+    return bind_owner(a, group, verify_drain).contain("owner_stop")
 
 
 def run():
