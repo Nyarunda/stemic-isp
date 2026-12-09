@@ -148,6 +148,17 @@ INSTALL_MODULES = (
 )
 
 
+def review_digest_fields(blobs):
+    """Pure digest producer for the exact reviewed runtime source set."""
+    require(isinstance(blobs, dict)
+            and set(blobs) == {name for name, _ in INSTALL_MODULES},
+            "incomplete_reviewed_module_set")
+    require(all(type(data) is bytes and data for data in blobs.values()),
+            "invalid_reviewed_module_bytes")
+    return {key: hashlib.sha256(blobs[name]).hexdigest()
+            for name, key in INSTALL_MODULES}
+
+
 def validate_install_digests(a):
     for _, key in INSTALL_MODULES:
         digest = a.get(key)
