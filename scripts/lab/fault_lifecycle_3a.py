@@ -27,6 +27,7 @@ SOURCES = {
     "fault": "fault_witness",
     "close_attempt": "close_only_owner",
     "peer_down": "independent_peer_reader",
+    "peer_uncertain": "independent_peer_reader",
     "carrier_lost": "independent_resource_reader",
     "drain": "independent_process_reader",
     "revoke": "approval_custodian",
@@ -80,6 +81,7 @@ class State:
     attempted: frozenset = frozenset()
     down: frozenset = frozenset()
     carrier_lost: frozenset = frozenset()
+    uncertain_peers: frozenset = frozenset()
     boot_closed: bool = False
     old_approval_refused: bool = False
     reboot_post_controls: bool = False
@@ -171,7 +173,10 @@ def apply(state, event):
         if k == "close_attempt" and event.detail in PEERS and event.detail not in s.attempted and exact_facts(
                 event, ("fixed_peer_attempted", "no_reopen")):
             return replace(s, attempted=s.attempted | {event.detail})
-        if k == "peer_down" and event.detail in s.attempted and event.detail not in s.down and exact_facts(
+        if k == "peer_uncertain" and event.detail in s.attempted and event.detail not in (s.down | s.uncertain_peers) and exact_facts(
+                event, ("close_or_readback_uncertain",)):
+            s = replace(s, uncertain_peers=s.uncertain_peers | {event.detail})
+        elif k == "peer_down" and event.detail in s.attempted and event.detail not in (s.down | s.uncertain_peers) and exact_facts(
                 event, ("pinned_peer_identity", "administratively_down",
                         "close_outcome_known", "independent_readback")):
             s = replace(s, down=s.down | {event.detail})
@@ -179,6 +184,8 @@ def apply(state, event):
                 event, ("resource_identity", "carrier_down", "independent_readback")):
             s = replace(s, carrier_lost=s.carrier_lost | {event.detail})
         else:
+            return blocked(s)
+        if s.attempted == PEERS and (s.down | s.uncertain_peers) == PEERS and s.uncertain_peers:
             return blocked(s)
         if s.attempted == s.down == s.carrier_lost == PEERS:
             return replace(s, phase=Phase.CONTAINED)
