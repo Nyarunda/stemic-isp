@@ -23,6 +23,7 @@ ETHERTYPES = {4: 0x0800, 6: 0x86dd}
 PACKET_HOST = 0
 SOL_PACKET = 263
 PACKET_STATISTICS = 6
+SO_NETNS_COOKIE = 71  # Linux; exact target-kernel behaviour must be tested
 CAPTURE_NS = 6_000_000_000
 MAX_FRAMES = 64
 
@@ -260,8 +261,10 @@ def receive_ingress(a, case, phase, nonce, packet_socket, check_context, ready):
     establish the dedicated witness identity, remove all capabilities
     and install a receive-only filter before calling this function.
     check_context is a trusted local adapter, not external caller input:
-    it returns current pinned namespace, interface name and index and
-    must prove descriptor provenance and role privilege on every check.
+    it returns current pinned namespace, interface name/index and the
+    namespace cookie from an independently opened reference socket in
+    that verified namespace. It must prove role privilege on every check.
+    Never derive the reference cookie from the capture descriptor itself.
     """
     require_capture_gate()
     lab.validate_approval(a, "observer")
@@ -276,7 +279,16 @@ def receive_ingress(a, case, phase, nonce, packet_socket, check_context, ready):
     bound = packet_socket.getsockname()
     require(bound[0] == plan["ifname"] and bound[1] == ETHERTYPES[plan["family"]],
             "capture_socket_not_bound")
-    check_identity(plan, *check_context())
+    def verify_context():
+        namespace, name, index, cookie = check_context()
+        check_identity(plan, namespace, name, index)
+        require(lab.integer(cookie) and 0 < cookie < 2**64, "invalid_reference_netns_cookie")
+        raw_cookie = packet_socket.getsockopt(socket.SOL_SOCKET, SO_NETNS_COOKIE, 8)
+        require(len(raw_cookie) == 8 and struct.unpack("=Q", raw_cookie)[0] == cookie,
+                "capture_descriptor_namespace_mismatch")
+        return namespace, index
+
+    verify_context()
     # Reset the kernel drop counter immediately before the window.
     previous = packet_socket.getsockopt(SOL_PACKET, PACKET_STATISTICS, 8)
     require(len(previous) == 8 and struct.unpack("=II", previous) == (0, 0),
@@ -295,8 +307,7 @@ def receive_ingress(a, case, phase, nonce, packet_socket, check_context, ready):
         require(flags == 0 and time.monotonic_ns() <= deadline, "uncertain_capture_frame")
         frames += 1
         require(frames <= MAX_FRAMES, "capture_overflow")
-        namespace, name, index = check_context()
-        check_identity(plan, namespace, name, index)
+        namespace, index = verify_context()
         # Strict quiet window. Unexpected traffic is inconclusive rather
         # than filtered away, including wrong direction or family.
         sequence = accept_ingress(plan, namespace, index, address, data)
@@ -306,7 +317,7 @@ def receive_ingress(a, case, phase, nonce, packet_socket, check_context, ready):
     stats = packet_socket.getsockopt(SOL_PACKET, PACKET_STATISTICS, 8)
     require(len(stats) == 8 and struct.unpack("=II", stats) == (frames, 0),
             "capture_loss_or_unread_frames")
-    check_identity(plan, *check_context())
+    verify_context()
     require(packet_socket.getsockname()[:2] == bound[:2], "capture_binding_changed")
     return witness_frame(plan, started, time.monotonic_ns(), sequences)
 
