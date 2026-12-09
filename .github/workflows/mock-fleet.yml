@@ -1,0 +1,93 @@
+name: Large mock fleet evidence
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/mock-fleet.yml'
+      - 'backend/api/tests/router_manager.rs'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mock-fleet-${{ github.ref }}-${{ github.event_name == 'workflow_dispatch' && github.run_id || 'auto' }}
+  cancel-in-progress: true
+
+jobs:
+  sweep:
+    name: Mock fleet ${{ matrix.size }} / ${{ matrix.mode }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      max-parallel: 3
+      matrix:
+        size: [100, 500, 1000]
+        mode: [normal, low]
+    services:
+      db:
+        image: postgres:17
+        env:
+          POSTGRES_DB: router_bench_ci
+          POSTGRES_USER: isp_owner
+          POSTGRES_PASSWORD: ci_owner_only
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U isp_owner -d router_bench_ci"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 12
+    env:
+      PGHOST: localhost
+      PGPORT: "5432"
+      PGDATABASE: router_bench_ci
+      PGUSER: isp_owner
+      PGPASSWORD: ci_owner_only
+      DATABASE_URL: postgres://isp_app:ci_app_only@localhost:5432/router_bench_ci
+      MIGRATION_DATABASE_URL: postgres://isp_migrator:ci_migrator_only@localhost:5432/router_bench_ci
+      TEST_DATABASE_URL: postgres://isp_app:ci_app_only@localhost:5432/router_bench_ci
+      TEST_MIGRATION_URL: postgres://isp_migrator:ci_migrator_only@localhost:5432/router_bench_ci
+      API_BIND: 127.0.0.1:8080
+      APP_ORIGIN: http://127.0.0.1:5173
+      COOKIE_SECURE: "false"
+      INVITATION_MANUAL_DELIVERY: "true"
+      ISP_MASTER_KEYS: "1:Q0ktb25seS1tYXN0ZXIta2V5LW5vdC1mb3ItcHJvZCE="
+      ISP_ACTIVE_MASTER_KEY: "1"
+      MOCK_FLEET_SIZE: ${{ matrix.size }}
+      MOCK_FLEET_MODE: ${{ matrix.mode }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install pinned Rust toolchain
+        run: rustup show active-toolchain || rustup toolchain install
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Formatting check
+        run: cargo fmt --all --check
+
+      - name: Initialize disposable database
+        run: |
+          set -euo pipefail
+          psql -v ON_ERROR_STOP=1 -v migrator_password=ci_migrator_only -v app_password=ci_app_only -f infrastructure/postgres/bootstrap.sql
+          for f in migrations/*.sql; do
+            PGUSER=isp_migrator PGPASSWORD=ci_migrator_only psql -v ON_ERROR_STOP=1 -1 -f "$f"
+          done
+
+      - name: Run bounded mock sweep
+        run: |
+          set -euo pipefail
+          getconf CLK_TCK
+          cargo test --locked -p isp-api --test router_manager adaptive_mock_fleet_benchmark -- --ignored --exact --nocapture | tee mock-fleet.log
+          grep -q 'MOCK_FLEET_RESULT .*complete=true' mock-fleet.log
+
+      - name: Report observed measurements
+        if: always()
+        run: |
+          if [ -f mock-fleet.log ]; then
+            grep 'MOCK_FLEET_RESULT' mock-fleet.log >> "$GITHUB_STEP_SUMMARY" || echo "No completed measurement interval" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "Benchmark did not run" >> "$GITHUB_STEP_SUMMARY"
+          fi
