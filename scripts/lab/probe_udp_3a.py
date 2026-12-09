@@ -13,6 +13,7 @@ import ipaddress
 import os
 from pathlib import Path
 import socket
+import stat
 import struct
 import sys
 import time
@@ -28,6 +29,11 @@ WINDOW_SECONDS = 2
 MAGIC = b"SL3APRB1"
 ENDPOINTS = ("left", "right", "resource_left", "resource_right",
              "control_left", "control_right")
+CONTROL_LINKS = {"control_left": "sl3a_cl", "control_right": "sl3a_cr"}
+ENDPOINT_PINS = {"left": "left.net", "right": "right.net",
+                 "resource_left": "resource.net", "resource_right": "resource.net",
+                 "control_left": "control-left.net", "control_right": "control-right.net"}
+ID_FIELDS = ("uid", "gid", "host_uid", "host_gid")
 
 
 def require(condition, reason):
@@ -61,20 +67,39 @@ def address(endpoint, family, value):
     # shares the left prefix, never an actual resource route.
     side = "left" if endpoint.startswith("control_") else side
     networks = map(ipaddress.ip_network, lab.NETWORKS["sl3a_" + side])
-    require(ip.version == family and any(ip in network for network in networks
-                                         if network.version == family)
+    require(ip.version == family and getattr(ip, "scope_id", None) is None
+            and any(ip in network and ip != network.network_address
+                    and (family != 4 or ip != network.broadcast_address)
+                    for network in networks if network.version == family)
             and not ip.is_multicast and not ip.is_unspecified, "non_synthetic_address")
     return str(ip)
+
+
+def validate_identities(a):
+    identities = a["probe_identities"]
+    require(isinstance(identities, dict) and set(identities) == set(ENDPOINTS),
+            "incomplete_probe_identities")
+    for role in identities.values():
+        require(isinstance(role, dict) and set(role) == set(ID_FIELDS),
+                "invalid_probe_identity_shape")
+    for field in ID_FIELDS:
+        values = [r[field] for r in a["roles"].values()] + [
+            identities[name][field] for name in ENDPOINTS]
+        require(all(lab.integer(v) and 0 < v < 2**32 - 1 for v in values)
+                and len(set(values)) == len(values), "probe_role_identity_overlap")
 
 
 def endpoint_pair(a, case, phase):
     plan = evidence.case_plan(case)
     require(phase in PHASES, "invalid_phase")
+    validate_identities(a)
     roles = a["probe_endpoints"]
     require(set(roles) == set(ENDPOINTS), "incomplete_probe_endpoints")
     bindings = {}
     for name in ENDPOINTS:
         entry = roles[name]
+        require(all(entry[k] == a["probe_identities"][name][k] for k in ID_FIELDS)
+                and entry["pin"] == ENDPOINT_PINS[name], "probe_identity_binding_mismatch")
         require(isinstance(entry["namespace"], list) and len(entry["namespace"]) == 2
                 and all(lab.integer(n) and n > 0 for n in entry["namespace"])
                 and entry["namespace"] != a["host_net_ns"], "invalid_probe_namespace")
@@ -91,7 +116,10 @@ def endpoint_pair(a, case, phase):
                     and entry["ifname"] == peer["ifname"]
                     and entry["ifindex"] == peer["ifindex"], "peer_probe_binding_mismatch")
         else:
-            require(entry["ifname"] == "sl3a_c" + name[-1], "control_link_mismatch")
+            require(entry["ifname"] == CONTROL_LINKS[name], "control_link_mismatch")
+        require(set(entry["addresses"]) == {"4", "6"}, "incomplete_probe_addresses")
+        for family in evidence.FAMILIES:
+            address(name, family, entry["addresses"][str(family)])
         bindings[name] = (entry["namespace"], address(name, plan["family"],
                                                     entry["addresses"][str(plan["family"])]))
     resource_namespaces = {tuple(bindings[n][0]) for n in ENDPOINTS[:4]}
@@ -107,12 +135,20 @@ def endpoint_pair(a, case, phase):
             "probe_role_identity_overlap")
     sender = plan["sender" if phase == "denied" else "control_sender"]
     receiver = plan["receiver" if phase == "denied" else "control_receiver"]
+    for left, right in (("left", "resource_left"), ("right", "resource_right"),
+                        ("control_left", "control_right")):
+        for family in evidence.FAMILIES:
+            require(address(left, family, roles[left]["addresses"][str(family)])
+                    != address(right, family, roles[right]["addresses"][str(family)]),
+                    "identical_probe_addresses")
     require(bindings[sender][1] != bindings[receiver][1], "identical_probe_addresses")
     return plan, sender, receiver, bindings
 
 
 def check_context(a, endpoint):
     lab.validate_approval(a, "observer")
+    validate_identities(a)
+    require(endpoint in ENDPOINTS, "unknown_endpoint")
     require(os.environ.get("CI") is None and os.environ.get("GITHUB_ACTIONS") is None,
             "ci_execution_refused")
     require(a.get("probe_role_reviewed") is True
@@ -124,6 +160,16 @@ def check_context(a, endpoint):
             and Path("/proc/sys/kernel/random/boot_id").read_text().strip() == a["boot_id"],
             "wrong_probe_host_or_boot")
     role = a["probe_endpoints"][endpoint]
+    require(all(role[k] == a["probe_identities"][endpoint][k] for k in ID_FIELDS)
+            and role["pin"] == ENDPOINT_PINS[endpoint], "probe_identity_binding_mismatch")
+    release = Path("/etc/os-release").read_text().splitlines()
+    require('VERSION_ID="24.04"' in release and "ID=ubuntu" in release, "os_mismatch")
+    for kind in ("uid", "gid"):
+        expected = {(0, 0, 1)} | {(r[kind], r["host_" + kind], 1)
+                    for r in (*a["roles"].values(), *a["probe_identities"].values())}
+        rows = [tuple(map(int, line.split())) for line in
+                Path("/proc/self/" + kind + "_map").read_text().splitlines()]
+        require(len(rows) == len(expected) and set(rows) == expected, "wrong_probe_id_map")
     require(os.getresuid() == (role["uid"],) * 3
             and os.getresgid() == (role["gid"],) * 3 and not os.getgroups(),
             "wrong_probe_identity")
@@ -146,8 +192,28 @@ def check_context(a, endpoint):
             os.close(owner)
     finally:
         os.close(fd)
-    require(socket.if_nametoindex(role["ifname"]) == role["ifindex"],
-            "probe_interface_changed")
+    for fd in os.listdir("/proc/self/fd"):
+        number = int(fd)
+        try:
+            info = os.fstat(number)
+        except OSError:
+            continue
+        require(number <= 2 and (stat.S_ISFIFO(info.st_mode) or stat.S_ISREG(info.st_mode)
+                or (stat.S_ISCHR(info.st_mode) and info.st_rdev == os.stat("/dev/null").st_rdev)),
+                "unexpected_probe_descriptor")
+    # Fixed interface query using an ordinary UDP socket, no raw/netlink
+    # socket or libc fallback to other address families.
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as query:
+        name = role["ifname"].encode("ascii")
+        require(len(name) < 16, "invalid_probe_interface")
+        data = fcntl.ioctl(query.fileno(), 0x8933, struct.pack("16s24x", name))
+        require(struct.unpack_from("=i", data, 16)[0] == role["ifindex"],
+                "probe_interface_changed")
+
+
+def validate_source(peer, sender):
+    require(ipaddress.ip_address(peer[0]) == ipaddress.ip_address(sender)
+            and peer[1] == SOURCE_PORT, "unexpected_probe_source")
 
 
 def run(case, phase, nonce, action):
@@ -179,9 +245,8 @@ def run(case, phase, nonce, action):
                             "probe_send_failed_or_uncertain")
                     result = "local_permission_denied"
                 attempts.append({"sequence": seq, "result": result})
-            check_context(a, endpoint)
-            lab.emit("probe_send_complete", case=case, phase=phase, nonce=nonce,
-                     endpoint=endpoint, attempts=attempts)
+            result_event = "probe_send_complete"
+            result_fields = {"attempts": attempts}
         else:
             sock.bind((bindings[receiver][1], PORT))
             lab.emit("probe_receiver_ready", case=case, phase=phase, nonce=nonce,
@@ -194,14 +259,15 @@ def run(case, phase, nonce, action):
                     data, peer = sock.recvfrom(33)
                 except socket.timeout:
                     break
-                require(ipaddress.ip_address(peer[0]) == ipaddress.ip_address(bindings[sender][1])
-                        and peer[1] == SOURCE_PORT, "unexpected_probe_source")
+                validate_source(peer, bindings[sender][1])
                 sequence = decode_payload(data, case, phase, nonce)
                 require(sequence not in received, "duplicate_probe_delivery")
                 received.append(sequence)
-            check_context(a, endpoint)
-            lab.emit("probe_receive_complete", case=case, phase=phase, nonce=nonce,
-                     endpoint=endpoint, received=received)
+            result_event = "probe_receive_complete"
+            result_fields = {"received": received}
+    check_context(a, endpoint)
+    lab.emit(result_event, case=case, phase=phase, nonce=nonce,
+             endpoint=endpoint, **result_fields)
 
 
 def main():

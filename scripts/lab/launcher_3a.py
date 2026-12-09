@@ -17,6 +17,8 @@ import sys
 
 import closed_only_3a as lab
 import ipv6_linklocal_3a as ipv6
+import probe_evidence_3a as evidence
+import probe_udp_3a as probe
 
 EXECUTION_READY = False
 INSTALL = Path("/opt/stemic-lab/3a")
@@ -42,6 +44,7 @@ IPV6_VALUES = (
 VETH = ("sl3a_left", "sl3a_right")
 TASKS = ("configure", "enforcer", "readback", "observer",
          "ipv6-down", "ipv6-up")
+EXT_TASKS = ("evidence-down", "evidence-up", "probe-send", "probe-receive")
 
 
 def require(condition, reason):
@@ -64,16 +67,45 @@ def plan(task):
     return role, cap, argv
 
 
+def extended_plan(a, task, case=None, phase=None, nonce=None):
+    require(task in EXT_TASKS, "unknown_extended_task")
+    if task.startswith("evidence-"):
+        require(case is phase is nonce is None, "unexpected_task_arguments")
+        require(a.get("evidence_readback_authorized") is True
+                and a.get("ipv6_fixture_authorized") is True, "evidence_role_not_approved")
+        return ("readback", CAP_NET_ADMIN, "resource.net",
+                a["resource_net_ns"], (PYTHON, "-E", "-s", "-B",
+                str(INSTALL / "probe_evidence_3a.py"), task.split("-", 1)[1]))
+    require(a.get("probe_role_reviewed") is True
+            and a.get("probe_topology_reviewed") is True, "probe_role_not_approved")
+    probe.payload(case, phase, nonce, 1)
+    _, sender, receiver, _ = probe.endpoint_pair(a, case, phase)
+    action = task.split("-", 1)[1]
+    endpoint = sender if action == "send" else receiver
+    role = a["probe_endpoints"][endpoint]
+    return (endpoint, None, probe.ENDPOINT_PINS[endpoint], role["namespace"],
+            (PYTHON, "-E", "-s", "-B", str(INSTALL / "probe_udp_3a.py"),
+             case, phase, nonce, action))
+
+
+def all_roles(a):
+    roles = dict(a["roles"])
+    if "probe_identities" in a:
+        probe.validate_identities(a)
+        roles.update(a["probe_identities"])
+    return roles
+
+
 def validate_mapping(a):
     lab.validate_approval(a, "enforcer")
     require(a.get("peer_pins_reviewed") is True
             and a.get("local_install_reviewed") is True
             and a.get("launcher_reviewed") is True, "launcher_review_missing")
-    roles = a["roles"]
+    roles = all_roles(a)
     for field in ("host_gid", "host_uid", "uid", "gid"):
-        values = [roles[role][field] for role in lab.ROLES]
+        values = [r[field] for r in roles.values()]
         require(all(lab.integer(x) and 0 < x < 2**32 - 1 for x in values)
-                and len(set(values)) == len(lab.ROLES), "invalid_role_mapping")
+                and len(set(values)) == len(roles), "invalid_role_mapping")
     for key in ("launcher_sha256", "worker_sha256", "ipv6_fixture_sha256"):
         value = a[key]
         require(isinstance(value, str) and len(value) == 64
@@ -101,6 +133,8 @@ def verify_install(a):
         ("launcher_3a.py", a["launcher_sha256"]),
         ("closed_only_3a.py", a["worker_sha256"]),
         ("ipv6_linklocal_3a.py", a["ipv6_fixture_sha256"]),
+        ("probe_udp_3a.py", a["probe_sha256"]),
+        ("probe_evidence_3a.py", a["evidence_sha256"]),
     ):
         path = INSTALL / name
         info = path.lstat()
@@ -165,11 +199,13 @@ def open_pin(name, identity):
         raise
 
 
-def enter_resource(a, lib):
+def enter_network(a, lib, pin, identity):
+    require(pin in set(probe.ENDPOINT_PINS.values()) and identity != a["host_net_ns"],
+            "unexpected_network_target")
     verified_directory(PINS)
     userfd = open_pin("resource.user", a["resource_user_ns"])
     try:
-        netfd = open_pin("resource.net", a["resource_net_ns"])
+        netfd = open_pin(pin, identity)
         try:
             parent = fcntl.ioctl(userfd, NS_GET_PARENT)
             try:
@@ -189,14 +225,18 @@ def enter_resource(a, lib):
             os.close(netfd)
     finally:
         os.close(userfd)
-    lab.check_namespace(a)
+    require(lab.identity(os.stat("/proc/self/ns/user")) == a["resource_user_ns"]
+            and lab.identity(os.stat("/proc/self/ns/net")) == identity,
+            "entered_namespace_mismatch")
     for key in ("uid", "gid"):
-        expected = [(0, 0)] + [
-            (a["roles"][r][key], a["roles"][r]["host_" + key])
-            for r in lab.ROLES
-        ]
+        expected = [(0, 0)] + [(r[key], r["host_" + key]) for r in all_roles(a).values()]
         require(mapping_matches(Path("/proc/self/" + key + "_map").read_text(),
                                 expected), "namespace_id_mapping_mismatch")
+
+
+def enter_resource(a, lib):
+    enter_network(a, lib, "resource.net", a["resource_net_ns"])
+    lab.check_namespace(a)
 
 
 def configure_ipv6(a):
@@ -248,7 +288,7 @@ def set_caps(lib, cap):
 
 
 def drop_identity(a, role, cap, lib):
-    r = a["roles"][role]
+    r = all_roles(a)[role]
     last_cap = int(Path("/proc/sys/kernel/cap_last_cap").read_text())
     require(CAP_NET_ADMIN <= last_cap <= 63, "unexpected_capability_range")
     # Drop bounding privileges while child-root still holds SETPCAP.
@@ -295,7 +335,49 @@ def sandbox_spec():
     return rules
 
 
-def install_sandbox():
+def probe_sandbox_spec():
+    """Default-deny candidate, only fixed datagram socket types.
+
+    Exact syscall needs are unmeasured on the approved installation.
+    Never relax this policy automatically if a dry run fails.
+    """
+    # CPython startup/read-only imports, procfs inspection, bounded
+    # timeouts, memory, and stdio. No process or namespace creation.
+    names = ("read", "write", "readv", "writev", "close", "fstat",
+             "newfstatat", "statx", "lseek", "pread64", "getdents64",
+             "readlink", "readlinkat", "access", "faccessat", "faccessat2",
+             "getcwd", "mmap", "mprotect", "munmap", "mremap", "brk",
+             "madvise", "arch_prctl", "set_tid_address", "set_robust_list",
+             "rseq", "futex", "rt_sigaction", "rt_sigprocmask", "rt_sigreturn",
+             "sigaltstack", "getpid", "gettid", "getppid", "getuid", "geteuid",
+             "getgid", "getegid", "getresuid", "getresgid", "getgroups",
+             "uname", "getrandom", "prlimit64", "getrlimit", "clock_gettime",
+             "clock_nanosleep", "nanosleep", "poll", "ppoll", "select",
+             "pselect6", "sched_getaffinity", "exit", "exit_group",
+             "execve", "bind", "sendto", "recvfrom", "getsockname",
+             "getpeername", "getsockopt", "setsockopt", "fcntl")
+    rules = [(name, ()) for name in names]
+    # openat read-only. O_TMPFILE includes O_DIRECTORY; exclude the latter
+    # so read-only directory opens remain possible.
+    writes = (os.O_ACCMODE | os.O_CREAT | os.O_TRUNC | os.O_APPEND
+              | (getattr(os, "O_TMPFILE", 0) & ~os.O_DIRECTORY))
+    rules.append(("openat", ((2, 7, writes, 0),)))
+    for request in (lab.NS_GET_USERNS, 0x8933, 0x5421, 0x541b, 0x5401):
+        rules.append(("ioctl", ((1, 4, request, 0),)))
+    # SCMP_CMP_EQ = 4. Enumerate socket flags instead of accepting an
+    # unconstrained type/protocol. No raw, packet, TCP, Unix or netlink.
+    for family in (socket.AF_INET, socket.AF_INET6):
+        for flags in (0, socket.SOCK_CLOEXEC, socket.SOCK_NONBLOCK,
+                      socket.SOCK_CLOEXEC | socket.SOCK_NONBLOCK):
+            for protocol in (0, socket.IPPROTO_UDP):
+                rules.append(("socket", ((0, 4, family, 0),
+                                         (1, 4, socket.SOCK_DGRAM | flags, 0),
+                                         (2, 4, protocol, 0))))
+    return rules
+
+
+def install_sandbox(profile="worker"):
+    require(profile in ("worker", "probe"), "unknown_sandbox_profile")
     sec = C.CDLL("libseccomp.so.2", use_errno=True)
     sec.seccomp_init.argtypes = [C.c_uint32]
     sec.seccomp_init.restype = C.c_void_p
@@ -307,16 +389,18 @@ def install_sandbox():
     sec.seccomp_rule_add_array.restype = C.c_int
     sec.seccomp_load.argtypes = [C.c_void_p]
     sec.seccomp_load.restype = C.c_int
-    ctx = sec.seccomp_init(0x7FFF0000)  # SCMP_ACT_ALLOW with explicit deny rules
+    # Keep the existing worker deny-list unchanged. Probe uses default deny.
+    ctx = sec.seccomp_init(0x7FFF0000 if profile == "worker" else 0x00050000 | errno.EPERM)
     require(bool(ctx), "seccomp_init_failed")
     try:
-        for name, error, comparisons in sandbox_spec():
+        rules = [(name, 0x00050000 | error, cmps) for name, error, cmps in sandbox_spec()] if profile == "worker" else [(name, 0x7FFF0000, cmps) for name, cmps in probe_sandbox_spec()]
+        for name, action, comparisons in rules:
             number = sec.seccomp_syscall_resolve_name(name.encode("ascii"))
             require(number >= 0, "unknown_seccomp_syscall")
             array = (ArgCmp * len(comparisons))(
                 *(ArgCmp(*comparison) for comparison in comparisons))
             checked(sec.seccomp_rule_add_array(
-                ctx, 0x00050000 | error, number, len(array), array),
+                ctx, action, number, len(array), array),
                 "seccomp_rule_failed")
         checked(sec.seccomp_load(ctx), "seccomp_load_failed")
     finally:
@@ -347,6 +431,31 @@ def verify_role(a, role, cap):
     require(status["NoNewPrivs"].strip() == "1" and status["Seccomp"].strip() == "2",
             "role_sandbox_missing")
     lab.check_namespace(a)
+
+
+def launch_extended(task, case=None, phase=None, nonce=None):
+    require(EXECUTION_READY and lab.EXECUTION_READY and ipv6.EXECUTION_READY
+            and evidence.EXECUTION_READY and probe.EXECUTION_READY,
+            "preparation_only_execution_blocked")
+    verified_directory(INSTALL)
+    require(Path(__file__).resolve() == INSTALL / "launcher_3a.py",
+            "wrong_launcher_location")
+    a = lab.read_approval()
+    validate_mapping(a)
+    check_initial_context(a)
+    role, cap, pin, identity, argv = extended_plan(a, task, case, phase, nonce)
+    lib = libc()
+    enter_network(a, lib, pin, identity)
+    os.chdir("/")
+    drop_identity(a, role, cap, lib)
+    close_extra_descriptors()
+    if task.startswith("probe-"):
+        install_sandbox("probe")
+        probe.check_context(a, role)
+    else:
+        install_sandbox()
+        verify_role(a, role, cap)
+    os.execve(PYTHON, argv, {"PATH": "/usr/sbin:/usr/bin", "LC_ALL": "C"})
 
 
 def launch(task):
@@ -388,10 +497,17 @@ def launch(task):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("task", choices=TASKS)
+    parser.add_argument("task", choices=TASKS + EXT_TASKS)
+    parser.add_argument("--case", choices=evidence.CASE_IDS)
+    parser.add_argument("--phase", choices=probe.PHASES)
+    parser.add_argument("--nonce")
     args = parser.parse_args()
     try:
-        launch(args.task)
+        if args.task in EXT_TASKS:
+            launch_extended(args.task, args.case, args.phase, args.nonce)
+        else:
+            require(args.case is args.phase is args.nonce is None, "unexpected_task_arguments")
+            launch(args.task)
     except lab.Blocked as exc:
         lab.emit("containment_required", reason=str(exc))
         return 1

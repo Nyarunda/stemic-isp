@@ -36,9 +36,9 @@ NET_PINS = ("resource.net", "left.net", "right.net")
 PAIRS = (("sl3a_left", "sl3a_lp", "left.net"),
          ("sl3a_right", "sl3a_rp", "right.net"))
 MODULES = ("provision_3a.py", "launcher_3a.py", "closed_only_3a.py",
-           "ipv6_linklocal_3a.py")
+           "ipv6_linklocal_3a.py", "probe_udp_3a.py", "probe_evidence_3a.py")
 DIGEST_KEYS = ("provisioner_sha256", "launcher_sha256", "worker_sha256",
-               "ipv6_fixture_sha256")
+               "ipv6_fixture_sha256", "probe_sha256", "evidence_sha256")
 ATTESTATIONS = ("provider_ssh_restricted", "key_only_ssh", "console_available",
                 "vnc_disabled_outside_use", "snapshots_and_backups_off",
                 "no_snapshot_restore", "management_only_eth0",
@@ -61,8 +61,7 @@ def exact_id(value):
 
 def map_text(roles, kind):
     require(kind in ("uid", "gid"), "invalid_map_kind")
-    values = [(0, 0)] + [(roles[r][kind], roles[r]["host_" + kind])
-                         for r in lab.ROLES]
+    values = [(0, 0)] + [(r[kind], r["host_" + kind]) for r in roles.values()]
     return "".join(f"{inside} {outside} 1\n" for inside, outside in values)
 
 
@@ -81,6 +80,7 @@ def validate_bootstrap(a):
         require(len(set(values)) == len(values)
                 and all(lab.integer(v) and 0 < v < 2**32 - 1 for v in values),
                 "invalid_role_mapping")
+    launcher.all_roles(a)  # validate optional dedicated probe ID extension
     require(exact_id(a["host_user_ns"]) and exact_id(a["host_net_ns"]),
             "invalid_host_identity")
     # Never accept an imported active worker approval as a bootstrap.
@@ -200,7 +200,7 @@ def start_holder(a, new_user):
             # Trusted initial root writes exact maps; never deny setgroups as
             # a workaround, since the role launcher must clear groups.
             for kind in ("uid", "gid"):
-                Path(f"/proc/{pid}/{kind}_map").write_text(map_text(a["roles"], kind))
+                Path(f"/proc/{pid}/{kind}_map").write_text(map_text(launcher.all_roles(a), kind))
             require(os.write(go_w, b"M") == 1, "holder_handshake_failed")
         wait_byte(ready_r, b"N")
         return pid, go_w
@@ -399,6 +399,10 @@ def approval_candidate(a, identities, user, links, peers):
                      local_install_reviewed=False, ipv6_fixture_authorized=False,
                      resource_user_ns=user, resource_net_ns=identities["resource.net"],
                      links=links, peers=peers)
+    if "probe_identities" in a:
+        candidate["probe_identities"] = a["probe_identities"]
+    candidate.update(probe_role_reviewed=False, probe_topology_reviewed=False,
+                     evidence_readback_authorized=False)
     return candidate
 
 
