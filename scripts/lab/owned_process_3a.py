@@ -4,6 +4,9 @@ Preparation only. No standalone service, process admission or systemd
 installation. The final unit/cgroup binding must be separately reviewed.
 """
 import os
+import subprocess
+import hashlib
+import stat
 from pathlib import Path
 import time
 
@@ -28,6 +31,55 @@ def require(condition, reason):
 def gate():
     require(EXECUTION_READY, "preparation_only_execution_blocked")
     runtime.gate()
+
+
+UNIT = "stemic-3a-fixture.service"
+UNIT_PROPERTIES = {
+    "Id": UNIT, "User": "root", "Group": "root", "Restart": "no",
+    "Delegate": "no", "KillMode": "control-group", "Type": "exec",
+    "ControlGroup": ext.CGROUP_RELATIVE, "ActiveState": "active",
+    "FragmentPath": "/etc/systemd/system/" + UNIT, "DropInPaths": "",
+    "UnitFileState": "static",
+}
+
+
+def check_unit_properties(text):
+    require(isinstance(text, str) and len(text) <= 8192, "invalid_unit_readback")
+    fields = {}
+    for line in text.splitlines():
+        key, sep, value = line.partition("=")
+        require(sep == "=" and key in UNIT_PROPERTIES and key not in fields,
+                "invalid_unit_readback")
+        fields[key] = value
+    require(fields == UNIT_PROPERTIES, "fixture_unit_contract_mismatch")
+
+
+def verify_unit(a, group):
+    """Read-only fixed systemd contract; no service installation or control.
+
+    The final reviewed anchor unit and independent stop ordering are
+    still required. A property snapshot does not prove those semantics.
+    """
+    gate()
+    require(a.get("systemd_fixture_reviewed") is True, "fixture_unit_not_reviewed")
+    group.verify()
+    path = Path(UNIT_PROPERTIES["FragmentPath"])
+    launcher.verified_directory(path.parent)
+    info = path.lstat()
+    require(lab.root_owned(info, stat.S_ISREG) and info.st_nlink == 1,
+            "unsafe_fixture_unit")
+    digest = a.get("fixture_unit_sha256")
+    require(isinstance(digest, str) and len(digest) == 64
+            and hashlib.sha256(path.read_bytes()).hexdigest() == digest,
+            "fixture_unit_digest_mismatch")
+    result = subprocess.run(
+        ["/usr/bin/systemctl", "show", "--no-pager",
+         "--property=" + ",".join(UNIT_PROPERTIES), UNIT],
+        text=True, capture_output=True, timeout=5, close_fds=True, cwd="/",
+        env={"PATH": "/usr/sbin:/usr/bin", "LC_ALL": "C"})
+    require(result.returncode == 0, "fixture_unit_readback_failed")
+    check_unit_properties(result.stdout)
+    group.verify()
 
 
 class Accounting:
@@ -96,7 +148,7 @@ class OwnedChildren:
         ext.contain.context(a)
         require(a.get("owned_process_reviewed") is True, "owned_process_not_reviewed")
         require(isinstance(group, ext.FixedGroup), "invalid_owned_group")
-        group.verify()
+        verify_unit(a, group)
         self.group = group
         self.approval = a
         self.owner_pid = os.getpid()
@@ -117,7 +169,7 @@ class OwnedChildren:
         child = None
         record = None
         try:
-            self.group.verify()
+            verify_unit(self.approval, self.group)
             out_r, out_w = os.pipe2(os.O_CLOEXEC)
             descriptors.extend((out_r, out_w))
             go_r, go_w = os.pipe2(os.O_CLOEXEC)
