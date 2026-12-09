@@ -170,6 +170,9 @@ jobs:
           done
           python3 tests/hotspot_mock_queue_concurrency.py
 
+      - name: Pure mock activation gate timing and mutation evidence
+        run: python3 scripts/mock_activation_gate_evidence.py
+
       - name: Unit and integration tests
         run: cargo test --workspace $CARGO_LOCKED -- --nocapture
 
