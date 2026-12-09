@@ -79,7 +79,7 @@ class SupervisorTests(unittest.TestCase):
         supervisor.frames = runtime.SupervisorFrames(10)
         reader = Mock(spec=runtime.stream.BoundReader)
         reader.poll_once.return_value = "fresh_readback_not_permission"
-        now = ext.SUPERVISOR_TIMEOUT_NS + 12
+        now = ext.SUPERVISOR_TIMEOUT_NS + 9
         def feed():
             raw = json.dumps({"event": runtime.HEARTBEAT, "monotonic_ns": now - 1,
                               "owner_self_review": True}).encode() + b"\n"
