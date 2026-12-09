@@ -1,0 +1,21 @@
+# Review candidate only. External to the fixture cgroup.
+[Unit]
+Description=Stemic 3A external stop guard
+BindsTo=stemic-3a-fixture.service
+PartOf=stemic-3a-fixture.service
+After=stemic-3a-fixture.service
+OnFailure=stemic-3a-close-only.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+User=root
+Group=root
+Slice=system.slice
+Restart=no
+Delegate=no
+KillMode=control-group
+ExecStart=/usr/bin/python3 -E -s -B /opt/stemic-lab/3a/systemd_lifecycle_3a.py arm
+ExecStop=/usr/bin/python3 -E -s -B /opt/stemic-lab/3a/systemd_lifecycle_3a.py close-only
+TimeoutStartSec=30s
+TimeoutStopSec=60s
