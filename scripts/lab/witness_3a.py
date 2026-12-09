@@ -5,8 +5,10 @@ receive-only packet descriptor; no raw socket creation, tracing attach,
 privilege change, arbitrary target, forwarding or host networking.
 The external lifecycle owner must establish provenance before use.
 """
+import hashlib
 import ipaddress
 import re
+from pathlib import Path
 import socket
 import struct
 import time
@@ -169,7 +171,9 @@ def trace_plan(plan):
     trace pipe. Do not run strace from initial root or relax ptrace
     restrictions on an existing worker.
     """
-    require(plan["mode"] == "syscall", "wrong_trace_mode")
+    require(plan["mode"] == "syscall" and plan["phase"] == "denied"
+            and evidence.case_plan(plan["case"])["hook"] == "output", "wrong_trace_mode")
+    probe.payload(plan["case"], plan["phase"], plan["nonce"], 1)
     return ("/usr/bin/strace", "-qq", "-xx", "-s", "64", "-e", "trace=bind,sendto",
             "--", "/usr/bin/python3", "-E", "-s", "-B",
             "/opt/stemic-lab/3a/probe_udp_3a.py",
@@ -260,7 +264,9 @@ def receive_ingress(a, case, phase, nonce, packet_socket, check_context, ready):
     must prove descriptor provenance and role privilege on every check.
     """
     require_capture_gate()
-    require(a.get("witness_reviewed") is True and a.get("probe_topology_reviewed") is True,
+    lab.validate_approval(a, "observer")
+    require(a.get("witness_reviewed") is True and a.get("probe_topology_reviewed") is True
+            and hashlib.sha256(Path(__file__).read_bytes()).hexdigest() == a.get("witness_sha256"),
             "witness_not_approved")
     plan = witness_plan(a, case, phase, nonce)
     require(plan["mode"] == "ingress", "wrong_capture_mode")
