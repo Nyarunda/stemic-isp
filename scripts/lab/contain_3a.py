@@ -4,6 +4,7 @@ No grant, link-up, firewall write, generic command or automatic restart.
 Never run against the lab VM or in CI until separately authorized.
 """
 import ctypes as C
+import errno
 import fcntl
 import hashlib
 import json
@@ -160,13 +161,64 @@ def verify_peer_pin(a, spec, fd):
         os.close(owner)
 
 
+def restrict_peer_child(a, spec, lib, close):
+    """Trusted child-root only; no host authority, exec or inherited FDs.
+
+    The separate readback child has zero capabilities. Root in the
+    child user namespace remains a trusted role, not hostile code.
+    """
+    require(lab.identity(os.stat("/proc/self/ns/user")) == a["resource_user_ns"]
+            and lab.identity(os.stat("/proc/self/ns/net")) == spec["namespace"]
+            and a["resource_user_ns"] != a["host_user_ns"],
+            "peer_entry_identity_changed")
+    cap = launcher.CAP_NET_ADMIN if close else None
+    last_cap = int(Path("/proc/sys/kernel/cap_last_cap").read_text())
+    require(launcher.CAP_NET_ADMIN <= last_cap <= 63, "unexpected_capability_range")
+    os.setgroups([])
+    for index in range(last_cap + 1):
+        if index != cap:
+            launcher.prctl(lib, launcher.PR_CAPBSET_DROP, index)
+    launcher.prctl(lib, launcher.PR_CAP_AMBIENT, launcher.PR_CAP_AMBIENT_CLEAR_ALL)
+    launcher.set_caps(lib, cap)
+    launcher.prctl(lib, launcher.PR_SET_NO_NEW_PRIVS, 1)
+    launcher.close_extra_descriptors()
+    launcher.install_sandbox("actuator")
+    status = dict(line.split(":", 1) for line in Path("/proc/self/status").read_text()
+                  .splitlines() if ":" in line)
+    mask = 0 if cap is None else lab.NET_ADMIN
+    require(all(int(status[k].strip(), 16) == mask
+                for k in ("CapInh", "CapPrm", "CapEff", "CapBnd"))
+            and int(status["CapAmb"].strip(), 16) == 0
+            and status["NoNewPrivs"].strip() == "1"
+            and status["Seccomp"].strip() == "2"
+            and os.getresuid() == (0, 0, 0) and os.getresgid() == (0, 0, 0)
+            and not os.getgroups(), "peer_actuator_privilege_mismatch")
+    require(lab.identity(os.stat("/proc/self/ns/user")) == a["resource_user_ns"]
+            and lab.identity(os.stat("/proc/self/ns/net")) == spec["namespace"],
+            "peer_namespace_changed")
+    for name in os.listdir("/proc/self/fd"):
+        number = int(name)
+        try:
+            info = os.fstat(number)
+        except OSError as exc:
+            # The directory listing itself can contain a now-closed FD.
+            require(number > 2 and exc.errno == errno.EBADF, "descriptor_check_failed")
+            continue
+        require(number <= 2 and (stat.S_ISFIFO(info.st_mode) or stat.S_ISREG(info.st_mode)
+                or (stat.S_ISCHR(info.st_mode)
+                    and info.st_rdev == os.stat("/dev/null").st_rdev)),
+                "unexpected_actuator_descriptor")
+
+
 def close_peer_child(a, spec, fd, close):
-    """Short-lived privileged actuator, enters only its already pinned peer."""
+    """Short-lived scoped actuator, enters only its already pinned peer."""
     verify_peer_pin(a, spec, fd)
     lib = launcher.libc()
-    launcher.checked(lib.setns(fd, launcher.CLONE_NEWNET), "peer_entry_failed")
-    require(lab.identity(os.stat("/proc/self/ns/net")) == spec["namespace"],
-            "peer_entry_identity_changed")
+    # Enter the child user namespace first: no initial-namespace
+    # capability is retained by the actuator. The inherited verified
+    # target FD is checked again by the fixed launcher entry path.
+    launcher.enter_network(a, lib, spec["pin"], spec["namespace"])
+    restrict_peer_child(a, spec, lib, close)
     with socket.socket(socket.AF_NETLINK, socket.SOCK_RAW, 0) as sock:
         sock.bind((0, 0))
         sock.settimeout(2)
@@ -196,7 +248,20 @@ def child_operation(a, spec, fd, close):
             os._exit(0)
         except BaseException:
             os._exit(1)
-    pidfd = os.pidfd_open(pid)
+    try:
+        pidfd = os.pidfd_open(pid)
+    except OSError:
+        # Only the unreaped direct child; never a caller-supplied PID.
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        deadline = time.monotonic() + 2
+        while time.monotonic() < deadline:
+            if os.waitpid(pid, os.WNOHANG)[0] == pid:
+                break
+            time.sleep(0.05)
+        return False
     try:
         if not select.select([pidfd], [], [], 8)[0]:
             signal.pidfd_send_signal(pidfd, signal.SIGKILL)
@@ -359,6 +424,9 @@ def watch(processes, started_ns, stopping):
                          {r: s // 1000000 for r, s in last.items()}, False, False)
         if fault:
             return fault
+        # Separate supervisor liveness, not firewall/readback evidence.
+        # Future external owner authenticates this exact process pipe.
+        lab.emit("supervisor_heartbeat_not_proof")
 
 
 def context(a):
@@ -410,10 +478,23 @@ def supervise():
     signal.signal(signal.SIGINT, request_stop)
     try:
         require(not os.path.lexists(PINS / LATCH), "existing_containment_latch")
+        all_pins_verified = True
         for spec in specs:
-            fd = launcher.open_pin(spec["pin"], spec["namespace"])
-            pins.append((spec, fd))
-            verify_peer_pin(a, spec, fd)
+            fd = None
+            try:
+                fd = launcher.open_pin(spec["pin"], spec["namespace"])
+                verify_peer_pin(a, spec, fd)
+                pins.append((spec, fd))
+                fd = None
+            except Exception:
+                all_pins_verified = False
+            finally:
+                if fd is not None:
+                    try:
+                        os.close(fd)
+                    except OSError:
+                        all_pins_verified = False
+        require(all_pins_verified, "isolation_unverified_console_required")
         # A later reviewed orchestration must prove reciprocal FD identity,
         # closed initial state and supervisor lifecycle before any link-up.
         # Never launch workers on an already-up or substituted fixture.
