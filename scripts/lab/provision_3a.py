@@ -22,6 +22,7 @@ import sys
 import closed_only_3a as lab
 import ipv6_linklocal_3a as ipv6
 import launcher_3a as launcher
+import fixture_network_3a as network
 
 EXECUTION_READY = False
 INSTALL = launcher.INSTALL
@@ -33,12 +34,15 @@ NSENTER = "/usr/bin/nsenter"
 MOUNT = "/usr/bin/mount"
 USER_PIN = "resource.user"
 NET_PINS = ("resource.net", "left.net", "right.net")
+ALL_NET_PINS = NET_PINS + network.CONTROL_PINS
 PAIRS = (("sl3a_left", "sl3a_lp", "left.net"),
          ("sl3a_right", "sl3a_rp", "right.net"))
 MODULES = ("provision_3a.py", "launcher_3a.py", "closed_only_3a.py",
-           "ipv6_linklocal_3a.py", "probe_udp_3a.py", "probe_evidence_3a.py")
+           "ipv6_linklocal_3a.py", "probe_udp_3a.py", "probe_evidence_3a.py",
+           "fixture_network_3a.py")
 DIGEST_KEYS = ("provisioner_sha256", "launcher_sha256", "worker_sha256",
-               "ipv6_fixture_sha256", "probe_sha256", "evidence_sha256")
+               "ipv6_fixture_sha256", "probe_sha256", "evidence_sha256",
+               "fixture_network_sha256")
 ATTESTATIONS = ("provider_ssh_restricted", "key_only_ssh", "console_available",
                 "vnc_disabled_outside_use", "snapshots_and_backups_off",
                 "no_snapshot_restore", "management_only_eth0",
@@ -81,6 +85,9 @@ def validate_bootstrap(a):
                 and all(lab.integer(v) and 0 < v < 2**32 - 1 for v in values),
                 "invalid_role_mapping")
     launcher.all_roles(a)  # validate optional dedicated probe ID extension
+    if "probe_identities" in a:
+        require(a.get("fixture_network_preparation_authorized") is True,
+                "down_network_preparation_not_approved")
     require(exact_id(a["host_user_ns"]) and exact_id(a["host_net_ns"]),
             "invalid_host_identity")
     # Never accept an imported active worker approval as a bootstrap.
@@ -258,7 +265,7 @@ def verify_pin(name, expected):
 
 
 def inspect_links(net_pin, identities):
-    require(net_pin in NET_PINS, "unknown_namespace_pin")
+    require(net_pin in ALL_NET_PINS, "unknown_namespace_pin")
     verify_pin(net_pin, identities[net_pin])
     result = lab.parse_json(fixed_command(
         [NSENTER, "--net=" + str(PINS / net_pin), "--", lab.IP,
@@ -290,8 +297,11 @@ def nsid_response(data, sequence):
 
 def query_peer_nsid(source, target, identities):
     """Enter only a pinned netns in a short-lived child; use target FD, not name."""
-    require(source in NET_PINS and target in NET_PINS and source != target,
-            "invalid_nsid_query")
+    # Only the fixed reciprocal resource pairs or the unrelated control pair.
+    allowed = {(src, dst) for _, _, peer in PAIRS
+               for src, dst in (("resource.net", peer), (peer, "resource.net"))}
+    allowed.update((network.CONTROL_PINS, tuple(reversed(network.CONTROL_PINS))))
+    require((source, target) in allowed, "invalid_nsid_query")
     readfd, writefd = os.pipe()
     pid = os.fork()
     if pid == 0:
@@ -388,6 +398,30 @@ def peer_manifest(inventories, nsids, identities):
     return links, peers
 
 
+def control_manifest(inventories, identities, nsids):
+    left, right = network.CONTROL_PINS
+    require(set(inventories) == set(identities) == set(ALL_NET_PINS)
+            and all(exact_id(v) for v in identities.values())
+            and len({tuple(v) for v in identities.values()}) == len(ALL_NET_PINS),
+            "overlapping_control_namespaces")
+    require(set(nsids) == {(left, right), (right, left)}
+            and all(lab.integer(v) for v in nsids.values()), "invalid_control_nsids")
+    result = {}
+    for source, target, name, other in (
+            (left, right, "sl3a_cl", "sl3a_cr"),
+            (right, left, "sl3a_cr", "sl3a_cl")):
+        here = checked_inventory(inventories[source], network.LINK_NAMES[source])[name]
+        there = checked_inventory(inventories[target], network.LINK_NAMES[target])[other]
+        require(here.get("link_index") == there["ifindex"]
+                and here.get("link_netnsid") == nsids[(source, target)],
+                "control_peer_identity_mismatch")
+        result[source] = {"namespace": identities[source], "ifname": name,
+                          "ifindex": here["ifindex"], "peer_pin": target,
+                          "peer_ifindex": there["ifindex"],
+                          "peer_netnsid": nsids[(source, target)]}
+    return result
+
+
 def approval_candidate(a, identities, user, links, peers):
     """Not an approval: all review/run flags intentionally false."""
     candidate = {key: a[key] for key in
@@ -406,6 +440,70 @@ def approval_candidate(a, identities, user, links, peers):
     return candidate
 
 
+def configure_down_candidate(a, candidate, identities):
+    """Apply only fixed down-only synthetic intent in a future approved stage.
+
+    Local command success and local readback are not independent
+    evidence. Never raise an interface or promote candidate authority.
+    Full route/neighbor/role and kernel proof is still a run blocker.
+    """
+    require(EXECUTION_READY and network.EXECUTION_READY and lab.EXECUTION_READY
+            and launcher.EXECUTION_READY and ipv6.EXECUTION_READY,
+            "preparation_only_execution_blocked")
+    require(a.get("fixture_network_preparation_authorized") is True
+            and candidate["run_authorized"] is False
+            and candidate["linkup_authorized"] is False, "down_network_preparation_not_approved")
+    plan = network.configuration_plan(candidate)
+    require(set(identities) == set(ALL_NET_PINS), "incomplete_fixture_namespaces")
+
+    def check_down():
+        host_context(a)
+        for pin_name in ALL_NET_PINS:
+            require(identities[pin_name] != a["host_net_ns"], "host_namespace_refused")
+            indexed = checked_inventory(inspect_links(pin_name, identities),
+                                        network.LINK_NAMES[pin_name])
+            for entry in candidate["probe_endpoints"].values():
+                if entry["pin"] == pin_name:
+                    link = indexed[entry["ifname"]]
+                    require(link["ifindex"] == entry["ifindex"]
+                            and link["address"] == entry["mac"]
+                            and "LOWER_UP" not in link["flags"], "fixture_identity_changed")
+
+    def local(pin_name, argv):
+        require(pin_name in ALL_NET_PINS, "unexpected_network_target")
+        check_down()
+        verify_pin(pin_name, identities[pin_name])
+        output = fixed_command([NSENTER, "--net=" + str(PINS / pin_name), "--", *argv])
+        verify_pin(pin_name, identities[pin_name])
+        check_down()
+        return output
+
+    # Configuration is confined to the fresh fixture while all links
+    # remain down. A failed write/readback stops; no rollback guessing.
+    for pin_name, key, value in plan["settings"]:
+        local(pin_name, ["/usr/sbin/sysctl", "-w", f"{key}={value}"])
+        require(local(pin_name, ["/usr/sbin/sysctl", "-n", key]).strip() == str(value),
+                "fixture_sysctl_readback_mismatch")
+    for pin_name, iface, family, address, prefix, nodad in plan["addresses"]:
+        argv = [lab.IP, f"-{family}", "address", "add", f"{address}/{prefix}",
+                "dev", iface]
+        if nodad:
+            argv.append("nodad")
+        local(pin_name, argv)
+    for pin_name, iface, family, address, mac, state in plan["neighbors"]:
+        local(pin_name, [lab.IP, f"-{family}", "neigh", "add", address,
+                         "lladdr", mac, "nud", state, "dev", iface])
+    for pin_name, iface, family, target, prefix, gateway, flag in plan["routes"]:
+        local(pin_name, [lab.IP, f"-{family}", "route", "add", f"{target}/{prefix}",
+                         "via", gateway, "dev", iface, flag])
+    # Retain only a non-authorizing marker; a later independent
+    # collector must inspect all actual settings, addresses, neighbors,
+    # route tables/rules, peer identity and offload before link-up.
+    check_down()
+    candidate["down_configuration_commands_completed"] = True
+    candidate["fixture_network_configured"] = False
+
+
 def write_candidate(candidate):
     path = PINS / CANDIDATE
     data = (json.dumps(candidate, sort_keys=True, indent=2) + "\n").encode()
@@ -420,24 +518,26 @@ def write_candidate(candidate):
 
 def provision():
     require(EXECUTION_READY and lab.EXECUTION_READY and launcher.EXECUTION_READY
-            and ipv6.EXECUTION_READY, "preparation_only_execution_blocked")
+            and ipv6.EXECUTION_READY and network.EXECUTION_READY,
+            "preparation_only_execution_blocked")
     a = read_bootstrap()
     validate_bootstrap(a)
     verify_context(a)
     os.mkdir(PINS, 0o700)  # exclusive; no stale fixture adoption
     holders = []
+    pins = ALL_NET_PINS if "probe_identities" in a else NET_PINS
     try:
         resource = start_holder(a, True)
         holders.append(resource)
         user = pin(a, resource[0], "user", USER_PIN)
         identities = {"resource.net": pin(a, resource[0], "net", "resource.net")}
-        for name in NET_PINS[1:]:
+        for name in pins[1:]:
             holder = start_holder(a, False)
             holders.append(holder)
             identities[name] = pin(a, holder[0], "net", name)
-        require(len({tuple(v) for v in identities.values()}) == 3,
+        require(len({tuple(v) for v in identities.values()}) == len(pins),
                 "overlapping_network_namespaces")
-        for name in NET_PINS:
+        for name in pins:
             checked_inventory(inspect_links(name, identities), {"lo"})
         for (local, remote, peer), holder in zip(PAIRS, holders[1:]):
             host_context(a)
@@ -451,12 +551,38 @@ def provision():
                            "--", lab.IP, "link", "add", "name", local,
                            "type", "veth", "peer", "name", remote,
                            "netns", str(holder[0])])
-        inventories = {name: inspect_links(name, identities) for name in NET_PINS}
+        if pins == ALL_NET_PINS:
+            left, right = network.CONTROL_PINS
+            host_context(a)
+            verify_pin(left, identities[left])
+            verify_pin(right, identities[right])
+            target = holders[pins.index(right)][0]
+            require(lab.identity(os.stat(f"/proc/{target}/ns/net"))
+                    == identities[right], "control_holder_changed")
+            fixed_command([NSENTER, "--net=" + str(PINS / left), "--", lab.IP,
+                           "link", "add", "name", "sl3a_cl", "type", "veth",
+                           "peer", "name", "sl3a_cr", "netns", str(target)])
+        inventories = {name: inspect_links(name, identities) for name in pins}
         nsids = {(src, dst): query_peer_nsid(src, dst, identities)
                  for _, _, peer in PAIRS
                  for src, dst in (("resource.net", peer), (peer, "resource.net"))}
-        links, peers = peer_manifest(inventories, nsids, identities)
-        write_candidate(approval_candidate(a, identities, user, links, peers))
+        links, peers = peer_manifest({n: inventories[n] for n in NET_PINS}, nsids,
+                                     {n: identities[n] for n in NET_PINS})
+        candidate = approval_candidate(a, identities, user, links, peers)
+        if pins == ALL_NET_PINS:
+            left, right = network.CONTROL_PINS
+            control_nsids = {(src, dst): query_peer_nsid(src, dst, identities)
+                             for src, dst in ((left, right), (right, left))}
+            candidate["control_links"] = control_manifest(inventories, identities, control_nsids)
+            indexed = {name: checked_inventory(inventories[name], network.LINK_NAMES[name])
+                       for name in pins}
+            candidate["probe_endpoints"] = network.endpoint_manifest(candidate, identities, indexed)
+            # The candidate carries intent only, not a configured topology.
+            candidate["fixture_network_reviewed"] = False
+            candidate["fixture_network_configured"] = False
+            candidate["linkup_authorized"] = False
+            configure_down_candidate(a, candidate, identities)
+        write_candidate(candidate)
         lab.emit("down_fixture_candidate_not_run_approval")
     finally:
         # Reap only our children; bind mounts retain namespace identity.
