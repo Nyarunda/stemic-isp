@@ -1399,17 +1399,16 @@ async fn adaptive_mock_fleet_benchmark() {
             .fetch_one(&app.migrator_pool)
             .await
             .unwrap();
-    assert_eq!(published, count, "initial sweep incomplete");
-    assert_eq!(distinct as usize, count, "duplicate or missed router");
     let commands: usize = mocks
         .iter()
         .map(|m| m.stats.commands.load(Ordering::SeqCst))
         .sum();
-    assert_eq!(commands, 4 * count);
+    let complete = published == count && distinct as usize == count && commands == 4 * count;
     durations.sort_unstable();
     let p95 = durations[(durations.len() * 95).div_ceil(100) - 1];
     println!(
-        "MOCK_FLEET_RESULT size={count} low={low} published={published} skipped={skipped} \
+        "MOCK_FLEET_RESULT size={count} low={low} complete={complete} distinct={distinct} \
+         published={published} skipped={skipped} \
          rotations={rotation} enrollment_ms={enrollment_ms} elapsed_s={wall:.3} \
          reads_per_s={:.2} cpu_ticks={cpu} baseline_rss_kib={baseline_rss} \
          sampled_peak_rss_kib={} sampled_peak_busy_db={} tick_p95_us={p95} commands={commands}",
@@ -1417,4 +1416,9 @@ async fn adaptive_mock_fleet_benchmark() {
         peak_rss.load(Ordering::Relaxed),
         peak_busy.load(Ordering::Relaxed),
     );
+    // Emit measurements before asserting coverage so a bounded incomplete
+    // sweep still provides evidence. Incomplete or duplicate runs fail CI.
+    assert_eq!(published, count, "initial sweep incomplete");
+    assert_eq!(distinct as usize, count, "duplicate or missed router");
+    assert_eq!(commands, 4 * count);
 }
