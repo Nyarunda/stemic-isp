@@ -277,29 +277,6 @@ onMounted(load)
         </div>
       </div>
 
-      <div class="card">
-        <div class="card-header"><h2>Batches</h2></div>
-        <div class="table-wrap">
-          <table>
-            <thead><tr><th>Pass</th><th>Value each</th><th>Made</th><th>Unused</th><th>Redeemed</th><th>Expired</th><th>Voided</th><th>Expires</th><th v-if="canVoid"><span class="sr-only">Void</span></th></tr></thead>
-            <tbody>
-              <tr v-for="batch in batches" :key="batch.id">
-                <td><div class="cell-primary">{{ batch.plan_name }}</div><div class="cell-secondary">{{ formatDuration(batch.duration_minutes) }}</div></td>
-                <td>{{ formatKes(batch.face_minor) }}</td>
-                <td>{{ batch.quantity }}</td>
-                <td>{{ batch.issued }}</td>
-                <td>{{ batch.redeemed }}</td>
-                <td>{{ batch.expired }}</td>
-                <td>{{ batch.voided }}</td>
-                <td>{{ formatTime(batch.expires_at) }}</td>
-                <td v-if="canVoid"><button class="btn btn-outline btn-sm" type="button" :disabled="!batch.issued" @click="startVoid(batch)">Void…</button></td>
-              </tr>
-            </tbody>
-          </table>
-          <p v-if="!batches.length" class="empty">No batches yet.</p>
-        </div>
-      </div>
-
       <form v-if="canVoid && voidBatch" class="card" data-testid="void-form" @submit.prevent="requestVoid">
         <div class="card-header">
           <h2>Void unused vouchers: {{ voidBatch.plan_name }}</h2>
@@ -329,6 +306,29 @@ onMounted(load)
           </div>
         </div>
       </form>
+
+      <div class="card">
+        <div class="card-header"><h2>Batches</h2></div>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Pass</th><th>Value each</th><th>Made</th><th>Unused</th><th>Redeemed</th><th>Expired</th><th>Voided</th><th>Expires</th><th v-if="canVoid"><span class="sr-only">Void</span></th></tr></thead>
+            <tbody>
+              <tr v-for="batch in batches" :key="batch.id">
+                <td><div class="cell-primary">{{ batch.plan_name }}</div><div class="cell-secondary">{{ formatDuration(batch.duration_minutes) }}</div></td>
+                <td>{{ formatKes(batch.face_minor) }}</td>
+                <td>{{ batch.quantity }}</td>
+                <td>{{ batch.issued }}</td>
+                <td>{{ batch.redeemed }}</td>
+                <td>{{ batch.expired }}</td>
+                <td>{{ batch.voided }}</td>
+                <td>{{ formatTime(batch.expires_at) }}</td>
+                <td v-if="canVoid"><button class="btn btn-outline btn-sm" type="button" :disabled="!batch.issued" @click="startVoid(batch)">Void…</button></td>
+              </tr>
+            </tbody>
+          </table>
+          <p v-if="!batches.length" class="empty">No batches yet.</p>
+        </div>
+      </div>
 
       <div v-if="voids.length" class="card" data-testid="void-list">
         <div class="card-header"><h2>Voids</h2><p class="description">Nothing moves until a second person approves. A sole owner may approve their own.</p></div>
@@ -364,6 +364,7 @@ onMounted(load)
 <style scoped>
 .actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 .stack { display: flex; flex-direction: column; gap: 16px; }
+.stack > * { flex-shrink: 0; }
 .codes { columns: 2 220px; list-style: none; padding: 0; margin: 12px 0 0; font-family: ui-monospace, monospace; }
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 </style>
