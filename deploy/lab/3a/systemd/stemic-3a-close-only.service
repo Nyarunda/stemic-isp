@@ -1,0 +1,14 @@
+# Review candidate only. No dependency that starts the fixture.
+[Unit]
+Description=Stemic 3A independent close-only failure fallback
+
+[Service]
+Type=oneshot
+User=root
+Group=root
+Slice=system.slice
+Restart=no
+Delegate=no
+KillMode=control-group
+ExecStart=/usr/bin/python3 -E -s -B /opt/stemic-lab/3a/systemd_lifecycle_3a.py close-only
+TimeoutStartSec=60s
