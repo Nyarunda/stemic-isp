@@ -113,7 +113,8 @@ def verify_install(a):
 
 
 def check_initial_context(a):
-    require(os.getuid() == os.geteuid() == 0, "operator_root_required")
+    require(os.getresuid() == (0, 0, 0) and os.getresgid() == (0, 0, 0),
+            "operator_root_required")
     require(os.environ.get("CI") is None and os.environ.get("GITHUB_ACTIONS") is None,
             "ci_execution_refused")
     require(os.uname().release == lab.KERNEL, "kernel_mismatch")
@@ -218,6 +219,7 @@ def configure_ipv6(a):
             require(int(path.read_text().strip()) == value, "sysctl_readback_mismatch")
     lab.topology(a, down=True)
     lab.check_namespace(a)
+    require(lab.empty_rules(lab.rules(a)), "nonempty_ruleset_refused")
     for name in VETH:
         for key, value in IPV6_VALUES:
             require(int(Path("/proc/sys/net/ipv6/conf", name, key).read_text().strip())
@@ -351,6 +353,11 @@ def launch(task):
     require(EXECUTION_READY and lab.EXECUTION_READY and ipv6.EXECUTION_READY,
             "preparation_only_execution_blocked")
     selected = plan(task)
+    # Do not trust an import from an arbitrary checkout. The operator must
+    # start this from the root-controlled installed package with -E -s -B.
+    verified_directory(INSTALL)
+    require(Path(__file__).resolve() == INSTALL / "launcher_3a.py",
+            "wrong_launcher_location")
     a = lab.read_approval()
     validate_mapping(a)
     check_initial_context(a)
@@ -362,6 +369,15 @@ def launch(task):
     role, cap, argv = selected
     if task.startswith("ipv6-"):
         require(a.get("ipv6_fixture_authorized") is True, "fixture_not_approved")
+    # The launcher does not bring up links or claim containment. Initial
+    # enforcer launch must see the approved down/empty fixture.
+    if role == "enforcer":
+        lab.topology(a, down=True)
+        require(lab.empty_rules(lab.rules(a)), "nonempty_ruleset_refused")
+        for name in VETH:
+            for key, value in IPV6_VALUES:
+                require(int(Path("/proc/sys/net/ipv6/conf", name, key).read_text().strip())
+                        == value, "ipv6_setup_not_verified")
     os.chdir("/")
     drop_identity(a, role, cap, lib)
     install_sandbox()
