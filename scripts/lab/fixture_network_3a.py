@@ -119,6 +119,18 @@ def validate_manifest(a):
         require(entry["ifname"] == FIXED_IFNAME[name]
                 and entry["addresses"] == planned_addresses(name),
                 "unexpected_fixture_address_or_link")
+    controls = a["control_links"]
+    require(set(controls) == set(CONTROL_PINS), "missing_control_peer_manifest")
+    for source, target, endpoint, other in (
+            (CONTROL_PINS[0], CONTROL_PINS[1], "control_left", "control_right"),
+            (CONTROL_PINS[1], CONTROL_PINS[0], "control_right", "control_left")):
+        link = controls[source]
+        require(link["namespace"] == entries[endpoint]["namespace"]
+                and link["ifname"] == entries[endpoint]["ifname"]
+                and link["ifindex"] == entries[endpoint]["ifindex"]
+                and link["peer_pin"] == target
+                and link["peer_ifindex"] == entries[other]["ifindex"]
+                and lab.integer(link["peer_netnsid"]), "control_peer_manifest_mismatch")
     macs = [valid_mac(entry["mac"]) for entry in entries.values()]
     require(len(set(macs)) == len(macs), "duplicate_fixture_mac")
     return entries
@@ -183,7 +195,9 @@ def verify_configured(plan, observed):
         require(isinstance(seen, (tuple, list))
                 and all(isinstance(row, (tuple, list)) for row in seen)
                 and len(seen) == len(values)
-                and set(map(tuple, seen)) == set(values), "network_readback_mismatch")
+                and {tuple((type(v), v) for v in row) for row in seen}
+                == {tuple((type(v), v) for v in row) for row in values},
+                "network_readback_mismatch")
 
 
 def review_linkup(now_ns, boot, generation, observations):
