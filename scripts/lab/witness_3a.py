@@ -160,6 +160,28 @@ def validate_trace(plan, records, binding):
     return results
 
 
+def trace_plan(plan):
+    """Fixed future direct-child trace invocation, never attach to a PID.
+
+    This is a plan only. A separately reviewed launcher must establish
+    the sender namespace/UID, zero caps, child sandbox and dedicated
+    trace pipe. Do not run strace from initial root or relax ptrace
+    restrictions on an existing worker.
+    """
+    require(plan["mode"] == "syscall", "wrong_trace_mode")
+    return ("/usr/bin/strace", "-qq", "-xx", "-s", "64", "-e", "trace=bind,sendto",
+            "--", "/usr/bin/python3", "-E", "-s", "-B",
+            "/opt/stemic-lab/3a/probe_udp_3a.py",
+            plan["case"], plan["phase"], plan["nonce"], "send")
+
+
+def complete_output_trace(plan, records, binding, sender_attempts, started_ns, finished_ns):
+    results = validate_trace(plan, records, binding)
+    require(results == sender_attempts, "sender_trace_result_mismatch")
+    return witness_frame(plan, started_ns, finished_ns,
+                         [item["sequence"] for item in results])
+
+
 def require_capture_gate():
     require(EXECUTION_READY and network.EXECUTION_READY and evidence.EXECUTION_READY
             and probe.EXECUTION_READY and lab.EXECUTION_READY,
