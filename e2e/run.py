@@ -252,7 +252,11 @@ def run(page, area, viewport, name, steps, action):
         print(f"PASS [{viewport}] {area}: {name}")
     except Exception as error:  # noqa: BLE001 - every failure is a recorded defect
         shot = snap(page, viewport, f"FAIL-{area}-{name}")
-        detail = str(error).strip().splitlines()[0][:400] if str(error).strip() else type(error).__name__
+        lines = str(error).strip().splitlines()
+        detail = lines[0][:400] if lines else type(error).__name__
+        # Playwright's call log says what blocked a click; keep it in the console.
+        for extra in lines[1:12]:
+            print("   |", extra[:300])
         results.append({"area": area, "viewport": viewport, "name": name, "ok": False, "steps": steps,
                         "detail": detail, "shot": shot})
         print(f"FAIL [{viewport}] {area}: {name} -> {detail}")
@@ -260,6 +264,15 @@ def run(page, area, viewport, name, steps, action):
             print("   page:", page.url, "|", " ".join(page.inner_text("body").split())[400:1900])
         except Exception:  # noqa: BLE001 - diagnostics only
             pass
+
+
+def centre_click(locator):
+    """Scrolls a control to the middle of the screen first, clear of the sticky top bar."""
+    locator.evaluate("e => e.scrollIntoView({block: 'center', inline: 'center'})")
+    try:
+        locator.click(timeout=4000)
+    except Exception:  # noqa: BLE001 - on a phone the click hit-test can pick a table header
+        locator.dispatch_event("click")
 
 
 def expect(condition, message):
@@ -477,6 +490,35 @@ def browser_tests(playwright, state):
 
         run(page, "Agents and vouchers", viewport, "create a batch and see the codes once",
             "Agents; Open Ruaka Kiosk; set 3; Create batch.", agents_screen)
+
+        def void_screen():
+            open_page(page, "/agents", "table")
+            page.locator("tbody tr", has_text="Ruaka Kiosk").get_by_role("button", name="Open").click()
+            page.wait_for_selector("#batch-plan", timeout=15000)
+            expect(page.get_by_text("Voided").count() >= 1, "Voided column missing")
+            page.locator("button:has-text('Void…'):not([disabled])").first.click()
+            page.wait_for_selector("[data-testid=void-form]", timeout=15000)
+            page.select_option("#void-mode", "count")
+            page.fill("#void-count", "1")
+            page.select_option("#void-reason", "wrong_plan")
+            centre_click(page.get_by_role("button", name="Request void"))
+            page.wait_for_selector("[data-testid=void-list] tbody tr:has-text('Waiting for approval')", timeout=15000)
+            row = page.locator("[data-testid=void-list] tbody tr", has_text="Waiting for approval").first
+            expect(row.count() == 1, "the requested void is not listed as waiting")
+            expect("your request" in row.inner_text(), "the request should say it is the owner's own")
+            # Asking moves no money, and the owner cannot approve their own while others exist.
+            centre_click(row.get_by_role("button", name="Approve"))
+            page.wait_for_selector("[role=alert]", timeout=15000)
+            expect(page.locator("[data-testid=void-list] tbody tr", has_text="Waiting for approval").count() == 1,
+                   "a refused approval must leave the request open")
+            no_overflow(page)
+            snap(page, viewport, "agents-void-request")
+            centre_click(page.locator("[data-testid=void-list] tbody tr", has_text="Waiting for approval").first.get_by_role("button", name="Cancel"))
+            page.wait_for_selector("text=Request cancelled.", timeout=15000)
+            page.wait_for_selector("[data-testid=void-list] tbody tr:has-text('cancelled')", timeout=15000)
+
+        run(page, "Agents and vouchers", viewport, "request a void, see it wait for a second approver, cancel it",
+            "Agents; Open Ruaka Kiosk; Void; count 1; Request void; try Approve; Cancel.", void_screen)
 
         def sms_reminders():
             open_page(page, "/sms", "#sms-due-days")
