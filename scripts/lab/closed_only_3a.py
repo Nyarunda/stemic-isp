@@ -20,6 +20,10 @@ import time
 
 KERNEL = "6.8.0-155-generic"
 NFT_VERSION = "1.0.9"
+# Preparation-only hard interlock. A reviewed launcher, independent
+# containment and probe/reboot harness are prerequisites to removing it.
+# A local approval file or a CLI argument cannot bypass this interlock.
+EXECUTION_READY = False
 APPROVAL_DIR = "/etc/stemic-lab"
 APPROVAL_FILE = "3a-run-approved.json"
 NFT = "/usr/sbin/nft"
@@ -151,6 +155,10 @@ def check_topology(links, addresses, routes, expected, down=False):
         pinned = expected[name]
         require(index == pinned["ifindex"] and "master" not in link
                 and "master_index" not in link, "interface_identity_changed")
+        require(not ({"xdp", "xdp_prog_id", "xdp_attached"} & set(link)),
+                "unexpected_xdp")
+        if down:
+            require("UP" not in link.get("flags", []), "transit_not_down")
         if name == "lo":
             require(link.get("link_type") == "loopback", "unexpected_link_kind")
         else:
@@ -159,8 +167,6 @@ def check_topology(links, addresses, routes, expected, down=False):
                     and integer(link.get("link_netnsid"))
                     and link["link_netnsid"] == pinned["peer_netnsid"],
                     "unexpected_veth_peer")
-            if down:
-                require("UP" not in link.get("flags", []), "transit_not_down")
     require(names == LINKS, "missing_links")
     require(isinstance(addresses, list) and len(addresses) == 3,
             "unexpected_addresses")
@@ -189,7 +195,19 @@ def check_topology(links, addresses, routes, expected, down=False):
         allowed.append(ipaddress.ip_network("ff00::/8"))
         require(any(network.version == a.version and network.subnet_of(a)
                     for a in allowed), "unexpected_route")
-    return {name: expected[name]["ifindex"] for name in sorted(names)}
+    # Compare bounded structural observations, not interface indexes alone.
+    # Strip transient address lifetimes from the comparison; do not expose
+    # the raw topology in evidence emitted to stdout.
+    stable_addresses = sorted(
+        (iface["ifname"], addr["local"], addr["prefixlen"])
+        for iface in addresses for addr in iface.get("addr_info", [])
+    )
+    return {
+        "links": sorted((link["ifname"], link["ifindex"],
+                         sorted(link.get("flags", []))) for link in links),
+        "addresses": stable_addresses,
+        "routes": sorted(json.dumps(route, sort_keys=True) for route in routes),
+    }
 
 
 def root_owned(info, mode):
@@ -359,16 +377,21 @@ def emit(event, **fields):
 
 
 def run(role):
+    # This PR prepares workers but does not supply a reviewed launcher,
+    # independent actuator or complete traffic/reboot harness. Fail before
+    # touching the approval path or running any command.
+    require(EXECUTION_READY, "preparation_only_execution_blocked")
     # Never retry an uncertain mutation; stop and demand independent containment.
     a = read_approval()
     check_worker_context(a, role)
     if role == "observer":
-        emit("observer_ready", interfaces=topology(a))
+        topology(a)
+        emit("observer_ready_not_traffic_proof")
         while True:
             time.sleep(0.25)
             check_namespace(a)
             topology(a)
-    require(re.search(r"^nftables v1\.0\.9(?:\s|$)",
+    require(re.search(r"^nftables v" + re.escape(NFT_VERSION) + r"(?:\s|$)",
                       command(a, [NFT, "--version"])), "nft_version_mismatch")
     if role == "readback":
         emit("closed_readback_not_traffic_proof", counters=readback(a))
