@@ -4,6 +4,7 @@ No grant, link-up, firewall write, generic command or automatic restart.
 Never run against the lab VM or in CI until separately authorized.
 """
 import ctypes as C
+import errno
 import fcntl
 import hashlib
 import json
@@ -195,8 +196,18 @@ def restrict_peer_child(a, spec, lib, close):
     require(lab.identity(os.stat("/proc/self/ns/user")) == a["resource_user_ns"]
             and lab.identity(os.stat("/proc/self/ns/net")) == spec["namespace"],
             "peer_namespace_changed")
-    require(all(int(name) <= 2 for name in os.listdir("/proc/self/fd")
-                if os.path.exists("/proc/self/fd/" + name)), "unexpected_actuator_descriptor")
+    for name in os.listdir("/proc/self/fd"):
+        number = int(name)
+        try:
+            info = os.fstat(number)
+        except OSError as exc:
+            # The directory listing itself can contain a now-closed FD.
+            require(number > 2 and exc.errno == errno.EBADF, "descriptor_check_failed")
+            continue
+        require(number <= 2 and (stat.S_ISFIFO(info.st_mode) or stat.S_ISREG(info.st_mode)
+                or (stat.S_ISCHR(info.st_mode)
+                    and info.st_rdev == os.stat("/dev/null").st_rdev)),
+                "unexpected_actuator_descriptor")
 
 
 def close_peer_child(a, spec, fd, close):
@@ -237,7 +248,20 @@ def child_operation(a, spec, fd, close):
             os._exit(0)
         except BaseException:
             os._exit(1)
-    pidfd = os.pidfd_open(pid)
+    try:
+        pidfd = os.pidfd_open(pid)
+    except OSError:
+        # Only the unreaped direct child; never a caller-supplied PID.
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        deadline = time.monotonic() + 2
+        while time.monotonic() < deadline:
+            if os.waitpid(pid, os.WNOHANG)[0] == pid:
+                break
+            time.sleep(0.05)
+        return False
     try:
         if not select.select([pidfd], [], [], 8)[0]:
             signal.pidfd_send_signal(pidfd, signal.SIGKILL)
