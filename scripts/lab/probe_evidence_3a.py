@@ -281,12 +281,14 @@ def snapshot(a, phase, sequence):
     first = lab.check_closed_rules(lab.rules(a))
     links = lab.parse_json(lab.command(a, [lab.IP, "-d", "-j", "link", "show"]))
     carrier = carrier_state(links, a["links"])
-    second = lab.check_closed_rules(lab.rules(a))
     if phase == "up":
         last_shape = ipv6.collect(a, "up")
     else:
         last_shape = lab.topology(a, down=True)
     require(first_shape == last_shape, "readback_topology_changed")
+    final_links = lab.parse_json(lab.command(a, [lab.IP, "-d", "-j", "link", "show"]))
+    require(carrier_state(final_links, a["links"]) == carrier, "carrier_changed")
+    second = lab.check_closed_rules(lab.rules(a))
     counter_delta(first, second)
     lab.check_namespace(a)
     result = {"event": "independent_closed_readback", "owner_self_review": True,
