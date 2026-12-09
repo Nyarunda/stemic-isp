@@ -127,20 +127,44 @@ def verified_directory(path):
         require(lab.root_owned(part.lstat(), stat.S_ISDIR), "unsafe_install_directory")
 
 
+# Complete reviewed installation registry; bootstrap and active
+# approval use the same module/key pairs. No automatic digest refresh.
+INSTALL_MODULES = (
+    ("provision_3a.py", "provisioner_sha256"),
+    ("launcher_3a.py", "launcher_sha256"),
+    ("closed_only_3a.py", "worker_sha256"),
+    ("ipv6_linklocal_3a.py", "ipv6_fixture_sha256"),
+    ("probe_udp_3a.py", "probe_sha256"),
+    ("probe_evidence_3a.py", "evidence_sha256"),
+    ("fixture_network_3a.py", "fixture_network_sha256"),
+    ("contain_3a.py", "supervisor_sha256"),
+    ("fault_lifecycle_3a.py", "fault_lifecycle_sha256"),
+    ("witness_3a.py", "witness_sha256"),
+    ("readback_stream_3a.py", "readback_stream_sha256"),
+    ("external_containment_3a.py", "external_containment_sha256"),
+    ("runtime_owner_3a.py", "runtime_owner_sha256"),
+    ("owned_process_3a.py", "owned_process_sha256"),
+    ("evidence_retention_3a.py", "evidence_retention_sha256"),
+)
+
+
+def validate_install_digests(a):
+    for _, key in INSTALL_MODULES:
+        digest = a.get(key)
+        require(isinstance(digest, str) and len(digest) == 64
+                and all(c in "0123456789abcdef" for c in digest),
+                "invalid_install_digest")
+
+
 def verify_install(a):
+    validate_install_digests(a)
     verified_directory(INSTALL)
-    for name, digest in (
-        ("launcher_3a.py", a["launcher_sha256"]),
-        ("closed_only_3a.py", a["worker_sha256"]),
-        ("ipv6_linklocal_3a.py", a["ipv6_fixture_sha256"]),
-        ("probe_udp_3a.py", a["probe_sha256"]),
-        ("probe_evidence_3a.py", a["evidence_sha256"]),
-    ):
+    for name, key in INSTALL_MODULES:
         path = INSTALL / name
         info = path.lstat()
         require(lab.root_owned(info, stat.S_ISREG) and info.st_nlink == 1,
                 "unsafe_install_file")
-        require(hashlib.sha256(path.read_bytes()).hexdigest() == digest,
+        require(hashlib.sha256(path.read_bytes()).hexdigest() == a[key],
                 "install_digest_mismatch")
     require(Path(__file__).resolve() == INSTALL / "launcher_3a.py",
             "wrong_launcher_location")
