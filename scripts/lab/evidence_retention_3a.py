@@ -131,6 +131,24 @@ def retain(children, reader, sink):
     return children.tracked("retain_readback", transfer)
 
 
+def final_flush(owner, reader, sink):
+    """Best effort AFTER close/drain returns, never an admission or ACK.
+
+    Keep originals and failure latches even when writing succeeds.
+    No retry of a failed sink; no claim of bounded fsync latency.
+    """
+    gate()
+    if not owner.latched or reader is None or sink.failed:
+        return False
+    try:
+        samples = reader.stream.samples
+        if not samples:
+            return True
+        return sink.accept(json.loads(json.dumps(samples))) is True
+    except Exception:
+        return False
+
+
 def drive(a, group, allowed, children, sink, generation, witness_state, stopping):
     """Candidate owner loop with actual accounting and retention binding.
 
@@ -145,6 +163,7 @@ def drive(a, group, allowed, children, sink, generation, witness_state, stopping
     boot = int(sink.boot.replace("-", ""), 16)
     require(boot > 0, "invalid_boot_binding")
     owner = owned.bind(a, group, allowed, children)
+    reader = None
     try:
         supervisor, reader = children.bind_readers(boot, generation)
         while not owner.latched:
@@ -160,6 +179,11 @@ def drive(a, group, allowed, children, sink, generation, witness_state, stopping
         return owner.result
     except Exception:
         return owner.contain("uncertain")
+    finally:
+        # The containment path has completed before any final storage I/O.
+        # This cannot clear uncertainty or delay the initial close/drain.
+        if owner.latched:
+            final_flush(owner, reader, sink)
 
 
 def run():
