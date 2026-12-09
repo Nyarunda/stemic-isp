@@ -7,7 +7,6 @@ does not create interfaces, change sysctls, send packets or change rules.
 import argparse
 import hashlib
 import ipaddress
-import json
 from pathlib import Path
 import subprocess
 import sys
@@ -95,8 +94,8 @@ def classify(links, addresses, routes, expected, settings, phase):
             raise lab.Blocked("unexpected_linklocal_route_kind")
 
     # Reuse all existing checks for ordinary topology, not a broad exception.
-    lab.check_topology(links, filtered_addresses, ordinary_routes, expected,
-                       down=(phase == "down"))
+    ordinary = lab.check_topology(links, filtered_addresses, ordinary_routes, expected,
+                                  down=(phase == "down"))
     count = 1 if phase == "up" else 0
     require(all(len(local[name]) == prefix_count[name] == host_count[name] == count
                 for name in VETH), "missing_or_excess_linklocal_evidence")
@@ -106,11 +105,16 @@ def classify(links, addresses, routes, expected, settings, phase):
             if iface["ifname"] in VETH:
                 require(any(a.get("family") == "inet6" for a in iface["addr_info"]),
                         "missing_synthetic_ipv6_address")
-    return {"phase": phase, "links": {
+    summary = {"phase": phase, "links": {
         name: {"linklocal_addresses": len(local[name]),
                "prefix_routes": prefix_count[name], "local_routes": host_count[name]}
         for name in VETH
     }}
+    # Raw synthetic identities are used only for stable local comparisons.
+    # The public evidence event contains counts, not address/interface data.
+    fingerprint = (ordinary, tuple((name, tuple(sorted(local[name]))) for name in VETH),
+                   sorted(repr(sorted(route.items())) for route in routes), settings)
+    return summary, fingerprint
 
 
 def collect(a, phase):
@@ -159,12 +163,12 @@ def run(phase):
     require(a.get("ipv6_fixture_authorized") is True
             and hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
             == a.get("ipv6_fixture_sha256"), "fixture_not_approved")
-    require(lab.NFT_VERSION in lab.command(a, [lab.NFT, "--version"]).split()[1],
+    require(lab.command(a, [lab.NFT, "--version"]).split()[1] == "v" + lab.NFT_VERSION,
             "nft_version_mismatch")
     first = collect(a, phase)
     second = collect(a, phase)
     require(first == second, "unstable_linklocal_observation")
-    lab.emit("ipv6_linklocal_observation_not_traffic_proof", **second)
+    lab.emit("ipv6_linklocal_observation_not_traffic_proof", **second[0])
 
 
 def main():
