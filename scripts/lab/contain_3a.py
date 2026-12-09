@@ -13,6 +13,7 @@ import select
 import signal
 import socket
 import struct
+import stat
 import subprocess
 import sys
 import time
@@ -159,7 +160,7 @@ def verify_peer_pin(a, spec, fd):
         os.close(owner)
 
 
-def close_peer_child(a, spec, fd):
+def close_peer_child(a, spec, fd, close):
     """Short-lived privileged actuator, enters only its already pinned peer."""
     verify_peer_pin(a, spec, fd)
     lib = launcher.libc()
@@ -172,7 +173,7 @@ def close_peer_child(a, spec, fd):
         # Do not mutate an interface that cannot be identified.
         already_down = verify_link_reply(
             netlink_exchange(sock, link_request(1, spec["index"])), 1, spec)
-        if not already_down:
+        if close and not already_down:
             verify_ack(netlink_exchange(sock, link_request(2, spec["index"], True)),
                        2, spec["index"])
     # Independent second socket/readback; ACK alone never counts.
@@ -186,12 +187,12 @@ def close_peer_child(a, spec, fd):
             "peer_readback_identity_changed")
 
 
-def child_operation(a, spec, fd):
+def child_operation(a, spec, fd, close):
     """Bounded direct child; never signal an arbitrary supplied PID."""
     pid = os.fork()
     if pid == 0:
         try:
-            close_peer_child(a, spec, fd)
+            close_peer_child(a, spec, fd, close)
             os._exit(0)
         except BaseException:
             os._exit(1)
@@ -252,7 +253,7 @@ def accept_event(role, data, last, now_ns, started_ns):
 
 
 def record_latch(reason):
-    # Exclusive durable local latch; never reset or delete it here.
+    # Exclusive boot-local latch; /run is not persistent across reboot.
     fd = os.open(PINS / LATCH, os.O_WRONLY | os.O_CREAT | os.O_EXCL
                  | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
     with os.fdopen(fd, "w") as out:
@@ -278,7 +279,13 @@ def close_all(a, pins, reason):
     outcomes = []
     for spec, fd in pins:
         try:
-            outcomes.append(child_operation(a, spec, fd))
+            # Rebind the resource identity to the peer namespace ID.
+            require(provision.query_peer_nsid(spec["pin"], "resource.net", {
+                spec["pin"]: spec["namespace"], "resource.net": a["resource_net_ns"],
+            }) == spec["other_nsid"], "peer_nsid_changed")
+            closed = child_operation(a, spec, fd, True)
+            observed = child_operation(a, spec, fd, False)
+            outcomes.append(closed and observed)
         except (OSError, ValueError, lab.Blocked):
             outcomes.append(False)
     verified = len(outcomes) == 2 and all(outcomes)
@@ -344,7 +351,6 @@ def watch(processes, started_ns):
 
 def context(a):
     launcher.validate_mapping(a)
-    launcher.check_initial_context(a) if Path(launcher.__file__).resolve() == Path(__file__).resolve() else None
     # The launcher's location check is specific to its own script. Validate
     # supervisor directly, using the provisioner's fixed host/boot requirements.
     require(os.getresuid() == (0, 0, 0) and os.getresgid() == (0, 0, 0),
@@ -365,7 +371,7 @@ def context(a):
     require(Path(__file__).resolve() == INSTALL / "contain_3a.py",
             "wrong_supervisor_location")
     info = Path(__file__).lstat()
-    require(lab.root_owned(info, __import__("stat").S_ISREG) and info.st_nlink == 1
+    require(lab.root_owned(info, stat.S_ISREG) and info.st_nlink == 1
             and hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
             == a["supervisor_sha256"], "supervisor_digest_mismatch")
 
@@ -393,7 +399,10 @@ def supervise():
         # closed initial state and supervisor lifecycle before any link-up.
         # Never launch workers on an already-up or substituted fixture.
         for spec, fd in pins:
-            require(child_operation(a, spec, fd), "initial_peer_down_unverified")
+            require(provision.query_peer_nsid(spec["pin"], "resource.net", {
+                spec["pin"]: spec["namespace"], "resource.net": a["resource_net_ns"],
+            }) == spec["other_nsid"], "peer_nsid_changed")
+            require(child_operation(a, spec, fd, False), "initial_peer_down_unverified")
         started = time.monotonic_ns()
         for role in WATCH_ROLES:
             proc = subprocess.Popen(
@@ -412,6 +421,8 @@ def supervise():
             for _, fd in pins:
                 os.close(fd)
             os.close(lock)
+        lab.emit("direct_workers_reaped_not_descendant_drain_proof" if drained else
+                 "worker_drain_unverified_console_required")
         require(contained and drained, "containment_or_drain_unverified")
 
 
