@@ -4,6 +4,7 @@
 
 pub mod billing;
 pub mod gateway;
+pub mod mock_activation_gate;
 pub mod provisioning;
 pub mod wireguard;
 
