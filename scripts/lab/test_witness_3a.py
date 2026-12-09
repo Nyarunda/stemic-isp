@@ -160,15 +160,22 @@ class WitnessTests(unittest.TestCase):
         a.update(witness_reviewed=True, probe_topology_reviewed=True,
                  witness_sha256=hashlib.sha256(b"fixture").hexdigest())
         p = witness.witness_plan(a, "v4-input-left", "denied", "a" * 32)
-        for fault in ("none", "drop", "early_timeout", "truncated"):
+        for fault in ("none", "drop", "early_timeout", "truncated", "wrong_cookie"):
             with self.subTest(fault=fault):
                 sock = MagicMock()
                 sock.family = socket.AF_PACKET
                 sock.getsockname.return_value = packet_address(p)
-                sock.getsockopt.side_effect = [
-                    socket.SOCK_DGRAM, struct.pack("=II", 0, 0),
-                    struct.pack("=II", 3, int(fault == "drop")),
-                ]
+                stats = iter((struct.pack("=II", 0, 0),
+                              struct.pack("=II", 3, int(fault == "drop"))))
+                def option(level, name, *args):
+                    if (level, name) == (socket.SOL_SOCKET, socket.SO_TYPE):
+                        return socket.SOCK_DGRAM
+                    if (level, name) == (socket.SOL_SOCKET, witness.SO_NETNS_COOKIE):
+                        return struct.pack("=Q", 99 if fault == "wrong_cookie" else 7)
+                    if (level, name) == (witness.SOL_PACKET, witness.PACKET_STATISTICS):
+                        return next(stats)
+                    raise AssertionError("unexpected socket option")
+                sock.getsockopt.side_effect = option
                 clock = [100]
                 seq = [0]
                 def receive(_size):
@@ -191,7 +198,7 @@ class WitnessTests(unittest.TestCase):
                         patch.object(witness.time, "monotonic_ns", side_effect=lambda: clock[0]):
                     path.return_value.read_bytes.return_value = b"fixture"
                     args = (a, p["case"], p["phase"], p["nonce"], sock,
-                            lambda: (p["namespace"], p["ifname"], p["ifindex"]), ready)
+                            lambda: (p["namespace"], p["ifname"], p["ifindex"], 7), ready)
                     if fault == "none":
                         result = witness.receive_ingress(*args)
                         self.assertEqual(result["observed"], [1, 2, 3])
