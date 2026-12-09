@@ -455,6 +455,137 @@ fn unknown_completion_and_old_work_cannot_consume_successor() {
 }
 
 #[test]
+fn recovery_requires_new_incarnation_and_independently_verified_drain() {
+    let active = decide(ready(), begin()).state;
+    let closed = reject(active, input(1, 3, 102, Action::Quarantine));
+    for b in [
+        Binding {
+            helper: binding(1).helper,
+            ..binding(2)
+        },
+        Binding {
+            challenge: binding(1).challenge,
+            ..binding(2)
+        },
+        Binding {
+            enforcer: binding(2).helper,
+            ..binding(2)
+        },
+        Binding {
+            observer: binding(2).controller,
+            ..binding(2)
+        },
+        Binding {
+            lock: 0,
+            ..binding(2)
+        },
+    ] {
+        let t = reject(
+            closed,
+            Input {
+                facts: Some(facts(b)),
+                fencing: Some(FencingEvidence::from_mock(
+                    b,
+                    stamp(1, 103),
+                    FENCING_LAB,
+                    fence_claims(),
+                )),
+                firewall: Some(FirewallEvidence::from_mock(
+                    FIREWALL_LAB,
+                    firewall_claims(),
+                    stamp(1, 103),
+                    b,
+                )),
+                ..input(2, 1, 103, Action::Recover)
+            },
+        );
+        assert_eq!(t.in_flight(), Some(work(1, 1)));
+        assert_eq!(t.high_water(), 2);
+        reject(t, input(2, 1, 104, Action::Recover));
+    }
+    let undrained = reject(
+        closed,
+        Input {
+            fencing: Some(FencingEvidence::from_mock(
+                binding(2),
+                stamp(1, 103),
+                FENCING_LAB,
+                FenceClaims {
+                    prior_work_drained: false,
+                    ..fence_claims()
+                },
+            )),
+            ..input(2, 1, 103, Action::Recover)
+        },
+    );
+    assert_eq!(undrained.in_flight(), Some(work(1, 1)));
+    reject(undrained, input(2, 1, 104, Action::Recover));
+    let next = decide(undrained, input(3, 1, 104, Action::Recover));
+    assert!(!next.state.quarantined());
+    assert_eq!(next.state.in_flight(), None);
+}
+
+#[test]
+fn earliest_independent_deadline_and_entitlement_cap_win() {
+    let state = State::provision(scope(), 200, 0);
+    let eligible = decide(state, input(1, 1, 100, Action::Recover)).state;
+    let capped = decide(eligible, begin());
+    assert!(matches!(
+        capped.decision,
+        Decision::Grant { until_ms: 200, .. }
+    ));
+    reject(
+        capped.state,
+        Input {
+            now_ms: 200,
+            fencing: None,
+            firewall: None,
+            action: Action::Tick,
+            ..begin()
+        },
+    );
+    let delayed = decide(
+        ready(),
+        Input {
+            now_ms: 110,
+            firewall: Some(FirewallEvidence::from_mock(
+                FIREWALL_LAB,
+                firewall_claims(),
+                stamp(2, 105),
+                binding(1),
+            )),
+            fencing: Some(FencingEvidence::from_mock(
+                binding(1),
+                stamp(2, 107),
+                FENCING_LAB,
+                fence_claims(),
+            )),
+            ..begin()
+        },
+    );
+    assert!(matches!(
+        delayed.decision,
+        Decision::Grant { until_ms: 5105, .. }
+    ));
+    let tick = Input {
+        action: Action::Tick,
+        now_ms: 5104,
+        fencing: None,
+        firewall: None,
+        ..begin()
+    };
+    assert!(!decide(delayed.state, tick).state.quarantined());
+    reject(delayed.state, Input { now_ms: 5105, ..tick });
+    reject(
+        ready(),
+        Input {
+            action: Action::Tick,
+            ..begin()
+        },
+    );
+}
+
+#[test]
 fn fixed_seed_invariants_and_bounded_state() {
     // Reproducible xorshift64; no random source, no allocation or real time.
     let mut seed = 0x5eed_2026_1209_u64;
@@ -466,13 +597,32 @@ fn fixed_seed_invariants_and_bounded_state() {
         let initial = State::provision(scope(), 100_000, generation - 1);
         let ready = decide(initial, input(generation, 1, 100, Action::Recover)).state;
         let active = decide(ready, input(generation, 2, 101, Action::Begin(work(generation, 1)))).state;
-        let fault = match seed % 4 {
-            0 => Action::Complete { work: work(generation, 1), confirmed: false },
-            1 => Action::Complete { work: work(generation - 1, 1), confirmed: true },
+        let fault = match seed % 6 {
+            0 => Action::Complete {
+                work: work(generation, 1),
+                confirmed: false,
+            },
+            1 => Action::Complete {
+                work: work(generation - 1, 1),
+                confirmed: true,
+            },
             2 => Action::Begin(work(generation - 1, 2)),
-            _ => Action::Quarantine,
+            3 => Action::Quarantine,
+            _ => Action::Tick,
         };
-        let closed = reject(active, input(generation, 3, 102, fault));
+        let mut i = input(generation, 3, 102, fault);
+        if fault == Action::Tick {
+            let mut lost = facts(binding(generation));
+            if seed % 6 == 4 {
+                lost.controller_and_helper_live = false;
+            } else {
+                lost.enforcer_live = false;
+            }
+            i.facts = Some(lost);
+            i.fencing = None;
+            i.firewall = None;
+        }
+        let closed = reject(active, i);
         assert_eq!(closed.in_flight(), Some(work(generation, 1)));
         assert_eq!(closed.high_water(), generation);
         reject(closed, input(generation, 1, 103, Action::Recover));
