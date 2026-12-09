@@ -498,7 +498,23 @@ def browser_tests(playwright, state):
             expect(row.count() == 1, "the requested void is not listed as waiting")
             expect("your request" in row.inner_text(), "the request should say it is the owner's own")
             # Asking moves no money, and the owner cannot approve their own while others exist.
-            row.get_by_role("button", name="Approve").click()
+            approve = row.get_by_role("button", name="Approve")
+            try:
+                approve.click(timeout=5000)
+            except Exception:  # noqa: BLE001 - print what is in the way, then fail
+                print("   diag:", page.evaluate("""() => {
+                    const b = [...document.querySelectorAll('button')].find(x => x.textContent.trim() === 'Approve');
+                    if (!b) return 'no approve button';
+                    b.scrollIntoView({block: 'center', inline: 'center'});
+                    const r = b.getBoundingClientRect();
+                    const hit = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2);
+                    const wrap = b.closest('.table-wrap');
+                    const rect = (e) => { const q = e.getBoundingClientRect(); return [q.x, q.y, q.width, q.height].map(Math.round); };
+                    return JSON.stringify({button: rect(b), hit: hit && hit.outerHTML.slice(0, 80), hitRect: hit && rect(hit),
+                        wrap: wrap && rect(wrap), wrapScroll: wrap && [wrap.scrollLeft, wrap.scrollWidth, wrap.clientWidth],
+                        vw: window.innerWidth, vh: window.innerHeight, sy: window.scrollY});
+                }"""))
+                raise
             page.wait_for_selector("[role=alert]", timeout=15000)
             expect(page.locator("[data-testid=void-list] tbody tr", has_text="Waiting for approval").count() == 1,
                    "a refused approval must leave the request open")
