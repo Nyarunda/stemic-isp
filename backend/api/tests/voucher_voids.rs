@@ -364,6 +364,22 @@ async fn an_approved_void_refunds_float_books_once_and_voids_the_codes() {
     assert_eq!(report.body["reconciled"], true, "{:?}", report.body);
     assert_eq!(report.body["deferred_minor"], 0);
     assert_eq!(report.body["breakage_minor"], 0);
+    // The void has its own line and is neither revenue nor breakage.
+    assert_eq!(report.body["voided_vouchers"], 4);
+    assert_eq!(report.body["voided_minor"], 4 * face);
+    assert_eq!(report.body["expected_voided_minor"], 4 * face);
+    assert_eq!(
+        report.body["recognised_minor"],
+        report.body["redeemed_net_minor"]
+    );
+    let other_day = app
+        .get(
+            "/api/reports/billing/vouchers?from=2026-01-01&to=2026-01-02",
+            &isp.owner,
+        )
+        .await;
+    assert_eq!(other_day.body["voided_vouchers"], 0);
+    assert_eq!(other_day.body["voided_minor"], 0);
 
     // The audit history names who asked and who approved.
     let audited: i64 = scoped_scalar(

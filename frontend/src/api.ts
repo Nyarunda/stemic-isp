@@ -213,7 +213,7 @@ export interface HotspotPlanSales { plan_id: string; plan_name: string; passes: 
 export interface VoucherReport {
   sold_vouchers: number; sales_minor: number; redeemed_vouchers: number; redeemed_net_minor: number
   redeemed_tax_minor: number; released_minor: number; commission_minor: number; expired_vouchers: number
-  breakage_minor: number; recognised_minor: number; deferred_minor: number; deferred_expected_minor: number
+  breakage_minor: number; voided_vouchers: number; voided_minor: number; expected_voided_minor: number; recognised_minor: number; deferred_minor: number; deferred_expected_minor: number
   expected_sales_minor: number; expected_redeemed_net_minor: number; expected_breakage_minor: number
   reconciled: boolean
 }
