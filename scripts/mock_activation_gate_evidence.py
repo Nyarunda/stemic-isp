@@ -98,6 +98,27 @@ with tempfile.TemporaryDirectory(prefix="mock-gates-") as directory:
             "now > state.deadline",
             "tests::earliest_independent_deadline_and_entitlement_cap_win",
         ),
+        (
+            "failed recovery generation burn",
+            "mod.rs",
+            "        state.high_water = binding.generation;\n",
+            "",
+            "tests::failed_recovery_burns_generation_before_success",
+        ),
+        (
+            "strict generation increase",
+            "mod.rs",
+            "            || !newer\n",
+            "",
+            "tests::persisted_high_water_rejects_old_generation_even_with_fresh_identity",
+        ),
+        (
+            "successor completion identity",
+            "mod.rs",
+            "!confirmed || state.in_flight != Some(work) || work.generation != binding.generation",
+            "!confirmed || state.in_flight.map(|w| w.sequence) != Some(work.sequence)",
+            "tests::completion_must_match_successor_generation_not_just_sequence",
+        ),
     ]
     for index, (name, filename, guard, replacement, target) in enumerate(mutations):
         mutant_source = temp / f"mutant-source-{index}"
@@ -105,7 +126,18 @@ with tempfile.TemporaryDirectory(prefix="mock-gates-") as directory:
         changed = mutant_source / filename
         original = changed.read_text()
         assert original.count(guard) == 1, (name, filename)
-        changed.write_text(original.replace(guard, replacement, 1))
+        mutated = original.replace(guard, replacement, 1)
+        if name == "failed recovery generation burn":
+            # Preserve successful adoption's high-water update; only
+            # defer the burn until after evidence validation succeeds.
+            adoption = "        Action::Recover => {\n"
+            assert mutated.count(adoption) == 1
+            mutated = mutated.replace(
+                adoption,
+                adoption + "            state.high_water = binding.generation;\n",
+                1,
+            )
+        changed.write_text(mutated)
         mutant = temp / f"mutant-tests-{index}"
         compile_model(mutant_source, mutant)
         result, _ = run(mutant, "--exact", target, "--nocapture")

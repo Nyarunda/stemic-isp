@@ -710,6 +710,76 @@ fn earliest_independent_deadline_and_entitlement_cap_win() {
 }
 
 #[test]
+fn failed_recovery_burns_generation_before_success() {
+    let closed = reject(
+        initial(),
+        Input {
+            firewall: None,
+            ..input(1, 1, 100, Action::Recover)
+        },
+    );
+    // Fresh valid proofs cannot redeem the failed generation. Assert
+    // behavior before checking the record so the mutation detects reuse.
+    let retried = reject(closed, input(1, 1, 101, Action::Recover));
+    assert_eq!(retried.high_water(), 1);
+    let next = decide(retried, input(2, 1, 102, Action::Recover)).state;
+    assert!(!next.quarantined());
+    assert_eq!(next.high_water(), 2);
+}
+
+#[test]
+fn persisted_high_water_rejects_old_generation_even_with_fresh_identity() {
+    // No previous in-memory binding: fresh helper/challenge checks cannot
+    // substitute for comparing against the retained durable high-water.
+    let state = State::provision(scope(), 100_000, 5);
+    let equal = reject(state, input(5, 1, 100, Action::Recover));
+    let older = reject(equal, input(4, 1, 101, Action::Recover));
+    assert_eq!(older.high_water(), 5);
+    let next = decide(older, input(6, 1, 102, Action::Recover)).state;
+    assert!(!next.quarantined());
+    assert_eq!(next.high_water(), 6);
+}
+
+#[test]
+fn completion_must_match_successor_generation_not_just_sequence() {
+    let prior = decide(ready(), begin()).state;
+    let closed = reject(prior, input(1, 3, 102, Action::Quarantine));
+    let recovered = decide(closed, input(2, 1, 103, Action::Recover)).state;
+    let started = decide(recovered, input(2, 2, 104, Action::Begin(work(2, 1))));
+    assert!(matches!(started.decision, Decision::Grant { .. }));
+    assert_eq!(started.state.in_flight(), Some(work(2, 1)));
+    // Current binding and current proofs, confirmed outcome, same sequence
+    // number as the successor: only exact completion identity may reject.
+    let old = input(
+        2,
+        3,
+        105,
+        Action::Complete {
+            work: work(1, 1),
+            confirmed: true,
+        },
+    );
+    let result = decide(started.state, old);
+    assert_eq!(result.state.in_flight(), Some(work(2, 1)));
+    assert!(result.state.quarantined());
+    assert_eq!(result.decision, Decision::StayClosed);
+    let current = decide(
+        started.state,
+        input(
+            2,
+            3,
+            105,
+            Action::Complete {
+                work: work(2, 1),
+                confirmed: true,
+            },
+        ),
+    );
+    assert_eq!(current.state.in_flight(), None);
+    assert!(!current.state.quarantined());
+}
+
+#[test]
 fn fixed_seed_invariants_and_bounded_state() {
     // Reproducible xorshift64; no random source, no allocation or real time.
     let mut seed = 0x5eed_2026_1209_u64;

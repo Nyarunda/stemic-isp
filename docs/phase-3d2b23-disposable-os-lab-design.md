@@ -1,7 +1,7 @@
 # Phase 3D.2B.23 — disposable OS lab design (rung 3)
 
-**Status: proposal for review only. Rung 3 implementation and execution
-are NOT authorized.** Main at c25ba9b, schema 34. This document consumes
+**Status: design merged in PR #101 (608256c); amendments for review.
+Rung 3 implementation and execution are NOT authorized.** Schema 34. This document consumes
 no migration. Live MikroTik, WireGuard, firewall, TLS, RADIUS, payments,
 SMS, automated activation and production changes remain blocked.
 
@@ -32,8 +32,11 @@ mock model cannot authorize real adapters or access.
 
 ## 2. Disposable topology and escape prevention
 
-Use a dedicated disposable Linux VM, not a developer workstation,
-existing VPS, shared gateway, CI runner host or production environment.
+Use a dedicated disposable Linux VM on an owner-approved dedicated
+lab host. It must NOT be the WireGuard hub VPS, any existing server,
+a shared gateway, a CI runner (including a self-hosted runner), a
+developer machine or any production environment. The actual host/provider,
+VM identity and resource allocation are owner decisions, not selected here.
 Record exact image, kernel, nftables and tool versions, VM identity and
 resource limits before tests. Proposed baseline: Ubuntu 24.04 LTS,
 pinned tested kernel/version to be approved rather than guessed.
@@ -67,6 +70,14 @@ Abort on unexpected identity, incomplete containment, unverified
 management isolation, unsupported privilege boundary or host mismatch.
 
 ## 3. Roles, identity, and privilege review
+
+Named appointments (owner to complete before lab implementation):
+- Lab operator: **TBD — owner to nominate.** Responsible for isolation,
+  provisioning review, controlled fault injection and emergency stop.
+- Independent reviewer: **TBD — owner to nominate.** Must be distinct
+  from the operator/implementer and independently validate raw redacted
+  observations, negative cases and acceptance decisions.
+
 
 | Actor | Permitted proposed authority | Explicit exclusion |
 | --- | --- | --- |
@@ -148,6 +159,62 @@ rule selectors or code to control live devices. Design an additional
 slice-specific review before any implementation of the temporary
 gate. The resource returns to its closed baseline after each case.
 
+### Proposed exact 3C expiry primitive (not implemented)
+
+Use Linux nftables kernel-resident named sets with per-element timeouts
+(`NFT_SET_TIMEOUT` / `NFTA_SET_ELEM_TIMEOUT`, optionally an explicit
+remaining expiration where supported), in the dedicated resource's
+inet filter policy. Only fixed synthetic endpoint tuples may match an
+unexpired element; every relevant input/output/forward packet in both
+address families must pass that membership check. Default deny remains
+in force. Use a timeout-aware backend (proposed hash set); the exact
+backend and kernel build must be independently reviewed and verified.
+No packet-path add/update, no renewal by traffic, no permanent element,
+no general accept rule, flowtable, hardware offload or alternate path.
+
+The netlink duration is expressed in milliseconds; Linux represents
+expiry in jiffies and checks expiry against its kernel tick time.
+The nominal timer granularity is 1000 / CONFIG_HZ milliseconds (for
+example 4 ms at HZ=250 or 1 ms at HZ=1000), not guaranteed 1 ms merely
+because the input is in milliseconds. Actual CONFIG_HZ, duration
+conversion/rounding, lookup semantics and expiry behavior on the pinned
+kernel are acceptance prerequisites. Userspace CLK_TCK is not CONFIG_HZ.
+Expired membership must fail lookup even if garbage collection has not
+yet removed the element. GC interval is not the authority lifetime.
+
+Because the timeout is relative to kernel installation, reserve a
+conservative margin for tick rounding, installation/commit delay,
+clock correlation and probe uncertainty before setting the remaining
+lifetime; no allowance if a safe positive remaining duration cannot
+be proven. Readback must confirm the effective deadline is no later
+than the earliest authorized capture deadline; uncertainty closes via
+independent containment. Do not claim bounded installation delay or
+five-second isolation until separately approved testing proves it.
+
+Established TCP connections and conntrack-related packets do not
+bypass the same per-packet gate. A connection entry may outlive the
+gate, but it must confer no forwarding permission: all newly evaluated
+packets, including retransmissions, ACKs and reverse-direction data,
+are denied after expiration or closure. No claim of immediate socket
+termination or deletion of conntrack state. Before expiry, positively
+verify a bidirectional established synthetic TCP stream; retain the
+connection and keep sending numbered data and ACK/retransmission
+probes across the deadline, with new TCP and UDP probes as controls.
+Verify IPv4/IPv6, local input/output and forwarding paths, independent
+packet observation and drop counters, including with the helper and
+enforcer stopped. Distinguish queued/in-flight packets from new
+post-deadline gate decisions; unresolved attribution fails the case.
+Keep GC delayed past expiry in a separately approved test and prove
+lookup denial before cleanup, not merely deletion on a later dump.
+
+Design references (not lab evidence): [nftables manual — sets and
+timeouts](https://netfilter.org/projects/nftables/manpage.html),
+[Netfilter element timeout documentation](https://wiki.nftables.org/wiki-nftables/index.php/Element_timeouts),
+[Linux nf_tables expiry helpers](https://github.com/torvalds/linux/blob/master/include/net/netfilter/nf_tables.h)
+and [Linux netlink timeout conversion and installation](https://linux.googlesource.com/linux/kernel/git/torvalds/linux/+/bc62f5b308cbdedf29132fe96e9d591e526527e1/net/netfilter/nf_tables_api.c).
+These upstream references describe the proposed primitive; the chosen
+VM kernel source/version and actual behavior still require review.
+
 Boot installs and independently verifies closed baseline before
 traffic paths are available. Reboot must not restore an open element,
 prior monotonic timestamp or admitted process identity. A root-owned
@@ -176,6 +243,8 @@ an absent packet or broken probe alone is not evidence of denial.
 | Crash during durable record write, missing/corrupt record, restored lower epoch | 3B | refuse or recover only above verified high-water; no reuse |
 | Repeated recovery after burned generation; absent/revoked authorization | 3B | remain closed; no retry-to-open |
 | Delayed proof and deadline boundary; new and existing synthetic flows | 3C | no acceptance at or after allowed deadline; independent capture |
+| Established bidirectional TCP across expiry; ACKs, retransmissions, new TCP/UDP, IPv4/IPv6 input/output/forward | 3C | positive control before expiry; post-deadline packets denied even with existing conntrack entry and helper/enforcer stopped |
+| Expired element before delayed garbage collection | 3C | independent traffic denial before cleanup; no dependence on GC interval |
 | Helper/observer/enforcer stopped or stalled during bounded allowance | 3C | kernel expiry/containment within approved residual bound |
 | Abrupt reboot during allowance; uncertain close | 3C | closed on reboot; no inherited grant |
 | Management/unrelated positive controls during every fault | all | remain usable; any failure aborts the experiment |
@@ -203,8 +272,14 @@ correlation and measurement error before 3C approval.
 Proposed repeated fault cases: at least 30 independent iterations
 per timing-sensitive case, including idle and loaded synthetic
 process scheduling; reboot/persistence boundaries reviewed
-separately. These are proposed test counts, not statistical proof
-of every possible kernel schedule. No production capacity or latency
+separately. If all 30 trials of one case are independent and have the
+same underlying failure probability, zero failures gives a one-sided
+95% exact binomial upper bound of 1 - 0.05^(1/30) = 9.50% (roughly 10%,
+the rule of three). It does not establish a zero failure rate or a
+five-second guarantee; correlated, nonrepresentative or nonstationary
+runs need not support even that bound. Treat 30 clean repetitions as
+a lab gate only, not reliability certification. Any observed failure
+or inconclusive case fails the gate. No production capacity or latency
 claim. Record actual test wall time, CPU, RAM, OS versions and
 sample sizes if measured. Keep redacted per-run evidence, result
 manifest and failed/inconclusive cases. No raw secrets or packets
@@ -233,8 +308,10 @@ retain redacted evidence, destroy VM. If containment is uncertain,
 stop via independent console; do not reuse the VM or relax policy.
 
 Prerequisite before any rung 3 implementation: complete and review
-additional synthetic mutation controls for generation burn and
-successor protection in a separate test-only PR. The pure model
+additional synthetic mutation controls for failed-recovery generation burn,
+strict generation increase and successor completion identity in this
+review follow-up (test-only changes plus documentation). Each mutant
+must compile and fail its designated focused test; results pending CI. The pure model
 remains unchanged unless a demonstrated model flaw needs a separate
 review. Rung 4 remote hotspot/native expiry and actual activation
 need a different design and explicit authorization; none follows
