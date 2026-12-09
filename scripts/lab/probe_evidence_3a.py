@@ -172,7 +172,8 @@ def validate_window(window, plan, phase, nonce):
         "finished_ns", "attempts", "received", "receiver_ready",
         "receiver_completed", "observer_completed", "ingress", "observed",
     }, "invalid_probe_window")
-    require(window["phase"] == phase and window["nonce"] == nonce
+    require(phase in ("control_before", "denied", "control_after")
+            and window["phase"] == phase and window["nonce"] == nonce
             and window["family"] == plan["family"], "probe_binding_mismatch")
     control = phase != "denied"
     require(window["sender"] == plan["control_sender" if control else "sender"]
@@ -207,6 +208,50 @@ def validate_window(window, plan, phase, nonce):
         else:
             require(window["ingress"] == plan["ingress"], "wrong_ingress_witness")
         exact_sequences(window["observed"], range(1, COUNT + 1), "attempt_not_observed")
+
+
+def assemble_window(case, phase, nonce, sender_event, ready_event, receiver_event,
+                    witness_event):
+    """Assemble records received on separate, pinned local process pipes.
+
+    Caller (future orchestration) must validate process provenance and
+    exit status; this function cannot authenticate a Python dictionary.
+    Witness is separately acquired ingress capture or OUTPUT syscall
+    observation, not a copy of the sender report.
+    """
+    plan = case_plan(case)
+    control = phase != "denied"
+    sender = plan["control_sender" if control else "sender"]
+    receiver = plan["control_receiver" if control else "receiver"]
+    frames = (
+        (sender_event, "probe_send_complete", sender, {"attempts"}),
+        (ready_event, "probe_receiver_ready", receiver, set()),
+        (receiver_event, "probe_receive_complete", receiver, {"received"}),
+        (witness_event, "independent_probe_witness_complete", "witness",
+         {"ingress", "observed", "started_ns"}),
+    )
+    common = {"event", "case", "phase", "nonce", "endpoint", "monotonic_ns",
+              "owner_self_review"}
+    for frame, event, endpoint, extra in frames:
+        require(isinstance(frame, dict) and set(frame) == common | extra
+                and frame["event"] == event and frame["case"] == case
+                and frame["phase"] == phase and frame["nonce"] == nonce
+                and frame["endpoint"] == endpoint and frame["owner_self_review"] is True
+                and lab.integer(frame["monotonic_ns"]), "probe_frame_binding_mismatch")
+    require(lab.integer(witness_event["started_ns"])
+            and witness_event["started_ns"] <= ready_event["monotonic_ns"]
+            <= sender_event["monotonic_ns"] <= receiver_event["monotonic_ns"]
+            <= witness_event["monotonic_ns"], "probe_frames_out_of_order")
+    result = {
+        "phase": phase, "nonce": nonce, "family": plan["family"], "sender": sender,
+        "receiver": receiver, "started_ns": witness_event["started_ns"],
+        "finished_ns": witness_event["monotonic_ns"],
+        "attempts": sender_event["attempts"], "received": receiver_event["received"],
+        "receiver_ready": True, "receiver_completed": True, "observer_completed": True,
+        "ingress": witness_event["ingress"], "observed": witness_event["observed"],
+    }
+    validate_window(result, plan, phase, nonce)
+    return json.loads(json.dumps(result))
 
 
 def evaluate_case(case_id, evidence):
