@@ -478,6 +478,35 @@ def browser_tests(playwright, state):
         run(page, "Agents and vouchers", viewport, "create a batch and see the codes once",
             "Agents; Open Ruaka Kiosk; set 3; Create batch.", agents_screen)
 
+        def void_screen():
+            open_page(page, "/agents", "table")
+            page.locator("tbody tr", has_text="Ruaka Kiosk").get_by_role("button", name="Open").click()
+            page.wait_for_selector("#batch-plan", timeout=15000)
+            expect(page.get_by_text("Voided").count() >= 1, "Voided column missing")
+            page.locator("button:has-text('Void…'):not([disabled])").first.click()
+            page.wait_for_selector("[data-testid=void-form]", timeout=15000)
+            page.select_option("#void-mode", "count")
+            page.fill("#void-count", "1")
+            page.select_option("#void-reason", "wrong_plan")
+            page.get_by_role("button", name="Request void").click()
+            page.wait_for_selector("[data-testid=void-list]", timeout=15000)
+            row = page.locator("[data-testid=void-list] tbody tr", has_text="Waiting for approval").first
+            expect(row.count() == 1, "the requested void is not listed as waiting")
+            expect("your request" in row.inner_text(), "the request should say it is the owner's own")
+            # Asking moves no money, and the owner cannot approve their own while others exist.
+            row.get_by_role("button", name="Approve").click()
+            page.wait_for_selector("[role=alert]", timeout=15000)
+            expect(page.locator("[data-testid=void-list] tbody tr", has_text="Waiting for approval").count() == 1,
+                   "a refused approval must leave the request open")
+            no_overflow(page)
+            snap(page, viewport, "agents-void-request")
+            page.locator("[data-testid=void-list] tbody tr", has_text="Waiting for approval").first.get_by_role("button", name="Cancel").click()
+            page.wait_for_selector("text=Request cancelled.", timeout=15000)
+            expect(page.locator("[data-testid=void-list] tbody tr", has_text="cancelled").count() == 1, "cancelled request not shown")
+
+        run(page, "Agents and vouchers", viewport, "request a void, see it wait for a second approver, cancel it",
+            "Agents; Open Ruaka Kiosk; Void; count 1; Request void; try Approve; Cancel.", void_screen)
+
         def sms_reminders():
             open_page(page, "/sms", "#sms-due-days")
             page.fill("#sms-brand", "OxyWiFi")
