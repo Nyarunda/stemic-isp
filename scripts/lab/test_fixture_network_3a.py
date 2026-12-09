@@ -168,6 +168,14 @@ class NetworkTests(unittest.TestCase):
             with self.subTest(bad=bad), self.assertRaises(lab.Blocked):
                 net.review_linkup(now, 1, 1, data)
 
+    def test_down_configuration_gate_before_command(self):
+        with patch.object(provision, "fixed_command") as cmd, \
+                patch.object(provision, "host_context") as host, \
+                self.assertRaisesRegex(lab.Blocked, "preparation_only_execution_blocked"):
+            provision.configure_down_candidate({}, {}, {})
+        cmd.assert_not_called()
+        host.assert_not_called()
+
     def test_no_network_runtime_and_provision_interlock(self):
         for value in (False, True):
             with patch.object(net, "EXECUTION_READY", value), self.assertRaisesRegex(
