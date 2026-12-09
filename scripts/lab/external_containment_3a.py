@@ -4,7 +4,10 @@ No standalone live owner or unit installation. The later reviewed
 harness must supply authentic process/pipe bindings and exclusively
 own the fixture lifecycle. No recovery, restart, or link-up operation.
 """
+import hashlib
 import os
+from pathlib import Path
+import select
 import stat
 import time
 
@@ -116,7 +119,9 @@ class FixedGroup:
     def __init__(self, expected):
         gate()
         require(os.getresuid() == (0, 0, 0), "root_owner_required")
-        membership = open("/proc/self/cgroup", encoding="ascii").read().splitlines()
+        require(lab.identity(os.stat("/proc/self/ns/cgroup"))
+                == lab.identity(os.stat("/proc/1/ns/cgroup")), "wrong_cgroup_namespace")
+        membership = Path("/proc/self/cgroup").read_text(encoding="ascii").splitlines()
         require(len(membership) == 1 and membership[0].startswith("0::/"),
                 "cgroup_v2_required")
         current = membership[0][3:]
@@ -124,7 +129,7 @@ class FixedGroup:
                 "owner_inside_worker_group")
         require(provision.exact_id(expected), "invalid_group_identity")
         # All ancestors must be protected real directories; no alias.
-        launcher.verified_directory(launcher.Path(CGROUP))
+        launcher.verified_directory(Path(CGROUP))
         self.fd = os.open(CGROUP, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
         self.expected = expected
         try:
@@ -218,21 +223,59 @@ class Owner:
         return self.contain(reason) if reason else "observing_not_permission"
 
 
-def dispatch(a, group, verify_drain, supervisor_alive, heartbeat_ns,
-             now_ns, reader_status, witness_status, owner):
-    """Gated owner step; actual poll loop and provenance remain open.
+def bind_owner(a, group, verify_drain):
+    """Bind the actual fixed close and cgroup adapters, once per lifecycle."""
+    gate()
+    contain.context(a)
+    require(a.get("external_owner_reviewed") is True
+            and a.get("scoped_actuator_reviewed") is True,
+            "external_owner_not_approved")
+    require(isinstance(group, FixedGroup), "invalid_external_group_binding")
+    group.verify()
+    launcher.verified_directory(launcher.INSTALL)
+    for name, key in (("external_containment_3a.py", "external_containment_sha256"),
+                      ("readback_stream_3a.py", "readback_stream_sha256"),
+                      ("witness_3a.py", "witness_sha256"),
+                      ("fixture_network_3a.py", "fixture_network_sha256")):
+        path = launcher.INSTALL / name
+        info = path.lstat()
+        require(lab.root_owned(info, stat.S_ISREG) and info.st_nlink == 1
+                and hashlib.sha256(path.read_bytes()).hexdigest() == a[key],
+                "external_install_digest_mismatch")
+    require(Path(__file__).resolve() == launcher.INSTALL / "external_containment_3a.py",
+            "wrong_external_owner_location")
+    return Owner(lambda reason: close_fixed_peers(a, reason),
+                 group.terminate, verify_drain)
 
-    The harness constructs one Owner with fixed close_fixed_peers and
-    FixedGroup.terminate bindings and keeps it for the whole lifecycle.
-    This helper rejects the wrong owner type; it never constructs an
-    owner from untrusted messages or grants an admission lease.
+
+def poll_step(owner, supervisor_pidfd, heartbeat_ns, reader, boot, generation,
+              witness_status, witness_deadline_ns=None):
+    """One real gated polling step, called by the future external loop.
+
+    The owner must already have independently bound the supervisor
+    pidfd, heartbeat pipe and reader pidfd to exact children. Witness
+    status comes from the separately bound acquisition adapter. No
+    accepting external/caller-provided health claims in real use.
     """
     gate()
-    require(isinstance(group, FixedGroup) and isinstance(owner, Owner),
-            "invalid_external_owner_binding")
-    # The future runtime must authenticate the callbacks and bind them
-    # to the exact local approval/group. No live dispatch entrypoint.
-    return owner.tick(supervisor_alive, heartbeat_ns, now_ns, reader_status, witness_status)
+    require(isinstance(owner, Owner), "invalid_external_owner_binding")
+    if owner.latched:
+        return owner.result
+    try:
+        require(lab.integer(supervisor_pidfd) and supervisor_pidfd > 2
+                and isinstance(reader, stream.BoundReader),
+                "invalid_external_process_binding")
+        poller = select.poll()
+        poller.register(supervisor_pidfd, select.POLLIN)
+        alive = not poller.poll(0)
+        reader_status = reader.poll_once(boot, generation)
+        now = time.monotonic_ns()
+        if witness_status == "pending":
+            require(lab.integer(witness_deadline_ns)
+                    and now < witness_deadline_ns, "witness_window_expired")
+        return owner.tick(alive, heartbeat_ns, now, reader_status, witness_status)
+    except Exception:
+        return owner.contain("uncertain")
 
 
 def run():
