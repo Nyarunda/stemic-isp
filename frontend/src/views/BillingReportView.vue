@@ -107,7 +107,7 @@ watch(() => session.me?.active_tenant?.id, () => { void load() })
     <div v-if="vouchers" class="card card-flush" data-testid="voucher-report">
       <div class="card-header">
         <h2>Agent vouchers</h2>
-        <p class="description">Sales are agent money held as deferred revenue. Revenue is recognised when a voucher is redeemed (already inside Revenue above) or, if it expires unused, as breakage income (not inside Revenue above, and without tax). Do not add the two.</p>
+        <p class="description">Sales are agent money held as deferred revenue. Revenue is recognised when a voucher is redeemed (already inside Revenue above) or, if it expires unused, as breakage income (not inside Revenue above, and without tax). Voided vouchers are refunded to the agent's float and are neither. Do not add the first two.</p>
       </div>
       <div class="table-wrap">
         <table>
@@ -119,6 +119,7 @@ watch(() => session.me?.active_tenant?.id, () => { void load() })
             <tr><th scope="row">Agent commission</th><td>{{ formatKes(vouchers.commission_minor) }}</td></tr>
             <tr><th scope="row">Expired unredeemed</th><td>{{ vouchers.expired_vouchers }}</td></tr>
             <tr><th scope="row">Breakage income</th><td>{{ formatKes(vouchers.breakage_minor) }}</td></tr>
+            <tr><th scope="row">Voided and refunded to agents</th><td>{{ vouchers.voided_vouchers }} · {{ formatKes(vouchers.voided_minor) }} (not revenue)</td></tr>
             <tr><th scope="row">Voucher revenue recognised</th><td>{{ formatKes(vouchers.recognised_minor) }}</td></tr>
             <tr><th scope="row">Deferred revenue outstanding (now)</th><td>{{ formatKes(vouchers.deferred_minor) }}</td></tr>
             <tr><th scope="row">Reconciliation</th><td>{{ vouchers.reconciled ? 'Books agree with vouchers' : 'Books and vouchers differ — investigate' }}</td></tr>
