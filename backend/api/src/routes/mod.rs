@@ -20,5 +20,6 @@ pub mod sms;
 pub mod subscriptions;
 pub mod tenant;
 pub mod validate;
+pub mod voucher_voids;
 pub mod vouchers;
 pub mod wireguard;
