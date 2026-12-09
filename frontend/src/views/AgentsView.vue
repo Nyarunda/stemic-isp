@@ -112,8 +112,9 @@ async function decide(item: Void, action: 'approve' | 'reject' | 'cancel') {
       : `Request ${result.state}.`
     await load()
   } catch (e) {
-    error.value = message(e)
+    // Reload first: load() clears the error line.
     await load()
+    error.value = message(e)
   } finally {
     busy.value = false
   }
