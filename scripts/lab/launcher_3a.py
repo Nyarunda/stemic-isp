@@ -145,7 +145,46 @@ INSTALL_MODULES = (
     ("runtime_owner_3a.py", "runtime_owner_sha256"),
     ("owned_process_3a.py", "owned_process_sha256"),
     ("evidence_retention_3a.py", "evidence_retention_sha256"),
+    ("systemd_lifecycle_3a.py", "systemd_lifecycle_sha256"),
 )
+
+
+UNIT_FILES = (
+    ("stemic-3a-fixture.service", "fixture_unit_sha256"),
+    ("stemic-3a-stop-guard.service", "stop_guard_unit_sha256"),
+    ("stemic-3a-close-only.service", "close_only_unit_sha256"),
+)
+
+
+def review_unit_digest_fields(blobs):
+    require(isinstance(blobs, dict)
+            and set(blobs) == {name for name, _ in UNIT_FILES},
+            "incomplete_reviewed_unit_set")
+    require(all(type(data) is bytes and data for data in blobs.values()),
+            "invalid_reviewed_unit_bytes")
+    return {key: hashlib.sha256(blobs[name]).hexdigest()
+            for name, key in UNIT_FILES}
+
+
+def validate_unit_digests(a):
+    for _, key in UNIT_FILES:
+        digest = a.get(key)
+        require(isinstance(digest, str) and len(digest) == 64
+                and all(c in "0123456789abcdef" for c in digest),
+                "invalid_unit_digest")
+
+
+def verify_unit_files(a):
+    validate_unit_digests(a)
+    directory = Path("/etc/systemd/system")
+    verified_directory(directory)
+    for name, key in UNIT_FILES:
+        path = directory / name
+        info = path.lstat()
+        require(lab.root_owned(info, stat.S_ISREG) and info.st_nlink == 1,
+                "unsafe_unit_file")
+        require(hashlib.sha256(path.read_bytes()).hexdigest() == a[key],
+                "unit_digest_mismatch")
 
 
 def review_digest_fields(blobs):
