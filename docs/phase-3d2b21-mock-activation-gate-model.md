@@ -143,8 +143,32 @@ guards: original-lock evidence, helper liveness, consecutive evidence
 sequence and the exclusive deadline. Each mutant starts from pristine
 source, must compile and must fail its designated existing test. A
 compiler error or an unrelated failure is not accepted. No production
-model source changes. Results for the additional mutations are pending
-the follow-up CI run; the original measurement above remains intact.
+model source changes. Verified in [PR #100 CI run 48244509050](https://github.com/Nyarunda/stemic-isp/actions/runs/48244509050),
+[backend job 148099527247](https://github.com/Nyarunda/stemic-isp/actions/runs/48244509050/job/148099527247),
+tested head 818da1477c32b1d84fde3ac7e849722e914a0bd0. All seven
+standard jobs passed. The five mutants compiled and their designated
+tests failed as required; the unmodified baseline passed.
+
+| Mutation | Observed result |
+| --- | --- |
+| Independent traffic denial | Detected |
+| Original lock evidence | Detected |
+| Helper liveness | Detected |
+| Consecutive evidence sequence | Detected |
+| Exclusive gate deadline | Detected |
+
+The same run reported 10 ordinary model tests passed, zero failed,
+one separately executed timing test, 6.595 ms external test-process
+wall time, and samples of 91.938, 91.956 and 92.113 ns/decision
+(median 91.956 ns, one million decisions each). The model source
+was unchanged. The variation from the earlier CI run is observed
+runner/process measurement variation, not evidence of a code
+performance regression or improvement. Neither run measures actual
+fencing or firewall latency. These five selected mutation checks
+are negative controls, not exhaustive mutation coverage.
+
+The figures above identify the tested commits; this documentation-only
+update does not claim a subsequent CI run has already passed.
 
 ## Not proven; next authorization boundary
 
