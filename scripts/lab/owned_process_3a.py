@@ -79,6 +79,12 @@ def verify_unit(a, group):
         env={"PATH": "/usr/sbin:/usr/bin", "LC_ALL": "C"})
     require(result.returncode == 0, "fixture_unit_readback_failed")
     check_unit_properties(result.stdout)
+    # Local import avoids circular module initialization. Admission requires
+    # the independently armed guard and every reviewed unit fragment.
+    import systemd_lifecycle_3a as systemd
+    systemd.verify_guard(a)
+    require(not os.path.lexists(launcher.PINS / ext.contain.LATCH),
+            "existing_containment_latch")
     group.verify()
 
 
