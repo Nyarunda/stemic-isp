@@ -67,8 +67,10 @@ def address(endpoint, family, value):
     # shares the left prefix, never an actual resource route.
     side = "left" if endpoint.startswith("control_") else side
     networks = map(ipaddress.ip_network, lab.NETWORKS["sl3a_" + side])
-    require(ip.version == family and any(ip in network for network in networks
-                                         if network.version == family)
+    require(ip.version == family and getattr(ip, "scope_id", None) is None
+            and any(ip in network and ip != network.network_address
+                    and (family != 4 or ip != network.broadcast_address)
+                    for network in networks if network.version == family)
             and not ip.is_multicast and not ip.is_unspecified, "non_synthetic_address")
     return str(ip)
 
@@ -209,6 +211,11 @@ def check_context(a, endpoint):
                 "probe_interface_changed")
 
 
+def validate_source(peer, sender):
+    require(ipaddress.ip_address(peer[0]) == ipaddress.ip_address(sender)
+            and peer[1] == SOURCE_PORT, "unexpected_probe_source")
+
+
 def run(case, phase, nonce, action):
     require(EXECUTION_READY and evidence.EXECUTION_READY and lab.EXECUTION_READY,
             "preparation_only_execution_blocked")
@@ -252,8 +259,7 @@ def run(case, phase, nonce, action):
                     data, peer = sock.recvfrom(33)
                 except socket.timeout:
                     break
-                require(ipaddress.ip_address(peer[0]) == ipaddress.ip_address(bindings[sender][1])
-                        and peer[1] == SOURCE_PORT, "unexpected_probe_source")
+                validate_source(peer, bindings[sender][1])
                 sequence = decode_payload(data, case, phase, nonce)
                 require(sequence not in received, "duplicate_probe_delivery")
                 received.append(sequence)
