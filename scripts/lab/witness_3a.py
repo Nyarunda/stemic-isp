@@ -6,6 +6,7 @@ privilege change, arbitrary target, forwarding or host networking.
 The external lifecycle owner must establish provenance before use.
 """
 import ipaddress
+import re
 import socket
 import struct
 import time
@@ -175,6 +176,66 @@ def trace_plan(plan):
             plan["case"], plan["phase"], plan["nonce"], "send")
 
 
+def hex_string(data):
+    return '"' + "".join("\\x%02x" % value for value in data) + '"'
+
+
+def sockaddr_text(family, address, port):
+    # strace renders address helpers differently across releases; accept
+    # only the exact approved canonical address, either literal or -xx.
+    canonical = str(ipaddress.ip_address(address))
+    quoted = ('"' + canonical + '"', hex_string(canonical.encode("ascii")))
+    if family == 4:
+        return tuple("{sa_family=AF_INET, sin_port=htons(%d), sin_addr=inet_addr(%s)}"
+                     % (port, value) for value in quoted)
+    return tuple("{sa_family=AF_INET6, sin6_port=htons(%d), sin6_flowinfo=htonl(0), "
+                 "inet_pton(AF_INET6, %s, &sin6_addr), sin6_scope_id=0}"
+                 % (port, value) for value in quoted)
+
+
+def parse_trace(plan, raw, binding):
+    """Strict bounded parser for candidate strace -qq -xx output.
+
+    The independently owned tracer pipe, exact child and exit status
+    must be authenticated by the future local adapter. Format differences
+    on the target installation are inconclusive, not silently ignored.
+    """
+    require(plan["mode"] == "syscall" and isinstance(raw, bytes)
+            and 0 < len(raw) <= 8192 and raw.endswith(b"\n"), "invalid_trace_bytes")
+    lines = raw.decode("ascii").splitlines()
+    require(len(lines) == evidence.COUNT + 1, "unexpected_trace_lines")
+    fd = binding["socket_fd"]
+    require(lab.integer(fd) and fd > 2, "invalid_trace_fd")
+    size = 16 if plan["family"] == 4 else 28
+    src = sockaddr_text(plan["family"], plan["source"], probe.SOURCE_PORT)
+    dst = sockaddr_text(plan["family"], plan["destination"], probe.PORT)
+
+    def split_result(line):
+        match = re.fullmatch(r"(.+?)\s+=\s+(.+)", line)
+        require(match is not None, "invalid_trace_line")
+        return match.groups()
+
+    call, result = split_result(lines[0])
+    require(call in {f"bind({fd}, {addr}, {size})" for addr in src}
+            and result == "0", "trace_source_bind_mismatch")
+    records = []
+    for sequence, line in enumerate(lines[1:], 1):
+        call, result = split_result(line)
+        payload = probe.payload(plan["case"], plan["phase"], plan["nonce"], sequence)
+        encoded = hex_string(payload)
+        require(call in {f"sendto({fd}, {encoded}, 32, 0, {addr}, {size})" for addr in dst},
+                "trace_send_arguments_mismatch")
+        outcomes = {"32": "sent", "-1 EPERM (Operation not permitted)": "local_permission_denied",
+                    "-1 EACCES (Permission denied)": "local_permission_denied"}
+        require(result in outcomes, "trace_send_result_uncertain")
+        records.append({"syscall": "sendto", "socket_fd": fd,
+                        "source": plan["source"], "source_port": probe.SOURCE_PORT,
+                        "destination": plan["destination"], "port": probe.PORT,
+                        "payload": payload, "result": outcomes[result]})
+    validate_trace(plan, records, binding)
+    return records
+
+
 def complete_output_trace(plan, records, binding, sender_attempts, started_ns, finished_ns):
     results = validate_trace(plan, records, binding)
     require(results == sender_attempts, "sender_trace_result_mismatch")
@@ -235,6 +296,7 @@ def receive_ingress(a, case, phase, nonce, packet_socket, check_context, ready):
         sequence = accept_ingress(plan, namespace, index, address, data)
         require(sequence not in sequences, "duplicate_witness_packet")
         sequences.append(sequence)
+    require(time.monotonic_ns() >= deadline, "capture_window_incomplete")
     stats = packet_socket.getsockopt(SOL_PACKET, PACKET_STATISTICS, 8)
     require(len(stats) == 8 and struct.unpack("=II", stats) == (frames, 0),
             "capture_loss_or_unread_frames")
