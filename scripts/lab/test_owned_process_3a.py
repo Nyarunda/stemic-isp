@@ -1,6 +1,5 @@
 """Offline ownership, operation, retention and unit contract regressions."""
 import hashlib
-import io
 import json
 import unittest
 from types import SimpleNamespace
@@ -12,6 +11,7 @@ import launcher_3a as launcher
 import owned_process_3a as owned
 import provision_3a as provision
 import runtime_owner_3a as runtime
+import review_digests_3a as digests
 from test_provision_3a import bootstrap, sample
 from test_witness_3a import sample as reader_sample
 
@@ -110,6 +110,24 @@ class DigestAndUnitTests(unittest.TestCase):
         for key in ("owned_process_reviewed", "retention_reviewed",
                     "systemd_fixture_reviewed", "run_authorized"):
             self.assertIs(candidate[key], False)
+
+    def test_review_digest_producer_covers_every_module(self):
+        commit = "a" * 40
+        blobs = {name: name.encode() for name in provision.MODULES}
+        results = [SimpleNamespace(stdout=blobs[name]) for name in provision.MODULES]
+        with patch.object(digests.subprocess, "run", side_effect=results) as git:
+            fields = digests.reviewed_fields(commit)
+        self.assertEqual(fields["reviewed_commit"], commit)
+        self.assertEqual(set(fields) - {"reviewed_commit"}, set(provision.DIGEST_KEYS))
+        for (name, key), call in zip(launcher.INSTALL_MODULES, git.call_args_list):
+            self.assertEqual(fields[key], hashlib.sha256(blobs[name]).hexdigest())
+            self.assertEqual(call.args[0], ["git", "show", commit + ":scripts/lab/" + name])
+        launcher.validate_install_digests(fields)
+        with self.assertRaises(lab.Blocked):
+            launcher.review_digest_fields({})
+        with patch.object(digests.subprocess, "run") as git, self.assertRaises(lab.Blocked):
+            digests.reviewed_fields("main")
+        git.assert_not_called()
 
     def test_fixed_unit_properties(self):
         text = "\n".join(f"{k}={v}" for k, v in owned.UNIT_PROPERTIES.items())
