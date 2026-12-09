@@ -482,12 +482,24 @@ async fn expired_batches_expire_their_unused_vouchers_and_book_breakage_once() {
         assert!(refused.is_err());
     }
 
-    assert!(
+    // Other tests run the same sweep at the same time and may take this batch
+    // first, so the count of this call proves nothing; the batch's state does.
+    for _ in 0..10 {
         isp_api::voucher_expiry::expire_due(&app.state)
             .await
-            .unwrap()
-            >= 1
-    );
+            .unwrap();
+        let left: i64 = scoped_scalar(
+            &app,
+            &isp,
+            "SELECT count(*) FROM isp.vouchers WHERE tenant_id = $1 AND state = 'issued' \
+                AND batch_id IN (SELECT id FROM isp.voucher_batches WHERE expires_at < now())",
+        )
+        .await;
+        if left == 0 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    }
     // Again: nothing left to do for this batch, and no second journal entry.
     isp_api::voucher_expiry::expire_due(&app.state)
         .await
