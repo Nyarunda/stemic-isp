@@ -12,7 +12,6 @@ import json
 import os
 from pathlib import Path
 import re
-import signal
 import stat
 import subprocess
 import sys
@@ -391,6 +390,7 @@ def run(role):
             time.sleep(0.25)
             check_namespace(a)
             topology(a)
+            emit("observer_heartbeat_not_proof")
     require(re.search(r"^nftables v" + re.escape(NFT_VERSION) + r"(?:\s|$)",
                       command(a, [NFT, "--version"])), "nft_version_mismatch")
     if role == "readback":
@@ -402,7 +402,9 @@ def run(role):
     emit("install_ack_not_proof")
     # Separate process for death/stall cases; no subsequent writes.
     while True:
-        signal.pause()
+        time.sleep(0.25)
+        check_namespace(a)
+        emit("enforcer_heartbeat_not_proof")
 
 
 def main():

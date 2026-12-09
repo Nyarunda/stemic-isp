@@ -14,6 +14,14 @@ addresses, machine/boot identifiers or secrets are committed.
 
 ## 1. Fixed namespace and link topology
 
+The exact future start command (documentation only; do not run now):
+
+    python3 -E -s -B /opt/stemic-lab/3a/provision_3a.py
+
+Use only the root-controlled reviewed installation, trusted Python
+interpreter and separately approved execution stage. All interlocks
+remain False.
+
 The candidate scripts/lab/provision_3a.py is a short-lived trusted-root
 fixture creator; it is not a role service or a general namespace tool.
 It builds a direct child user namespace with root-to-root and exactly
@@ -38,7 +46,9 @@ of the probe/fault orchestration package. This avoids committing
 actual IP values and prevents a half-prepared test from passing as
 a traffic proof.
 
-The root-controlled parent directory must already be verified.
+The root-controlled parent directory /run/stemic-lab must already
+exist as a real root-owned directory, with no group/other write or
+symlink. The provisioner does not create this parent.
 A fresh exclusive child directory under /run/stemic-lab/3a holds
 bind-mounted nsfs pins: resource.user, resource.net, left.net,
 right.net. No existing directory or fixture is adopted. The
