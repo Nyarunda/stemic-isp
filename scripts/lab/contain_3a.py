@@ -200,7 +200,8 @@ def child_operation(a, spec, fd, close):
     try:
         if not select.select([pidfd], [], [], 8)[0]:
             signal.pidfd_send_signal(pidfd, signal.SIGKILL)
-            os.waitpid(pid, 0)
+            if select.select([pidfd], [], [], 2)[0]:
+                os.waitpid(pid, 0)
             return False
         _, status = os.waitpid(pid, 0)
         return os.WIFEXITED(status) and os.WEXITSTATUS(status) == 0
@@ -286,7 +287,7 @@ def close_all(a, pins, reason):
             closed = child_operation(a, spec, fd, True)
             observed = child_operation(a, spec, fd, False)
             outcomes.append(closed and observed)
-        except (OSError, ValueError, lab.Blocked):
+        except (OSError, ValueError, KeyError, TypeError, struct.error, lab.Blocked):
             outcomes.append(False)
     verified = len(outcomes) == 2 and all(outcomes)
     lab.emit("peer_links_down_readback_not_traffic_proof" if verified else
@@ -314,7 +315,7 @@ def stop_processes(processes):
     return ok
 
 
-def watch(processes, started_ns):
+def watch(processes, started_ns, stopping):
     poll = select.poll()
     sources = {}
     buffers = {}
@@ -328,6 +329,8 @@ def watch(processes, started_ns):
         buffers[role] = b""
     last = {}
     while True:
+        if stopping[0]:
+            return "operator_stop_requested"
         for fd, flags in poll.poll(POLL_MS):
             role, is_pid = sources[fd]
             if is_pid or flags & (select.POLLHUP | select.POLLERR | select.POLLNVAL):
@@ -389,6 +392,13 @@ def supervise():
     pins = []
     processes = {}
     reason = "supervisor_stop_or_uncertain"
+    stopping = [False]
+
+    def request_stop(_signum, _frame):
+        stopping[0] = True
+
+    signal.signal(signal.SIGTERM, request_stop)
+    signal.signal(signal.SIGINT, request_stop)
     try:
         require(not os.path.lexists(PINS / LATCH), "existing_containment_latch")
         for spec in specs:
@@ -403,6 +413,7 @@ def supervise():
                 spec["pin"]: spec["namespace"], "resource.net": a["resource_net_ns"],
             }) == spec["other_nsid"], "peer_nsid_changed")
             require(child_operation(a, spec, fd, False), "initial_peer_down_unverified")
+        require(not stopping[0], "operator_stop_requested")
         started = time.monotonic_ns()
         for role in WATCH_ROLES:
             proc = subprocess.Popen(
@@ -411,8 +422,14 @@ def supervise():
                 stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                 stderr=subprocess.DEVNULL, close_fds=True, cwd="/",
                 env={"PATH": "/usr/sbin:/usr/bin", "LC_ALL": "C"})
-            processes[role] = (proc, os.pidfd_open(proc.pid))
-        reason = watch(processes, started)
+            try:
+                processes[role] = (proc, os.pidfd_open(proc.pid))
+            except OSError:
+                proc.kill()
+                proc.wait(timeout=TERM_WAIT_MS / 1000)
+                proc.stdout.close()
+                raise
+        reason = watch(processes, started, stopping)
     finally:
         try:
             contained = close_all(a, pins, reason)
