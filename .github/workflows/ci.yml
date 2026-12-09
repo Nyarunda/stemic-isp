@@ -173,6 +173,9 @@ jobs:
       - name: Closed-only 3A preparation offline validation
         run: python3 -B -m unittest discover -s scripts/lab -p test_closed_only_3a.py -v
 
+      - name: IPv6 link-local fixture offline validation
+        run: python3 -B -m unittest discover -s scripts/lab -p test_ipv6_linklocal_3a.py -v
+
       - name: Pure mock activation gate timing and mutation evidence
         run: python3 scripts/mock_activation_gate_evidence.py
 
