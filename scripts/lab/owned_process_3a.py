@@ -5,9 +5,6 @@ installation. The final unit/cgroup binding must be separately reviewed.
 """
 import os
 from pathlib import Path
-import select
-import stat
-import subprocess
 import time
 
 import closed_only_3a as lab
@@ -53,8 +50,8 @@ class Accounting:
     def begin(self, kind):
         require(kind in OPERATIONS and len(self.active) < MAX_OPERATIONS,
                 "invalid_operation")
-        require(not self.uncertain and (not self.sealed or kind not in
-                ("supervisor_start", "reader_start")), "admission_sealed")
+        require(kind not in ("supervisor_start", "reader_start")
+                or not (self.sealed or self.uncertain), "admission_sealed")
         token = self.next_token
         self.next_token += 1
         self.active[token] = kind
@@ -94,11 +91,14 @@ class OwnedChildren:
     exact independently pinned fixture cgroup. No child executes its
     fixed program until membership is checked. No arbitrary argv.
     """
-    def __init__(self, group):
+    def __init__(self, a, group):
         gate()
+        ext.contain.context(a)
+        require(a.get("owned_process_reviewed") is True, "owned_process_not_reviewed")
         require(isinstance(group, ext.FixedGroup), "invalid_owned_group")
         group.verify()
         self.group = group
+        self.approval = a
         self.owner_pid = os.getpid()
         self.accounting = Accounting()
 
@@ -110,6 +110,7 @@ class OwnedChildren:
     def start(self, role):
         gate()
         self.check_owner()
+        ext.contain.context(self.approval)
         self.accounting.claim_role(role)
         token = self.accounting.begin(role + "_start")
         descriptors = []
@@ -142,7 +143,8 @@ class OwnedChildren:
                 except BaseException:
                     os._exit(1)
             # Track the direct unreaped child before any further fallible call.
-            record = {"pid": child, "pidfd": None, "pipe": None, "started_ns": started}
+            record = {"pid": child, "pidfd": None, "pipe": None, "started_ns": started,
+                      "reaped": False}
             self.accounting.children[role] = record
             for fd in (out_w, go_r):
                 os.close(fd)
@@ -208,9 +210,10 @@ class OwnedChildren:
         deadline = time.monotonic_ns() + REAP_NS
         for role, record in list(self.accounting.children.items()):
             try:
-                while True:
+                while not record["reaped"]:
                     pid, status = os.waitpid(record["pid"], os.WNOHANG)
                     if pid == record["pid"]:
+                        record["reaped"] = True
                         break
                     require(pid == 0 and time.monotonic_ns() < deadline,
                             "owned_child_reap_timeout")
@@ -225,7 +228,18 @@ class OwnedChildren:
         return not self.accounting.children and not self.accounting.uncertain
 
     def state(self):
+        self.check_owner()
         return self.accounting.state()
+
+    def tracked(self, kind, operation):
+        token = self.accounting.begin(kind)
+        try:
+            result = operation()
+            self.accounting.finish(token, result is True)
+            return result is True
+        except BaseException:
+            self.accounting.finish(token, False)
+            raise
 
 
 def bind(a, group, allowed, children):
@@ -241,13 +255,32 @@ def bind(a, group, allowed, children):
     def tracked_close(reason):
         # Seal first, even if close raises or cannot be recorded.
         children.seal()
-        return close(reason)
+        # Cleanup proceeds even if accounting cannot reserve a token.
+        try:
+            token = children.accounting.begin("close_peers")
+        except Exception:
+            children.accounting.fail()
+            close(reason)
+            return False
+        try:
+            result = close(reason)
+            children.accounting.finish(token, result is True)
+            return result is True
+        except BaseException:
+            children.accounting.finish(token, False)
+            raise
 
     def tracked_terminate():
         try:
-            empty = terminate()
+            try:
+                empty = children.tracked("terminate_group", terminate)
+            except Exception:
+                children.accounting.fail()
+                empty = False
+                # If accounting prevented the attempt, the external console
+                # remains mandatory; do not retry a possibly completed kill.
         finally:
-            reaped = children.reap()
+            reaped = children.tracked("reap_children", children.reap)
         return empty is True and reaped is True
 
     owner.close_peers = tracked_close
