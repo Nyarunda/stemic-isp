@@ -493,7 +493,7 @@ def browser_tests(playwright, state):
             page.fill("#void-count", "1")
             page.select_option("#void-reason", "wrong_plan")
             page.get_by_role("button", name="Request void").click()
-            page.wait_for_selector("[data-testid=void-list]", timeout=15000)
+            page.wait_for_selector("[data-testid=void-list] tbody tr:has-text('Waiting for approval')", timeout=15000)
             row = page.locator("[data-testid=void-list] tbody tr", has_text="Waiting for approval").first
             expect(row.count() == 1, "the requested void is not listed as waiting")
             expect("your request" in row.inner_text(), "the request should say it is the owner's own")
