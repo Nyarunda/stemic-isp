@@ -125,3 +125,33 @@ workflow runs and rerunning existing jobs but does not expose a
 workflow-dispatch operation. The three larger runs have not been
 started or measured by this update. Do not substitute theoretical
 numbers. No live targets or credentials are involved.
+
+## Large-fleet evidence workflow (follow-up, schema 34)
+
+The 100, 500 and 1000 router results remain unmeasured. The GitHub
+connector cannot manually dispatch a workflow. A separate
+`mock-fleet.yml` experiment is proposed to run the six requested
+size/mode combinations automatically on relevant PR changes and
+also support operator manual dispatch. Each job has its own
+disposable database and local loopback mock endpoints. No product
+code, schema, real router connection, network enforcement or
+activation changes. The existing seven CI jobs remain intact.
+
+The benchmark retains its bounded 80-second initial-sweep window,
+with the existing scheduler and no accelerated due timestamps.
+It emits the number of unique successfully observed jobs,
+total publications and `complete` alongside its original metrics
+before asserting full coverage. An incomplete run still fails
+and does not count as a fleet capacity pass. A setup or transport
+failure may produce no measurement. The separate jobs do not
+cancel one another on failure and use at most three CI runners
+at once. Compare results with the same build/profile, runner
+environment and tenant distribution; CPU/RSS are process-wide
+and database load is sampled busy connections, not server CPU
+or query latency.
+
+Record each actual run, commit, status and result line, including
+partial runs. Do not fill pending results with theoretical
+throughput. A later separately reviewed benchmark can study
+sustained recurring coverage; no production capacity claim follows
+from this one initial sweep.
