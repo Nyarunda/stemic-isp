@@ -160,13 +160,54 @@ def verify_peer_pin(a, spec, fd):
         os.close(owner)
 
 
+def restrict_peer_child(a, spec, lib, close):
+    """Trusted child-root only; no host authority, exec or inherited FDs.
+
+    The separate readback child has zero capabilities. Root in the
+    child user namespace remains a trusted role, not hostile code.
+    """
+    require(lab.identity(os.stat("/proc/self/ns/user")) == a["resource_user_ns"]
+            and lab.identity(os.stat("/proc/self/ns/net")) == spec["namespace"]
+            and a["resource_user_ns"] != a["host_user_ns"],
+            "peer_entry_identity_changed")
+    cap = launcher.CAP_NET_ADMIN if close else None
+    last_cap = int(Path("/proc/sys/kernel/cap_last_cap").read_text())
+    require(launcher.CAP_NET_ADMIN <= last_cap <= 63, "unexpected_capability_range")
+    os.setgroups([])
+    for index in range(last_cap + 1):
+        if index != cap:
+            launcher.prctl(lib, launcher.PR_CAPBSET_DROP, index)
+    launcher.prctl(lib, launcher.PR_CAP_AMBIENT, launcher.PR_CAP_AMBIENT_CLEAR_ALL)
+    launcher.set_caps(lib, cap)
+    launcher.prctl(lib, launcher.PR_SET_NO_NEW_PRIVS, 1)
+    launcher.close_extra_descriptors()
+    launcher.install_sandbox("actuator")
+    status = dict(line.split(":", 1) for line in Path("/proc/self/status").read_text()
+                  .splitlines() if ":" in line)
+    mask = 0 if cap is None else lab.NET_ADMIN
+    require(all(int(status[k].strip(), 16) == mask
+                for k in ("CapInh", "CapPrm", "CapEff", "CapBnd"))
+            and int(status["CapAmb"].strip(), 16) == 0
+            and status["NoNewPrivs"].strip() == "1"
+            and status["Seccomp"].strip() == "2"
+            and os.getresuid() == (0, 0, 0) and os.getresgid() == (0, 0, 0)
+            and not os.getgroups(), "peer_actuator_privilege_mismatch")
+    require(lab.identity(os.stat("/proc/self/ns/user")) == a["resource_user_ns"]
+            and lab.identity(os.stat("/proc/self/ns/net")) == spec["namespace"],
+            "peer_namespace_changed")
+    require(all(int(name) <= 2 for name in os.listdir("/proc/self/fd")
+                if os.path.exists("/proc/self/fd/" + name)), "unexpected_actuator_descriptor")
+
+
 def close_peer_child(a, spec, fd, close):
-    """Short-lived privileged actuator, enters only its already pinned peer."""
+    """Short-lived scoped actuator, enters only its already pinned peer."""
     verify_peer_pin(a, spec, fd)
     lib = launcher.libc()
-    launcher.checked(lib.setns(fd, launcher.CLONE_NEWNET), "peer_entry_failed")
-    require(lab.identity(os.stat("/proc/self/ns/net")) == spec["namespace"],
-            "peer_entry_identity_changed")
+    # Enter the child user namespace first: no initial-namespace
+    # capability is retained by the actuator. The inherited verified
+    # target FD is checked again by the fixed launcher entry path.
+    launcher.enter_network(a, lib, spec["pin"], spec["namespace"])
+    restrict_peer_child(a, spec, lib, close)
     with socket.socket(socket.AF_NETLINK, socket.SOCK_RAW, 0) as sock:
         sock.bind((0, 0))
         sock.settimeout(2)
