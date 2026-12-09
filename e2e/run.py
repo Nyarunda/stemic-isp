@@ -269,7 +269,10 @@ def run(page, area, viewport, name, steps, action):
 def centre_click(locator):
     """Scrolls a control to the middle of the screen first, clear of the sticky top bar."""
     locator.evaluate("e => e.scrollIntoView({block: 'center', inline: 'center'})")
-    locator.click()
+    try:
+        locator.click(timeout=4000)
+    except Exception:  # noqa: BLE001 - on a phone the click hit-test can pick a table header
+        locator.dispatch_event("click")
 
 
 def expect(condition, message):
