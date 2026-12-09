@@ -252,11 +252,19 @@ def pin(a, pid, kind, name):
     return expected
 
 
-def inspect_links(net_pin):
+def verify_pin(name, expected):
+    fd = launcher.open_pin(name, expected)
+    os.close(fd)
+
+
+def inspect_links(net_pin, identities):
     require(net_pin in NET_PINS, "unknown_namespace_pin")
-    return lab.parse_json(fixed_command(
+    verify_pin(net_pin, identities[net_pin])
+    result = lab.parse_json(fixed_command(
         [NSENTER, "--net=" + str(PINS / net_pin), "--", lab.IP,
          "-d", "-j", "link", "show"]))
+    verify_pin(net_pin, identities[net_pin])
+    return result
 
 
 def nsid_response(data, sequence):
@@ -350,6 +358,7 @@ def checked_inventory(links, names):
 
 
 def peer_manifest(inventories, nsids, identities):
+    require(set(inventories) == set(NET_PINS), "incomplete_fixture_inventory")
     require(set(identities) == set(NET_PINS)
             and all(exact_id(v) for v in identities.values())
             and len({tuple(v) for v in identities.values()}) == len(NET_PINS),
@@ -384,7 +393,7 @@ def approval_candidate(a, identities, user, links, peers):
     candidate = {key: a[key] for key in
                  (*ATTESTATIONS, *DIGEST_KEYS, "reviewed_commit", "roles", "machine_id",
                   "boot_id", "host_user_ns", "host_net_ns")}
-    candidate.update(scope="3A_CLOSED_ONLY", run_authorized=False,
+    candidate.update(format_version=1, scope="3A_CLOSED_ONLY", run_authorized=False,
                      topology_reviewed=False, containment_ready=False,
                      launcher_reviewed=False, peer_pins_reviewed=False,
                      local_install_reviewed=False, ipv6_fixture_authorized=False,
@@ -425,9 +434,11 @@ def provision():
         require(len({tuple(v) for v in identities.values()}) == 3,
                 "overlapping_network_namespaces")
         for name in NET_PINS:
-            checked_inventory(inspect_links(name), {"lo"})
+            checked_inventory(inspect_links(name, identities), {"lo"})
         for (local, remote, peer), holder in zip(PAIRS, holders[1:]):
             host_context(a)
+            verify_pin("resource.net", identities["resource.net"])
+            verify_pin(peer, identities[peer])
             # PID is a direct, unreaped child and checked against pinned
             # descriptor. Both ends created directly in private namespaces.
             require(lab.identity(os.stat(f"/proc/{holder[0]}/ns/net"))
@@ -436,7 +447,7 @@ def provision():
                            "--", lab.IP, "link", "add", "name", local,
                            "type", "veth", "peer", "name", remote,
                            "netns", str(holder[0])])
-        inventories = {name: inspect_links(name) for name in NET_PINS}
+        inventories = {name: inspect_links(name, identities) for name in NET_PINS}
         nsids = {(src, dst): query_peer_nsid(src, dst, identities)
                  for _, _, peer in PAIRS
                  for src, dst in (("resource.net", peer), (peer, "resource.net"))}
