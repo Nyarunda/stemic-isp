@@ -232,7 +232,17 @@ class OwnedChildren:
         return self.accounting.state()
 
     def tracked(self, kind, operation):
-        token = self.accounting.begin(kind)
+        gate()
+        self.check_owner()
+        try:
+            token = self.accounting.begin(kind)
+        except Exception:
+            self.accounting.fail()
+            if kind in ("close_peers", "terminate_group", "reap_children"):
+                # Accounting failure must not prevent safety cleanup.
+                operation()
+                return False
+            raise
         try:
             result = operation()
             self.accounting.finish(token, result is True)
@@ -245,7 +255,8 @@ class OwnedChildren:
 def bind(a, group, allowed, children):
     """Supply actual owner-side accounting to the conservative inspector."""
     gate()
-    require(isinstance(children, OwnedChildren) and children.group is group,
+    require(isinstance(children, OwnedChildren) and children.group is group
+            and children.approval == a,
             "wrong_owned_children_binding")
     children.check_owner()
     owner = runtime.bind_runtime_owner(a, group, allowed, children.state)
@@ -253,32 +264,13 @@ def bind(a, group, allowed, children):
     terminate = owner.terminate_group
 
     def tracked_close(reason):
-        # Seal first, even if close raises or cannot be recorded.
         children.seal()
-        # Cleanup proceeds even if accounting cannot reserve a token.
-        try:
-            token = children.accounting.begin("close_peers")
-        except Exception:
-            children.accounting.fail()
-            close(reason)
-            return False
-        try:
-            result = close(reason)
-            children.accounting.finish(token, result is True)
-            return result is True
-        except BaseException:
-            children.accounting.finish(token, False)
-            raise
+        return children.tracked("close_peers", lambda: close(reason))
 
     def tracked_terminate():
+        empty = False
         try:
-            try:
-                empty = children.tracked("terminate_group", terminate)
-            except Exception:
-                children.accounting.fail()
-                empty = False
-                # If accounting prevented the attempt, the external console
-                # remains mandatory; do not retry a possibly completed kill.
+            empty = children.tracked("terminate_group", terminate)
         finally:
             reaped = children.tracked("reap_children", children.reap)
         return empty is True and reaped is True
