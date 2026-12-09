@@ -37,12 +37,8 @@ NET_PINS = ("resource.net", "left.net", "right.net")
 ALL_NET_PINS = NET_PINS + network.CONTROL_PINS
 PAIRS = (("sl3a_left", "sl3a_lp", "left.net"),
          ("sl3a_right", "sl3a_rp", "right.net"))
-MODULES = ("provision_3a.py", "launcher_3a.py", "closed_only_3a.py",
-           "ipv6_linklocal_3a.py", "probe_udp_3a.py", "probe_evidence_3a.py",
-           "fixture_network_3a.py")
-DIGEST_KEYS = ("provisioner_sha256", "launcher_sha256", "worker_sha256",
-               "ipv6_fixture_sha256", "probe_sha256", "evidence_sha256",
-               "fixture_network_sha256")
+MODULES = tuple(name for name, _ in launcher.INSTALL_MODULES)
+DIGEST_KEYS = tuple(key for _, key in launcher.INSTALL_MODULES)
 ATTESTATIONS = ("provider_ssh_restricted", "key_only_ssh", "console_available",
                 "vnc_disabled_outside_use", "snapshots_and_backups_off",
                 "no_snapshot_restore", "management_only_eth0",
@@ -75,9 +71,7 @@ def validate_bootstrap(a):
     require(all(a.get(k) is True for k in ATTESTATIONS), "preflight_attestation_missing")
     require(isinstance(a["reviewed_commit"], str)
             and re.fullmatch(r"[0-9a-f]{40}", a["reviewed_commit"]), "invalid_commit")
-    for key in DIGEST_KEYS:
-        require(isinstance(a[key], str) and re.fullmatch(r"[0-9a-f]{64}", a[key]),
-                "invalid_digest")
+    launcher.validate_install_digests(a)
     require(set(a["roles"]) == set(lab.ROLES), "invalid_roles")
     for key in ("uid", "gid", "host_uid", "host_gid"):
         values = [a["roles"][r][key] for r in lab.ROLES]
@@ -436,7 +430,10 @@ def approval_candidate(a, identities, user, links, peers):
     if "probe_identities" in a:
         candidate["probe_identities"] = a["probe_identities"]
     candidate.update(probe_role_reviewed=False, probe_topology_reviewed=False,
-                     evidence_readback_authorized=False)
+                     evidence_readback_authorized=False,
+                     external_owner_reviewed=False, scoped_actuator_reviewed=False,
+                     owned_process_reviewed=False, retention_reviewed=False,
+                     witness_reviewed=False, systemd_fixture_reviewed=False)
     return candidate
 
 

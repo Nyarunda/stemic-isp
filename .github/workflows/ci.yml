@@ -206,6 +206,9 @@ jobs:
       - name: 3A runtime owner loop and drain offline validation
         run: python3 -B -m unittest discover -s scripts/lab -p test_runtime_owner_3a.py -v
 
+      - name: 3A owned processes and retention offline validation
+        run: python3 -B -m unittest discover -s scripts/lab -p test_owned_process_3a.py -v
+
       - name: Pure mock activation gate timing and mutation evidence
         run: python3 scripts/mock_activation_gate_evidence.py
 
