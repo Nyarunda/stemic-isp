@@ -275,7 +275,9 @@ def close_all(a, pins, reason):
     try:
         record_latch(reason)
         durable = True
-    except (OSError, ValueError):
+    except Exception:
+        # A failed latch (including an unexpected ordinary exception)
+        # cannot prevent either close attempt. Report uncertainty below.
         durable = False
     outcomes = []
     for spec, fd in pins:
@@ -284,10 +286,17 @@ def close_all(a, pins, reason):
             require(provision.query_peer_nsid(spec["pin"], "resource.net", {
                 spec["pin"]: spec["namespace"], "resource.net": a["resource_net_ns"],
             }) == spec["other_nsid"], "peer_nsid_changed")
-            closed = child_operation(a, spec, fd, True)
+            try:
+                closed = child_operation(a, spec, fd, True)
+            except Exception:
+                closed = False
+            # Even if the close outcome is unknown, a separate readback
+            # may establish state. It never upgrades an uncertain ACK.
             observed = child_operation(a, spec, fd, False)
             outcomes.append(closed and observed)
-        except (OSError, ValueError, KeyError, TypeError, struct.error, lab.Blocked):
+        except Exception:
+            # Isolate every ordinary failure to this peer. No guessed
+            # target or retry; continue to the other independently.
             outcomes.append(False)
     verified = len(outcomes) == 2 and all(outcomes)
     lab.emit("peer_links_down_readback_not_traffic_proof" if verified else
