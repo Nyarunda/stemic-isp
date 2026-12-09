@@ -139,7 +139,13 @@ fn requires_both_gates_and_exact_one_effect() {
     let s = ready();
     let i = begin();
     reject_and_retry(s, Input { fencing: None, ..i });
-    reject_and_retry(s, Input { firewall: None, ..i });
+    reject_and_retry(
+        s,
+        Input {
+            firewall: None,
+            ..i
+        },
+    );
     let t = decide(s, i);
     assert_eq!(
         t.decision,
@@ -164,16 +170,9 @@ fn requires_both_gates_and_exact_one_effect() {
     );
     assert_eq!(completed.decision, Decision::StayClosed);
     assert_eq!(completed.state.in_flight(), None);
-    reject(
-        completed.state,
-        input(1, 4, 103, Action::Begin(work(1, 1))),
-    );
+    reject(completed.state, input(1, 4, 103, Action::Begin(work(1, 1))));
     assert!(matches!(
-        decide(
-            completed.state,
-            input(1, 4, 103, Action::Begin(work(1, 2)))
-        )
-        .decision,
+        decide(completed.state, input(1, 4, 103, Action::Begin(work(1, 2)))).decision,
         Decision::Grant { .. }
     ));
 }
@@ -288,18 +287,54 @@ fn fencing_claims_and_provenance_fail_closed() {
 fn every_current_fact_is_required_including_independent_tick() {
     let good = facts(binding(1));
     for bad in [
-        Facts { primary_current: false, ..good },
-        Facts { session_and_lock_live: false, ..good },
-        Facts { controller_and_helper_live: false, ..good },
-        Facts { progress_known: false, ..good },
-        Facts { enforcer_live: false, ..good },
-        Facts { observer_live: false, ..good },
-        Facts { resource_unchanged: false, ..good },
-        Facts { owner_authorized: false, ..good },
-        Facts { entitlement_committed: false, ..good },
-        Facts { device_verified: false, ..good },
-        Facts { native_expiry_verified: false, ..good },
-        Facts { durable_generation: 0, ..good },
+        Facts {
+            primary_current: false,
+            ..good
+        },
+        Facts {
+            session_and_lock_live: false,
+            ..good
+        },
+        Facts {
+            controller_and_helper_live: false,
+            ..good
+        },
+        Facts {
+            progress_known: false,
+            ..good
+        },
+        Facts {
+            enforcer_live: false,
+            ..good
+        },
+        Facts {
+            observer_live: false,
+            ..good
+        },
+        Facts {
+            resource_unchanged: false,
+            ..good
+        },
+        Facts {
+            owner_authorized: false,
+            ..good
+        },
+        Facts {
+            entitlement_committed: false,
+            ..good
+        },
+        Facts {
+            device_verified: false,
+            ..good
+        },
+        Facts {
+            native_expiry_verified: false,
+            ..good
+        },
+        Facts {
+            durable_generation: 0,
+            ..good
+        },
     ] {
         reject_and_retry(
             ready(),
@@ -319,7 +354,13 @@ fn every_current_fact_is_required_including_independent_tick() {
             },
         );
     }
-    reject_and_retry(ready(), Input { facts: None, ..begin() });
+    reject_and_retry(
+        ready(),
+        Input {
+            facts: None,
+            ..begin()
+        },
+    );
 }
 
 #[test]
@@ -331,7 +372,10 @@ fn rejects_every_binding_mismatch_in_either_proof() {
         Binding { primary: 99, ..b },
         Binding { session: 99, ..b },
         Binding { lock: 99, ..b },
-        Binding { controller: 99, ..b },
+        Binding {
+            controller: 99,
+            ..b
+        },
         Binding { helper: 99, ..b },
         Binding { boot: 99, ..b },
         Binding { namespace: 99, ..b },
@@ -339,21 +383,60 @@ fn rejects_every_binding_mismatch_in_either_proof() {
         Binding { enforcer: 99, ..b },
         Binding { observer: 99, ..b },
         Binding { challenge: 99, ..b },
-        Binding { scope: Scope { installation: 99, ..sc }, ..b },
-        Binding { scope: Scope { resource: 99, ..sc }, ..b },
-        Binding { scope: Scope { tenant: 99, ..sc }, ..b },
-        Binding { scope: Scope { site: 99, ..sc }, ..b },
-        Binding { scope: Scope { router: 99, ..sc }, ..b },
-        Binding { scope: Scope { router_revision: 99, ..sc }, ..b },
-        Binding { scope: Scope { trust_revision: 99, ..sc }, ..b },
-        Binding { scope: Scope { policy_revision: 99, ..sc }, ..b },
+        Binding {
+            scope: Scope {
+                installation: 99,
+                ..sc
+            },
+            ..b
+        },
+        Binding {
+            scope: Scope { resource: 99, ..sc },
+            ..b
+        },
+        Binding {
+            scope: Scope { tenant: 99, ..sc },
+            ..b
+        },
+        Binding {
+            scope: Scope { site: 99, ..sc },
+            ..b
+        },
+        Binding {
+            scope: Scope { router: 99, ..sc },
+            ..b
+        },
+        Binding {
+            scope: Scope {
+                router_revision: 99,
+                ..sc
+            },
+            ..b
+        },
+        Binding {
+            scope: Scope {
+                trust_revision: 99,
+                ..sc
+            },
+            ..b
+        },
+        Binding {
+            scope: Scope {
+                policy_revision: 99,
+                ..sc
+            },
+            ..b
+        },
     ] {
         let s = stamp(2, 101);
         reject(
             ready(),
             Input {
                 fencing: Some(FencingEvidence::from_mock(
-                    wrong, s, FENCING_LAB, fence_claims(),
+                    wrong,
+                    s,
+                    FENCING_LAB,
+                    fence_claims(),
                 )),
                 ..begin()
             },
@@ -362,7 +445,10 @@ fn rejects_every_binding_mismatch_in_either_proof() {
             ready(),
             Input {
                 firewall: Some(FirewallEvidence::from_mock(
-                    FIREWALL_LAB, firewall_claims(), s, wrong,
+                    FIREWALL_LAB,
+                    firewall_claims(),
+                    s,
+                    wrong,
                 )),
                 ..begin()
             },
@@ -384,7 +470,12 @@ fn replay_gap_future_and_capture_deadline() {
         reject_and_retry(
             ready(),
             Input {
-                fencing: Some(FencingEvidence::from_mock(b, s, FENCING_LAB, fence_claims())),
+                fencing: Some(FencingEvidence::from_mock(
+                    b,
+                    s,
+                    FENCING_LAB,
+                    fence_claims(),
+                )),
                 ..begin()
             },
         );
@@ -392,7 +483,10 @@ fn replay_gap_future_and_capture_deadline() {
             ready(),
             Input {
                 firewall: Some(FirewallEvidence::from_mock(
-                    FIREWALL_LAB, firewall_claims(), s, b,
+                    FIREWALL_LAB,
+                    firewall_claims(),
+                    s,
+                    b,
                 )),
                 ..begin()
             },
@@ -412,11 +506,29 @@ fn replay_gap_future_and_capture_deadline() {
         ..begin()
     };
     assert!(!decide(t.state, tick).state.quarantined());
-    let closed = reject(t.state, Input { now_ms: 5101, ..tick });
+    let closed = reject(
+        t.state,
+        Input {
+            now_ms: 5101,
+            ..tick
+        },
+    );
     assert_eq!(closed.in_flight(), Some(work(1, 1)));
     reject(closed, input(1, 3, 5102, Action::Begin(work(1, 2))));
-    reject(ready(), Input { now_ms: 5100, ..begin() });
-    reject(ready(), Input { now_ms: 99, ..begin() });
+    reject(
+        ready(),
+        Input {
+            now_ms: 5100,
+            ..begin()
+        },
+    );
+    reject(
+        ready(),
+        Input {
+            now_ms: 99,
+            ..begin()
+        },
+    );
     reject(initial(), input(1, 1, 100_000, Action::Recover));
     let overflow = State::provision(scope(), u64::MAX, 0);
     reject(overflow, input(1, 1, u64::MAX - 1, Action::Recover));
@@ -431,7 +543,10 @@ fn unknown_completion_and_old_work_cannot_consume_successor() {
             1,
             3,
             102,
-            Action::Complete { work: work(1, 1), confirmed: false },
+            Action::Complete {
+                work: work(1, 1),
+                confirmed: false,
+            },
         ),
     );
     assert_eq!(closed.in_flight(), Some(work(1, 1)));
@@ -446,7 +561,10 @@ fn unknown_completion_and_old_work_cannot_consume_successor() {
             2,
             3,
             105,
-            Action::Complete { work: work(1, 1), confirmed: true },
+            Action::Complete {
+                work: work(1, 1),
+                confirmed: true,
+            },
         ),
     );
     assert_eq!(quarantined.in_flight(), Some(work(2, 1)));
@@ -575,7 +693,13 @@ fn earliest_independent_deadline_and_entitlement_cap_win() {
         ..begin()
     };
     assert!(!decide(delayed.state, tick).state.quarantined());
-    reject(delayed.state, Input { now_ms: 5105, ..tick });
+    reject(
+        delayed.state,
+        Input {
+            now_ms: 5105,
+            ..tick
+        },
+    );
     reject(
         ready(),
         Input {
@@ -596,7 +720,11 @@ fn fixed_seed_invariants_and_bounded_state() {
         let generation = 2 + seed % 100_000;
         let initial = State::provision(scope(), 100_000, generation - 1);
         let ready = decide(initial, input(generation, 1, 100, Action::Recover)).state;
-        let active = decide(ready, input(generation, 2, 101, Action::Begin(work(generation, 1)))).state;
+        let active = decide(
+            ready,
+            input(generation, 2, 101, Action::Begin(work(generation, 1))),
+        )
+        .state;
         let fault = match seed % 6 {
             0 => Action::Complete {
                 work: work(generation, 1),
@@ -645,12 +773,12 @@ fn decision_cost_sample() {
         let i = if n % 2 == 0 {
             begin()
         } else {
-            Input { firewall: None, ..begin() }
+            Input {
+                firewall: None,
+                ..begin()
+            }
         };
-        let t = std::hint::black_box(decide(
-            std::hint::black_box(state),
-            std::hint::black_box(i),
-        ));
+        let t = std::hint::black_box(decide(std::hint::black_box(state), std::hint::black_box(i)));
         if matches!(t.decision, Decision::Grant { .. }) {
             grants += 1;
         }

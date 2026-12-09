@@ -289,7 +289,11 @@ pub fn decide(mut state: State, input: Input) -> Transition {
         return state.close();
     };
     let prior_fence = if recovering { None } else { state.fence_stamp };
-    let prior_firewall = if recovering { None } else { state.firewall_stamp };
+    let prior_firewall = if recovering {
+        None
+    } else {
+        state.firewall_stamp
+    };
     let Some(fence_deadline) = fence.deadline(prior_fence, earliest, now) else {
         return state.close();
     };
@@ -324,7 +328,8 @@ pub fn decide(mut state: State, input: Input) -> Transition {
             }
         }
         Action::Complete { work, confirmed } => {
-            if !confirmed || state.in_flight != Some(work) || work.generation != binding.generation {
+            if !confirmed || state.in_flight != Some(work) || work.generation != binding.generation
+            {
                 return state.close();
             }
             state.in_flight = None;
