@@ -1,0 +1,230 @@
+"""R06 independent synthetic probe witness preparation.
+
+Only fixed 3A fixture paths. Capture consumes a separately provisioned,
+receive-only packet descriptor; no raw socket creation, tracing attach,
+privilege change, arbitrary target, forwarding or host networking.
+The external lifecycle owner must establish provenance before use.
+"""
+import ipaddress
+import socket
+import struct
+import time
+
+import closed_only_3a as lab
+import fixture_network_3a as network
+import probe_evidence_3a as evidence
+import probe_udp_3a as probe
+
+EXECUTION_READY = False
+ETHERTYPES = {4: 0x0800, 6: 0x86dd}
+PACKET_HOST = 0
+SOL_PACKET = 263
+PACKET_STATISTICS = 6
+CAPTURE_NS = 6_000_000_000
+MAX_FRAMES = 64
+
+
+def require(condition, reason):
+    lab.require(condition, reason)
+
+
+def witness_plan(a, case, phase, nonce):
+    """The capture identity is namespace + interface, never address alone."""
+    probe.payload(case, phase, nonce, 1)
+    entries = network.validate_manifest(a)
+    plan, sender, receiver, bindings = probe.endpoint_pair(a, case, phase)
+    if phase != "denied":
+        target = receiver
+        ingress = "control"
+        mode = "ingress"
+    elif plan["hook"] == "output":
+        target = sender
+        ingress = "local_send_syscall"
+        mode = "syscall"
+    else:
+        target = "resource_" + plan["ingress"].rsplit("_", 1)[-1]
+        ingress = plan["ingress"]
+        mode = "ingress"
+    entry = entries[target]
+    return {
+        "mode": mode, "ingress": ingress, "pin": entry["pin"],
+        "namespace": list(entry["namespace"]), "ifname": entry["ifname"],
+        "ifindex": entry["ifindex"], "family": plan["family"],
+        "source": bindings[sender][1], "destination": bindings[receiver][1],
+        "sender": sender, "case": case, "phase": phase, "nonce": nonce,
+    }
+
+
+def check_identity(plan, namespace, ifname, ifindex):
+    require(namespace == plan["namespace"] and ifname == plan["ifname"]
+            and lab.integer(ifindex) and ifindex == plan["ifindex"],
+            "witness_interface_identity_mismatch")
+
+
+def decode_datagram(data, plan):
+    """Strict L3 parser for the fixed UDP fixture, no arbitrary decoding.
+
+    Reject fragmentation, IPv4 options, IPv6 extensions and truncated or
+    padded datagrams. The target fixture should produce none of these.
+    """
+    require(isinstance(data, bytes) and len(data) >= 28, "short_witness_packet")
+    family = data[0] >> 4
+    require(family == plan["family"], "witness_family_mismatch")
+    if family == 4:
+        require(data[0] == 0x45 and data[9] == socket.IPPROTO_UDP
+                and struct.unpack_from("!H", data, 2)[0] == len(data)
+                and not struct.unpack_from("!H", data, 6)[0] & 0xbfff,
+                "unsupported_ipv4_witness_packet")
+        offset = 20
+        src, dst = data[12:16], data[16:20]
+    else:
+        require(len(data) >= 48 and data[6] == socket.IPPROTO_UDP
+                and struct.unpack_from("!H", data, 4)[0] + 40 == len(data),
+                "unsupported_ipv6_witness_packet")
+        offset = 40
+        src, dst = data[8:24], data[24:40]
+    require(ipaddress.ip_address(src) == ipaddress.ip_address(plan["source"])
+            and ipaddress.ip_address(dst) == ipaddress.ip_address(plan["destination"]),
+            "witness_address_mismatch")
+    sport, dport, length, _ = struct.unpack_from("!HHHH", data, offset)
+    require(sport == probe.SOURCE_PORT and dport == probe.PORT
+            and length == 40 and len(data) == offset + length,
+            "witness_udp_binding_mismatch")
+    return probe.decode_payload(data[offset + 8:], plan["case"], plan["phase"], plan["nonce"])
+
+
+def accept_ingress(plan, namespace, ifindex, packet_address, data):
+    """Packet socket metadata and pinned namespace must agree first."""
+    require(plan["mode"] == "ingress"
+            and isinstance(packet_address, tuple) and len(packet_address) == 5,
+            "invalid_ingress_metadata")
+    name, protocol, packet_type, _, _ = packet_address
+    check_identity(plan, namespace, name, ifindex)
+    require(protocol == ETHERTYPES[plan["family"]] and packet_type == PACKET_HOST,
+            "wrong_ingress_direction_or_protocol")
+    return decode_datagram(data, plan)
+
+
+def complete_sequences(sequences):
+    evidence.exact_sequences(sequences, range(1, evidence.COUNT + 1),
+                             "incomplete_independent_attempts")
+    return sorted(sequences)
+
+
+def witness_frame(plan, started_ns, finished_ns, sequences):
+    require(lab.integer(started_ns) and lab.integer(finished_ns)
+            and started_ns < finished_ns
+            and finished_ns - started_ns <= evidence.MAX_CASE_NS,
+            "invalid_witness_window")
+    return {"event": "independent_probe_witness_complete", "endpoint": "witness",
+            "case": plan["case"], "phase": plan["phase"], "nonce": plan["nonce"],
+            "owner_self_review": True, "monotonic_ns": finished_ns,
+            "started_ns": started_ns, "ingress": plan["ingress"],
+            "observed": complete_sequences(sequences)}
+
+
+def validate_trace(plan, records, binding):
+    """OUTPUT witness normalization from an independent child tracer.
+
+    A future fixed direct-child tracing adapter must acquire the actual
+    syscall arguments and result, not copy sender events. It must bind
+    pidfd, namespace, socket FD and selected source/interface before
+    tracing and verify the sender's termination. No attach API here.
+    """
+    require(plan["mode"] == "syscall", "wrong_trace_mode")
+    require(set(binding) == {"namespace", "ifname", "ifindex", "sender", "socket_fd"}
+            and binding["sender"] == plan["sender"]
+            and lab.integer(binding["socket_fd"]) and binding["socket_fd"] > 2,
+            "invalid_trace_binding")
+    check_identity(plan, binding["namespace"], binding["ifname"], binding["ifindex"])
+    require(isinstance(records, list) and len(records) == evidence.COUNT,
+            "incomplete_syscall_trace")
+    sequences = []
+    results = []
+    for record in records:
+        require(set(record) == {"syscall", "socket_fd", "source", "source_port",
+                                "destination", "port", "payload", "result"}
+                and record["syscall"] == "sendto"
+                and record["socket_fd"] == binding["socket_fd"]
+                and record["source"] == plan["source"]
+                and record["source_port"] == probe.SOURCE_PORT
+                and record["destination"] == plan["destination"]
+                and record["port"] == probe.PORT
+                and record["result"] in ("sent", "local_permission_denied"),
+                "unexpected_syscall_trace")
+        sequence = probe.decode_payload(record["payload"], plan["case"],
+                                        plan["phase"], plan["nonce"])
+        sequences.append(sequence)
+        results.append({"sequence": sequence, "result": record["result"]})
+    require(sequences == list(range(1, evidence.COUNT + 1)), "trace_sequence_mismatch")
+    return results
+
+
+def require_capture_gate():
+    require(EXECUTION_READY and network.EXECUTION_READY and evidence.EXECUTION_READY
+            and probe.EXECUTION_READY and lab.EXECUTION_READY,
+            "preparation_only_execution_blocked")
+
+
+def receive_ingress(a, case, phase, nonce, packet_socket, check_context, ready):
+    """Bounded receive candidate on a prebound, reviewed packet descriptor.
+
+    No socket is opened here. The future scoped witness launcher must
+    establish the dedicated witness identity, remove all capabilities
+    and install a receive-only filter before calling this function.
+    check_context is a trusted local adapter, not external caller input:
+    it returns current pinned namespace, interface name and index and
+    must prove descriptor provenance and role privilege on every check.
+    """
+    require_capture_gate()
+    require(a.get("witness_reviewed") is True and a.get("probe_topology_reviewed") is True,
+            "witness_not_approved")
+    plan = witness_plan(a, case, phase, nonce)
+    require(plan["mode"] == "ingress", "wrong_capture_mode")
+    require(packet_socket.family == socket.AF_PACKET
+            and packet_socket.getsockopt(socket.SOL_SOCKET, socket.SO_TYPE) == socket.SOCK_DGRAM,
+            "wrong_capture_socket")
+    bound = packet_socket.getsockname()
+    require(bound[0] == plan["ifname"] and bound[1] == ETHERTYPES[plan["family"]],
+            "capture_socket_not_bound")
+    check_identity(plan, *check_context())
+    # Reset the kernel drop counter immediately before the window.
+    previous = packet_socket.getsockopt(SOL_PACKET, PACKET_STATISTICS, 8)
+    require(len(previous) == 8 and struct.unpack("=II", previous) == (0, 0),
+            "capture_socket_not_fresh")
+    started = time.monotonic_ns()
+    ready(started)
+    deadline = started + CAPTURE_NS
+    sequences = []
+    frames = 0
+    while time.monotonic_ns() < deadline:
+        packet_socket.settimeout(max(0.001, (deadline - time.monotonic_ns()) / 1e9))
+        try:
+            data, _, flags, address = packet_socket.recvmsg(128)
+        except socket.timeout:
+            break
+        require(flags == 0 and time.monotonic_ns() <= deadline, "uncertain_capture_frame")
+        frames += 1
+        require(frames <= MAX_FRAMES, "capture_overflow")
+        namespace, name, index = check_context()
+        check_identity(plan, namespace, name, index)
+        # Strict quiet window. Unexpected traffic is inconclusive rather
+        # than filtered away, including wrong direction or family.
+        sequence = accept_ingress(plan, namespace, index, address, data)
+        require(sequence not in sequences, "duplicate_witness_packet")
+        sequences.append(sequence)
+    stats = packet_socket.getsockopt(SOL_PACKET, PACKET_STATISTICS, 8)
+    require(len(stats) == 8 and struct.unpack("=II", stats) == (frames, 0),
+            "capture_loss_or_unread_frames")
+    check_identity(plan, *check_context())
+    require(packet_socket.getsockname()[:2] == bound[:2], "capture_binding_changed")
+    return witness_frame(plan, started, time.monotonic_ns(), sequences)
+
+
+def run():
+    # No standalone capture or tracer execution entrypoint.
+    raise lab.Blocked("preparation_only_execution_blocked")
+
+
+if __name__ == "__main__":
+    run()
