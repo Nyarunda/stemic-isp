@@ -138,8 +138,10 @@ def final_flush(owner, reader, sink):
     No retry of a failed sink; no claim of bounded fsync latency.
     """
     gate()
-    if not owner.latched or reader is None or sink.failed:
+    if (not owner.latched or not owner.containment_returned
+            or owner.final_flush_attempted or reader is None or sink.failed):
         return False
+    owner.final_flush_attempted = True
     try:
         samples = reader.stream.samples
         if not samples:
@@ -182,7 +184,7 @@ def drive(a, group, allowed, children, sink, generation, witness_state, stopping
     finally:
         # The containment path has completed before any final storage I/O.
         # This cannot clear uncertainty or delay the initial close/drain.
-        if owner.latched:
+        if owner.containment_returned:
             final_flush(owner, reader, sink)
 
 
