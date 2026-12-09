@@ -1,11 +1,11 @@
 """Synthetic packet and stream fixtures only; no real sockets or trace."""
-import copy
+import hashlib
 import ipaddress
 import json
 import socket
 import struct
 import unittest
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import closed_only_3a as lab
 import probe_evidence_3a as evidence
@@ -154,6 +154,51 @@ class WitnessTests(unittest.TestCase):
             attempts[0]["result"] = "sent"
             with self.assertRaises(lab.Blocked):
                 witness.complete_output_trace(p, records, binding, attempts, 10, 20)
+
+    def test_mock_receive_rejects_loss_or_early_timeout(self):
+        a, _, _, _ = fixture()
+        a.update(witness_reviewed=True, probe_topology_reviewed=True,
+                 witness_sha256=hashlib.sha256(b"fixture").hexdigest())
+        p = witness.witness_plan(a, "v4-input-left", "denied", "a" * 32)
+        for fault in ("none", "drop", "early_timeout", "truncated"):
+            with self.subTest(fault=fault):
+                sock = MagicMock()
+                sock.family = socket.AF_PACKET
+                sock.getsockname.return_value = packet_address(p)
+                sock.getsockopt.side_effect = [
+                    socket.SOCK_DGRAM, struct.pack("=II", 0, 0),
+                    struct.pack("=II", 3, int(fault == "drop")),
+                ]
+                clock = [100]
+                seq = [0]
+                def receive(_size):
+                    if seq[0] == 3:
+                        if fault != "early_timeout":
+                            clock[0] = 100 + witness.CAPTURE_NS
+                        raise socket.timeout()
+                    seq[0] += 1
+                    clock[0] += 100
+                    return (packet(p, seq[0]), [],
+                            socket.MSG_TRUNC if fault == "truncated" else 0,
+                            packet_address(p))
+                sock.recvmsg.side_effect = receive
+                ready = MagicMock()
+                # Entire adapter is mocked; no real descriptor, file or
+                # clock is used and no execution switch is changed.
+                with patch.object(witness, "require_capture_gate"), \
+                        patch.object(lab, "validate_approval"), \
+                        patch.object(witness, "Path") as path, \
+                        patch.object(witness.time, "monotonic_ns", side_effect=lambda: clock[0]):
+                    path.return_value.read_bytes.return_value = b"fixture"
+                    args = (a, p["case"], p["phase"], p["nonce"], sock,
+                            lambda: (p["namespace"], p["ifname"], p["ifindex"]), ready)
+                    if fault == "none":
+                        result = witness.receive_ingress(*args)
+                        self.assertEqual(result["observed"], [1, 2, 3])
+                        ready.assert_called_once_with(100)
+                    else:
+                        with self.assertRaises(lab.Blocked):
+                            witness.receive_ingress(*args)
 
     def test_ingress_interlock_before_descriptor_use(self):
         with patch.object(witness, "witness_plan") as target, \
