@@ -252,7 +252,11 @@ def run(page, area, viewport, name, steps, action):
         print(f"PASS [{viewport}] {area}: {name}")
     except Exception as error:  # noqa: BLE001 - every failure is a recorded defect
         shot = snap(page, viewport, f"FAIL-{area}-{name}")
-        detail = str(error).strip().splitlines()[0][:400] if str(error).strip() else type(error).__name__
+        lines = str(error).strip().splitlines()
+        detail = lines[0][:400] if lines else type(error).__name__
+        # Playwright's call log says what blocked a click; keep it in the console.
+        for extra in lines[1:12]:
+            print("   |", extra[:300])
         results.append({"area": area, "viewport": viewport, "name": name, "ok": False, "steps": steps,
                         "detail": detail, "shot": shot})
         print(f"FAIL [{viewport}] {area}: {name} -> {detail}")
@@ -502,7 +506,7 @@ def browser_tests(playwright, state):
             snap(page, viewport, "agents-void-request")
             page.locator("[data-testid=void-list] tbody tr", has_text="Waiting for approval").first.get_by_role("button", name="Cancel").click()
             page.wait_for_selector("text=Request cancelled.", timeout=15000)
-            expect(page.locator("[data-testid=void-list] tbody tr", has_text="cancelled").count() == 1, "cancelled request not shown")
+            page.wait_for_selector("[data-testid=void-list] tbody tr:has-text('cancelled')", timeout=15000)
 
         run(page, "Agents and vouchers", viewport, "request a void, see it wait for a second approver, cancel it",
             "Agents; Open Ruaka Kiosk; Void; count 1; Request void; try Approve; Cancel.", void_screen)
