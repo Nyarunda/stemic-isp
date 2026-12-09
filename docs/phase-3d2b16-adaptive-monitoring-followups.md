@@ -95,9 +95,6 @@ zero skips, ten tenant rotations and 19 ms enrollment.
 | ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | 10 | normal | 1.767 | 5.66 | 186.708 | 8 | 98924 | 99116 | 1 |
 | 10 | low | 2.474 | 4.04 | 358.815 | 9 | 98856 | 99080 | 1 |
-| 100 | normal / low | pending | pending | pending | pending | pending | pending | pending |
-| 500 | normal / low | pending | pending | pending | pending | pending | pending | pending |
-| 1000 | normal / low | pending | pending | pending | pending | pending | pending | pending |
 
 The ten-router case has only one tenant, so it does not measure the
 six-versus-two-tenant admission budget at scale. It cannot establish
@@ -122,13 +119,13 @@ Record the exact run/head, environment, both result lines or failing
 assertion, coverage, CPU ticks, sampled RSS and busy DB connections.
 The connected GitHub interface used for this update supports reading
 workflow runs and rerunning existing jobs but does not expose a
-workflow-dispatch operation. The three larger runs have not been
-started or measured by this update. Do not substitute theoretical
+workflow-dispatch operation. At the time of the baseline update the larger runs had not been
+started; subsequent measurements are recorded below. Do not substitute theoretical
 numbers. No live targets or credentials are involved.
 
 ## Large-fleet evidence workflow (follow-up, schema 34)
 
-The 100, 500 and 1000 router results remain unmeasured. The GitHub
+The initial 100, 500 and 1000 router runs are recorded below. The GitHub
 connector cannot manually dispatch a workflow. A separate
 `mock-fleet.yml` experiment is proposed to run the six requested
 size/mode combinations automatically on relevant PR changes and
@@ -141,8 +138,9 @@ The benchmark retains its bounded 80-second initial-sweep window,
 with the existing scheduler and no accelerated due timestamps.
 It emits the number of unique successfully observed jobs,
 total publications and `complete` alongside its original metrics
-before asserting full coverage. An incomplete run still fails
-and does not count as a fleet capacity pass. A setup or transport
+before asserting full coverage. An unexpected incomplete run still fails. A specifically bounded
+1000-router low-resource outcome may be expected-incomplete; it is
+never a fleet capacity pass. A setup or transport
 failure may produce no measurement. The separate jobs do not
 cancel one another on failure and use at most three CI runners
 at once. Compare results with the same build/profile, runner
@@ -155,3 +153,47 @@ partial runs. Do not fill pending results with theoretical
 throughput. A later separately reviewed benchmark can study
 sustained recurring coverage; no production capacity claim follows
 from this one initial sweep.
+
+## Observed large-fleet results — 2026-12-09
+
+Source: [PR #97 matrix run 48221507468](https://github.com/Nyarunda/stemic-isp/actions/runs/48221507468),
+head d77294bdd881fdd00f0d45249189030ba5e5b2f1. Ubuntu CI, PostgreSQL 17,
+Rust test profile; one mock listener per tenant, up to 100 routers per
+tenant. These are initial-sweep measurements, not production capacity.
+
+| Size | Mode | Unique / requested | Sweep s | Reads/s | Tick p95 ms | CPU ticks | Baseline RSS KiB | Sampled peak RSS KiB | Peak busy DB | Observed outcome |
+| ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| 100 | normal | 100/100 | 20.095 | 4.98 | 285.148 | 114 | 99152 | 99400 | 1 | complete |
+| 100 | low | 100/100 | 18.707 | 5.35 | 237.812 | 112 | 99088 | 99308 | 1 | complete |
+| 500 | normal | 500/500 | 19.584 | 25.53 | 198.998 | 370 | 118612 | 118936 | 5 | complete |
+| 500 | low | 500/500 | 48.361 | 10.34 | 192.959 | 644 | 118944 | 119092 | 2 | complete |
+| 1000 | normal | 1000/1000 | 37.095 | 26.96 | 227.416 | 1194 | 118728 | 119064 | 6 | complete |
+| 1000 | low | 856/1000 | 80.173 | 10.68 | 194.684 | 882 | 118660 | 118840 | 2 | incomplete |
+
+The original 1000-low job failed its coverage assertion (856/1000,
+3424 commands, zero skips, 85 rotations, 4329 ms enrollment).
+The other five jobs passed. Standard CI passed 7/7. Preserve that
+original failed result; the new policy does not retroactively
+claim success. Normal mode covered all 1000 in 37.095 s; low mode
+covered 85.6% in its bounded window. Low mode constrained sampled DB
+concurrency to two rather than six, but did not demonstrate reduced
+peak process RAM. The incomplete run's CPU ticks are not comparable
+as equal-work totals. 500 is the largest tested complete low-mode
+fleet; 856 is observed coverage, not a universal hard fleet ceiling.
+
+Decision: record the measured limitation (option a), no scheduler
+tuning or longer window. Future runs may report expected_incomplete
+only for size=1000/low, only after reaching the 80-second deadline,
+with 800–999 distinct successful reads, publication count equal to
+distinct count and exactly four commands per published read.
+800 is a conservative proposed regression floor (not a measured
+capacity rating); any lower coverage fails. A complete result is
+also accepted. All other scenarios require complete coverage.
+Setup, formatting, migration, transport, duplicate-read, and
+command-count failures still fail; no continue-on-error.
+The workflow explicitly labels outcome, and green expected-incomplete
+means the evidence contract passed, not that all routers were read.
+
+No production or live-network capacity, availability, resource
+savings or activation claim follows. Sustained pacing and fairness
+at other tenant distributions remain unmeasured.

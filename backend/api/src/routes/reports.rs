@@ -199,6 +199,10 @@ pub struct VoucherReport {
     /// Expired and never redeemed: kept by the ISP, no tax.
     pub expired_vouchers: i64,
     pub breakage_minor: i64,
+    /// Unused vouchers voided and their face value refunded to agent float. Not
+    /// revenue and not breakage: it only moves deferred revenue back to the agent.
+    pub voided_vouchers: i64,
+    pub voided_minor: i64,
     /// Revenue recognised from vouchers in the range: redemption plus breakage.
     pub recognised_minor: i64,
     /// As of now: deferred revenue in the books and from the voucher tables.
@@ -207,6 +211,7 @@ pub struct VoucherReport {
     pub expected_sales_minor: i64,
     pub expected_redeemed_net_minor: i64,
     pub expected_breakage_minor: i64,
+    pub expected_voided_minor: i64,
 }
 
 #[derive(Serialize)]
@@ -228,7 +233,8 @@ WITH tz AS (SELECT coalesce((SELECT time_zone FROM isp.service_settings WHERE te
              CROSS JOIN w \
              WHERE l.tenant_id = $1 AND j.posted_at >= w.s AND j.posted_at < w.e \
                AND (j.idempotency_key LIKE 'voucher-batch:%' OR j.idempotency_key LIKE 'voucher:%' \
-                    OR j.idempotency_key LIKE 'voucher-expiry:%')), \
+                    OR j.idempotency_key LIKE 'voucher-expiry:%' \
+                    OR j.idempotency_key LIKE 'voucher-void:%')), \
      ent AS (SELECT DISTINCT k FROM ln) \
 SELECT \
   (SELECT coalesce(sum(b.quantity), 0)::bigint FROM isp.voucher_batches b \
@@ -242,6 +248,10 @@ SELECT \
   (SELECT count(*) FROM isp.vouchers v JOIN ent ON ent.k = 'voucher-expiry:' || v.batch_id::text \
     WHERE v.tenant_id = $1 AND v.state = 'expired')::bigint AS expired_vouchers, \
   coalesce((SELECT sum(c - d) FROM ln WHERE k LIKE 'voucher-expiry:%' AND code = '4950'), 0)::bigint AS breakage_minor, \
+  (SELECT coalesce(sum(d.voided_count), 0)::bigint FROM isp.voucher_voids d \
+     JOIN ent ON ent.k = 'voucher-void:' || d.id::text \
+    WHERE d.tenant_id = $1 AND d.state = 'executed') AS voided_vouchers, \
+  coalesce((SELECT sum(d - c) FROM ln WHERE k LIKE 'voucher-void:%' AND code = '2400'), 0)::bigint AS voided_minor, \
   coalesce((SELECT sum(c - d) FROM ln WHERE (k LIKE 'voucher:%' AND code = '4100') \
                                          OR (k LIKE 'voucher-expiry:%' AND code = '4950')), 0)::bigint AS recognised_minor, \
   (SELECT coalesce(sum(l.credit_minor - l.debit_minor), 0)::bigint FROM isp.journal_lines l \
@@ -259,7 +269,10 @@ SELECT \
   (SELECT coalesce(sum(b.face_minor), 0)::bigint FROM isp.vouchers v \
      JOIN isp.voucher_batches b ON b.tenant_id = v.tenant_id AND b.id = v.batch_id \
      JOIN ent ON ent.k = 'voucher-expiry:' || v.batch_id::text \
-    WHERE v.tenant_id = $1 AND v.state = 'expired') AS expected_breakage_minor";
+    WHERE v.tenant_id = $1 AND v.state = 'expired') AS expected_breakage_minor, \
+  (SELECT coalesce(sum(d.refund_minor), 0)::bigint FROM isp.voucher_voids d \
+     JOIN ent ON ent.k = 'voucher-void:' || d.id::text \
+    WHERE d.tenant_id = $1 AND d.state = 'executed') AS expected_voided_minor";
 
 pub async fn voucher_report(
     State(state): State<AppState>,
@@ -279,6 +292,7 @@ pub async fn voucher_report(
     let reconciled = report.sales_minor == report.expected_sales_minor
         && report.redeemed_net_minor == report.expected_redeemed_net_minor
         && report.breakage_minor == report.expected_breakage_minor
+        && report.voided_minor == report.expected_voided_minor
         && report.deferred_minor == report.deferred_expected_minor;
     Ok(Json(VoucherReportView { report, reconciled }))
 }

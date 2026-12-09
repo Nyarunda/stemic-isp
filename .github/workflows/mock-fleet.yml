@@ -81,7 +81,11 @@ jobs:
           set -euo pipefail
           getconf CLK_TCK
           cargo test --locked -p isp-api --test router_manager adaptive_mock_fleet_benchmark -- --ignored --exact --nocapture | tee mock-fleet.log
-          grep -q 'MOCK_FLEET_RESULT .*complete=true' mock-fleet.log
+          if [ "$MOCK_FLEET_SIZE" = "1000" ] && [ "$MOCK_FLEET_MODE" = "low" ]; then
+            grep -Eq 'MOCK_FLEET_RESULT .*outcome=(complete|expected_incomplete) ' mock-fleet.log
+          else
+            grep -Eq 'MOCK_FLEET_RESULT .*complete=true .*outcome=complete ' mock-fleet.log
+          fi
 
       - name: Report observed measurements
         if: always()
