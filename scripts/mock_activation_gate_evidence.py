@@ -13,8 +13,6 @@ if os.environ.get("CI") != "true":
 
 root = Path(__file__).resolve().parents[1]
 source = root / "backend/domain/src/mock_activation_gate"
-guard = "            && self.claims.traffic_denied\n"
-target = "tests::firewall_claims_and_provenance_fail_closed"
 
 
 def compile_model(model, binary):
@@ -62,16 +60,57 @@ with tempfile.TemporaryDirectory(prefix="mock-gates-") as directory:
         f"samples_ns={','.join(f'{cost:.3f}' for cost in costs)}"
     )
 
-    # A true negative control: mutate only a temporary source copy.
-    # Compilation failure does NOT count as detecting the mutant.
-    firewall = model / "firewall.rs"
-    original = firewall.read_text()
-    assert original.count(guard) == 1
-    firewall.write_text(original.replace(guard, "", 1))
-    mutant = temp / "mutant-tests"
-    compile_model(model, mutant)
-    result, _ = run(mutant, "--exact", target, "--nocapture")
-    assert result.returncode != 0 and f"{target} ... FAILED" in result.stdout, (
-        result.stdout, result.stderr,
-    )
-    print("PASS: mutation removing independent traffic denial guard was detected")
+    # Each mutant starts from pristine source in its own temporary copy.
+    # Compilation failure does NOT count as detecting a mutant.
+    mutations = [
+        (
+            "independent traffic denial",
+            "firewall.rs",
+            "            && self.claims.traffic_denied\n",
+            "",
+            "tests::firewall_claims_and_provenance_fail_closed",
+        ),
+        (
+            "original lock evidence",
+            "fencing.rs",
+            "            && self.claims.original_locks\n",
+            "",
+            "tests::fencing_claims_and_provenance_fail_closed",
+        ),
+        (
+            "helper liveness",
+            "mod.rs",
+            "            && self.controller_and_helper_live\n",
+            "",
+            "tests::every_current_fact_is_required_including_independent_tick",
+        ),
+        (
+            "consecutive evidence sequence",
+            "mod.rs",
+            "old.sequence.checked_add(1) == Some(self.sequence)",
+            "self.sequence > old.sequence",
+            "tests::replay_gap_future_and_capture_deadline",
+        ),
+        (
+            "exclusive gate deadline",
+            "mod.rs",
+            "now >= state.deadline",
+            "now > state.deadline",
+            "tests::earliest_independent_deadline_and_entitlement_cap_win",
+        ),
+    ]
+    for index, (name, filename, guard, replacement, target) in enumerate(mutations):
+        mutant_source = temp / f"mutant-source-{index}"
+        shutil.copytree(source, mutant_source)
+        changed = mutant_source / filename
+        original = changed.read_text()
+        assert original.count(guard) == 1, (name, filename)
+        changed.write_text(original.replace(guard, replacement, 1))
+        mutant = temp / f"mutant-tests-{index}"
+        compile_model(mutant_source, mutant)
+        result, _ = run(mutant, "--exact", target, "--nocapture")
+        assert result.returncode != 0 and f"{target} ... FAILED" in result.stdout, (
+            name, result.stdout, result.stderr,
+        )
+        print(f"PASS: mutation removing or weakening {name} guard was detected")
+    print(f"MOCK_GATE_MUTATIONS detected={len(mutations)} total={len(mutations)}")

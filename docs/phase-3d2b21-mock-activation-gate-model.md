@@ -1,6 +1,7 @@
 # Phase 3D.2B.21 — synthetic dual-gate verification model
 
-Status: draft implementation of proof ladder rung 2 in #88.
+Status: mock implementation of proof ladder rung 2 in #88, merged in
+PR #99 at 2e6e3cef. Schema remains 34.
 No live authorization. No MikroTik, WireGuard, firewall, TLS, RADIUS,
 payments, activation, database role, migration or runtime wiring.
 Main's schema is unchanged; any later migration must be 0035 or above
@@ -108,8 +109,42 @@ Mutation sanity removes exactly the independent traffic-denial
 guard in a separate temporary source copy, requires compilation
 success, and requires the named firewall test to fail. No mutation
 of checked-out source or weakening of normal CI is permitted.
-Results: pending actual CI evidence. Do not infer test performance
-from the design or claim a real five-second isolation guarantee.
+### Verified CI evidence (2026-12-09)
+
+Source: [PR #99 CI run 48242950207](https://github.com/Nyarunda/stemic-isp/actions/runs/48242950207),
+[backend job 148094408325](https://github.com/Nyarunda/stemic-isp/actions/runs/48242950207/job/148094408325),
+tested head 64767e8e2198df3300c9a848feffb1844def4d24, merged as
+2e6e3cef87fdd7fb131a52906718255fe7357863. All seven standard CI jobs
+passed. The optimized external model runner reported:
+
+| Metric | Observed result |
+| --- | ---: |
+| Ordinary model tests | 10 passed, 0 failed, 1 ignored timing test |
+| External test process wall time | 4.701 ms |
+| Deterministic invariant sequences | 10,000 |
+| Decisions per timing sample | 1,000,000 |
+| Timing samples | 3 |
+| Sample 1 | 57.657 ns/decision |
+| Sample 2 | 57.146 ns/decision |
+| Sample 3 | 58.659 ns/decision |
+| Median | 57.657 ns/decision |
+| Independent traffic-denial guard mutation | Detected |
+
+The ignored test is executed separately by the timing harness; it
+is not an omitted functional regression. These are process-amortized
+synthetic measurements on that CI run, not an isolated instruction
+latency or a guarantee of performance on another machine. The
+five-second injected deadline is not proof of real isolation.
+
+### Additional mutation checks (follow-up)
+
+Extend the same temporary-copy negative control to four additional
+guards: original-lock evidence, helper liveness, consecutive evidence
+sequence and the exclusive deadline. Each mutant starts from pristine
+source, must compile and must fail its designated existing test. A
+compiler error or an unrelated failure is not accepted. No production
+model source changes. Results for the additional mutations are pending
+the follow-up CI run; the original measurement above remains intact.
 
 ## Not proven; next authorization boundary
 
