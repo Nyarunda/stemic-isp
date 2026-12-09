@@ -73,7 +73,7 @@ class UnitTests(unittest.TestCase):
                     patch.object(launcher, "verify_unit_files"), \
                     patch.object(systemd, "unit_properties", return_value=properties):
                 if properties == expected:
-                    systemd.verify_guard({})
+                    systemd.verify_guard({"systemd_stop_reviewed": True})
                 else:
                     with self.assertRaises(lab.Blocked):
                         systemd.verify_guard({})
@@ -105,13 +105,16 @@ class FlushTests(unittest.TestCase):
         sample = reader_sample(phase="down")
         stream = SimpleNamespace(samples=[sample], failed=True)
         reader = SimpleNamespace(stream=stream)
-        owner = SimpleNamespace(latched=True, result="isolation_unverified_console_required")
         for accepted in (True, False):
+            owner = SimpleNamespace(latched=True, containment_returned=True,
+                                    final_flush_attempted=False,
+                                    result="isolation_unverified_console_required")
             sink = Mock()
             sink.failed = False
             sink.accept.return_value = accepted
             with patch.object(retention, "gate"):
                 self.assertEqual(retention.final_flush(owner, reader, sink), accepted)
+                self.assertFalse(retention.final_flush(owner, reader, sink))
             sink.accept.assert_called_once_with([sample])
             self.assertEqual(stream.samples, [sample])
             self.assertTrue(stream.failed)
@@ -125,7 +128,11 @@ class FlushTests(unittest.TestCase):
             sink.failed = False
             self.assertFalse(retention.final_flush(SimpleNamespace(latched=False), reader, sink))
             sink.failed = True
-            self.assertFalse(retention.final_flush(SimpleNamespace(latched=True), reader, sink))
+            self.assertFalse(retention.final_flush(SimpleNamespace(latched=True,
+                containment_returned=True, final_flush_attempted=False), reader, sink))
+            sink.failed = False
+            self.assertFalse(retention.final_flush(SimpleNamespace(latched=True,
+                containment_returned=False, final_flush_attempted=False), reader, sink))
         sink.accept.assert_not_called()
 
     def test_drive_close_and_drain_before_final_flush(self):
