@@ -1,0 +1,17 @@
+# Review candidate only. No [Install] section; do not install or enable.
+[Unit]
+Description=Stemic 3A disposable fixture anchor
+Wants=stemic-3a-stop-guard.service
+Before=stemic-3a-stop-guard.service
+OnFailure=stemic-3a-close-only.service
+
+[Service]
+Type=exec
+User=root
+Group=root
+Slice=system.slice
+Restart=no
+Delegate=no
+KillMode=control-group
+ExecStart=/usr/bin/python3 -E -s -B /opt/stemic-lab/3a/systemd_lifecycle_3a.py anchor
+TimeoutStopSec=60s
