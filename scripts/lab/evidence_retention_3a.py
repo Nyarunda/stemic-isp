@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import re
 import stat
+import time
 
 import closed_only_3a as lab
 import launcher_3a as launcher
@@ -128,6 +129,37 @@ def retain(children, reader, sink):
         reader.stream.retain_samples(sink.accept)
         return True
     return children.tracked("retain_readback", transfer)
+
+
+def drive(a, group, allowed, children, sink, generation, witness_state, stopping):
+    """Candidate owner loop with actual accounting and retention binding.
+
+    No startup or service entrypoint. The final lifecycle must supply
+    authenticated pins, a bounded witness adapter and independent stop
+    wiring. Synchronous filesystem latency must be measured before use.
+    """
+    gate()
+    require(isinstance(children, owned.OwnedChildren)
+            and isinstance(sink, LocalSink) and sink.boot == a["boot_id"]
+            and sink.generation == generation, "wrong_runtime_retention_binding")
+    boot = int(sink.boot.replace("-", ""), 16)
+    require(boot > 0, "invalid_boot_binding")
+    owner = owned.bind(a, group, allowed, children)
+    try:
+        supervisor, reader = children.bind_readers(boot, generation)
+        while not owner.latched:
+            if stopping():
+                return owner.contain("owner_stop")
+            status, deadline = witness_state()
+            owned.runtime.owner_step(owner, supervisor, reader, boot, generation,
+                                     status, deadline)
+            if not owner.latched:
+                if not retain(children, reader, sink):
+                    return owner.contain("readback_fault")
+                time.sleep(owned.ext.contain.POLL_MS / 1000)
+        return owner.result
+    except Exception:
+        return owner.contain("uncertain")
 
 
 def run():
