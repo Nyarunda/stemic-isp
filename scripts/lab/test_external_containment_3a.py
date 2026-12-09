@@ -1,4 +1,5 @@
 """Offline external-owner and scoped actuator regression tests."""
+import json
 import socket
 import unittest
 from unittest.mock import Mock, patch
@@ -46,6 +47,41 @@ class OwnerTests(unittest.TestCase):
             self.assertEqual(owner.tick(*baseline), owner.result)
         self.assertIsNone(ext.demand(*baseline))
 
+    def test_supervisor_heartbeat_replay_and_wrong_event_latch(self):
+        def event(stamp, kind="supervisor_heartbeat_not_proof"):
+            return json.dumps({"event": kind, "monotonic_ns": stamp,
+                               "owner_self_review": True}).encode()
+        h = ext.SupervisorHeartbeat(10)
+        self.assertTrue(h.accept(event(11), 12))
+        self.assertFalse(h.accept(event(11), 13))
+        self.assertFalse(h.accept(event(14), 14))
+        h = ext.SupervisorHeartbeat(10)
+        self.assertFalse(h.accept(event(11, "observer_heartbeat_not_proof"), 12))
+
+    def test_poll_step_actually_dispatches_reader_and_witness_failures(self):
+        for failure in ("reader", "witness", "supervisor", "timeout"):
+            with self.subTest(failure=failure):
+                closer = Mock(return_value=True)
+                terminate = Mock(return_value=True)
+                owner = ext.Owner(closer, terminate, Mock(return_value=True))
+                reader = Mock(spec=ext.stream.BoundReader)
+                reader.poll_once.return_value = ("containment_required" if failure == "reader"
+                                                 else "fresh_readback_not_permission")
+                heartbeat = ext.SupervisorHeartbeat(10)
+                poll = Mock()
+                poll.poll.return_value = [(7, 1)] if failure == "supervisor" else []
+                with patch.object(ext, "gate"), \
+                        patch.object(ext.select, "poll", return_value=poll), \
+                        patch.object(ext.time, "monotonic_ns", return_value=12):
+                    result = ext.poll_step(owner, 7, heartbeat, reader, 1, 1,
+                                           "containment_required" if failure == "witness"
+                                           else "pending" if failure == "timeout" else "idle",
+                                           12 if failure == "timeout" else None)
+                self.assertEqual(result, "close_and_drain_candidate_not_traffic_proof")
+                closer.assert_called_once()
+                terminate.assert_called_once()
+                reader.poll_once.assert_called_once_with(1, 1)
+
     def test_close_or_drain_uncertainty_never_passes(self):
         for failed in ("close", "terminate", "verify"):
             calls = Mock()
@@ -86,6 +122,7 @@ class OwnerTests(unittest.TestCase):
                 (ext.run, ()), (ext.FixedGroup, ([1, 2],)),
                 (ext.close_fixed_peers, ({}, "supervisor_exit")),
                 (ext.bind_owner, ({}, None, None)),
+                (ext.stop_hook, ({}, None, None)),
                 (ext.poll_step, (None, 3, 0, None, 1, 1, "idle")),
             ):
                 with self.assertRaisesRegex(lab.Blocked, "preparation_only_execution_blocked"):
