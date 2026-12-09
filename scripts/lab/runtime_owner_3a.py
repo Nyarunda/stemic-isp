@@ -3,6 +3,7 @@
 Preparation only. No standalone process creation, link-up, reboot, unit
 installation or teardown. All OS-facing entrypoints require hard gates.
 """
+import hashlib
 import os
 from pathlib import Path
 import re
@@ -132,11 +133,14 @@ class SupervisorPipe:
         self.poller.register(pidfd, select.POLLIN)
 
     def poll_once(self):
+        gate()
         try:
             require(lab.identity(os.fstat(self.pipe_fd)) == self.identity,
                     "supervisor_pipe_changed")
             for fd, flags in self.poller.poll(0):
-                if fd == self.pidfd or fd != self.pipe_fd or flags & (
+                if fd == self.pidfd:
+                    return "supervisor_exit"
+                if fd != self.pipe_fd or flags & (
                         select.POLLHUP | select.POLLERR | select.POLLNVAL):
                     return "containment_required"
                 if flags & select.POLLIN:
@@ -158,7 +162,10 @@ def owner_step(owner, supervisor, reader, boot, generation, witness_status,
     try:
         require(isinstance(supervisor, SupervisorPipe)
                 and isinstance(reader, stream.BoundReader), "invalid_owner_bindings")
-        if supervisor.poll_once() == "containment_required":
+        status = supervisor.poll_once()
+        if status == "supervisor_exit":
+            return owner.contain("supervisor_exit")
+        if status != "observing_not_permission":
             return owner.contain("uncertain")
         return ext.poll_step(owner, supervisor.pidfd, supervisor.frames.heartbeat,
                              reader, boot, generation, witness_status, witness_deadline_ns)
@@ -206,13 +213,17 @@ def assess_inventory(rows, identities, allowed):
     No PID or path is used as a signal or mutation target.
     """
     seen = set()
+    retained = set()
     for task, namespaces, handles in rows:
         require(task not in seen, "duplicate_task_inventory")
         seen.add(task)
         require(not identities.intersection(namespaces), "fixture_task_remaining")
         for fd, identity in handles:
             if identity in identities:
-                require((task, fd, identity) in allowed, "unexpected_fixture_handle")
+                binding = (task, fd, identity)
+                require(binding in allowed and binding not in retained, "unexpected_fixture_handle")
+                retained.add(binding)
+    require(retained == allowed, "retained_handle_missing")
     return True
 
 
@@ -245,13 +256,17 @@ def scan_tasks(identities):
             namespaces = frozenset(tuple(lab.identity(os.stat(base / "ns" / kind)))
                                    for kind in ("net", "user"))
             handles = []
-            for fd in os.listdir(base / "fd"):
-                budget()
-                count += 1
-                require(count <= MAX_FDS and fd.isdecimal(), "drain_descriptor_limit")
-                identity = tuple(lab.identity(os.stat(base / "fd" / fd)))
-                if identity in identities:
-                    handles.append((int(fd), identity))
+            # Keep the directory iterator alive while inspecting its
+            # entries, including the scanner's own directory descriptor.
+            with os.scandir(base / "fd") as descriptors:
+                for entry in descriptors:
+                    budget()
+                    count += 1
+                    fd = entry.name
+                    require(count <= MAX_FDS and fd.isdecimal(), "drain_descriptor_limit")
+                    identity = tuple(lab.identity(os.stat(base / "fd" / fd)))
+                    if identity in identities:
+                        handles.append((int(fd), identity))
             rows.append(((int(process), int(tid)), namespaces, tuple(handles)))
     return rows
 
@@ -299,6 +314,24 @@ class DrainInspector:
         # reaping and exclusive ownership adapters are integrated.
         # Never promote visible /proc absence to verified whole-tree drain.
         return False
+
+
+def bind_runtime_owner(a, group, allowed, operation_state):
+    """Bind the actual read-only inspector, not an arbitrary pass callback.
+
+    Still cannot certify full drain: verify deliberately returns False
+    pending kernel-reference and operation provenance integration.
+    """
+    gate()
+    contain.context(a)
+    path = Path(__file__)
+    info = path.lstat()
+    require(path.resolve() == ext.launcher.INSTALL / "runtime_owner_3a.py"
+            and lab.root_owned(info, stat.S_ISREG) and info.st_nlink == 1
+            and hashlib.sha256(path.read_bytes()).hexdigest() == a["runtime_owner_sha256"],
+            "runtime_owner_digest_mismatch")
+    inspector = DrainInspector(a, group, allowed, operation_state)
+    return ext.bind_owner(a, group, inspector.verify)
 
 
 def run():
