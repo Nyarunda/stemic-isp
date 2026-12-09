@@ -424,6 +424,9 @@ def watch(processes, started_ns, stopping):
                          {r: s // 1000000 for r, s in last.items()}, False, False)
         if fault:
             return fault
+        # Separate supervisor liveness, not firewall/readback evidence.
+        # Future external owner authenticates this exact process pipe.
+        lab.emit("supervisor_heartbeat_not_proof")
 
 
 def context(a):
@@ -475,10 +478,23 @@ def supervise():
     signal.signal(signal.SIGINT, request_stop)
     try:
         require(not os.path.lexists(PINS / LATCH), "existing_containment_latch")
+        all_pins_verified = True
         for spec in specs:
-            fd = launcher.open_pin(spec["pin"], spec["namespace"])
-            pins.append((spec, fd))
-            verify_peer_pin(a, spec, fd)
+            fd = None
+            try:
+                fd = launcher.open_pin(spec["pin"], spec["namespace"])
+                verify_peer_pin(a, spec, fd)
+                pins.append((spec, fd))
+                fd = None
+            except Exception:
+                all_pins_verified = False
+            finally:
+                if fd is not None:
+                    try:
+                        os.close(fd)
+                    except OSError:
+                        all_pins_verified = False
+        require(all_pins_verified, "isolation_unverified_console_required")
         # A later reviewed orchestration must prove reciprocal FD identity,
         # closed initial state and supervisor lifecycle before any link-up.
         # Never launch workers on an already-up or substituted fixture.
