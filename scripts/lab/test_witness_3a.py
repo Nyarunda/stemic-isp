@@ -223,7 +223,9 @@ class StreamTests(unittest.TestCase):
         self.assertEqual(s.feed(raw[20:], 21, 1, 1), "fresh_readback_not_permission")
         self.assertEqual(s.feed(frame(sample(2, 22, 30)), 31, 1, 1),
                          "fresh_readback_not_permission")
-        self.assertEqual([x["sequence"] for x in s.drain_samples()], [1, 2])
+        retained = []
+        self.assertEqual(s.retain_samples(lambda batch: retained.extend(batch) is None), 2)
+        self.assertEqual([x["sequence"] for x in retained], [1, 2])
         self.assertEqual(s.ledger.last["sequence"], 2)
 
     def test_missing_reader_stale_or_dead_latches(self):
@@ -268,6 +270,14 @@ class StreamTests(unittest.TestCase):
             s.feed(frame(sample()), 21, 1, 1)
             self.assertEqual(s.feed(frame(sample(2, 22, 30)), 31, 1, 1),
                              "containment_required")
+
+    def test_uncertain_retention_latches_without_discard(self):
+        s = stream.Stream("up", 1, 1, 0)
+        s.feed(frame(sample()), 21, 1, 1)
+        with self.assertRaises(lab.Blocked):
+            s.retain_samples(lambda batch: False)
+        self.assertEqual(len(s.samples), 1)
+        self.assertEqual(s.tick(22, 1, 1), "containment_required")
 
     def test_bound_reader_gate_and_fixed_launch_plan(self):
         self.assertEqual(stream.launch_plan("up")[-1], "evidence-up")
