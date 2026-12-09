@@ -158,6 +158,18 @@ jobs:
           psql -v ON_ERROR_STOP=1 -f tests/hotspot_mock_entitlements.sql
           python3 tests/router_job_recovery_capacity.py
 
+      - name: Mock queue capacity upgrade and cross-tenant concurrency (isolated DB)
+        run: |
+          createdb hotspot_cap_ci
+          trap 'PGDATABASE=postgres dropdb --if-exists hotspot_cap_ci' EXIT
+          export PGDATABASE=hotspot_cap_ci
+          psql -v ON_ERROR_STOP=1 -v migrator_password=ci_migrator_only -v app_password=ci_app_only -f infrastructure/postgres/bootstrap.sql
+          for f in migrations/*.sql; do
+            if [ "${f##*/}" = "0033_hotspot_mock_queue_capacity.sql" ]; then break; fi
+            PGUSER=isp_migrator PGPASSWORD=ci_migrator_only psql -v ON_ERROR_STOP=1 -1 -f "$f"
+          done
+          python3 tests/hotspot_mock_queue_concurrency.py
+
       - name: Unit and integration tests
         run: cargo test --workspace $CARGO_LOCKED -- --nocapture
 
