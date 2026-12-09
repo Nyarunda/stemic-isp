@@ -65,6 +65,7 @@ def guard_contract():
 
 def verify_guard(a):
     gate()
+    require(a.get("systemd_stop_reviewed") is True, "systemd_stop_review_missing")
     launcher.verify_unit_files(a)
     expected = guard_contract()
     require(unit_properties(GUARD, tuple(expected)) == expected,
