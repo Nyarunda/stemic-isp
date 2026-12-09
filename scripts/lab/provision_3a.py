@@ -36,9 +36,9 @@ NET_PINS = ("resource.net", "left.net", "right.net")
 PAIRS = (("sl3a_left", "sl3a_lp", "left.net"),
          ("sl3a_right", "sl3a_rp", "right.net"))
 MODULES = ("provision_3a.py", "launcher_3a.py", "closed_only_3a.py",
-           "ipv6_linklocal_3a.py")
+           "ipv6_linklocal_3a.py", "probe_udp_3a.py", "probe_evidence_3a.py")
 DIGEST_KEYS = ("provisioner_sha256", "launcher_sha256", "worker_sha256",
-               "ipv6_fixture_sha256")
+               "ipv6_fixture_sha256", "probe_sha256", "evidence_sha256")
 ATTESTATIONS = ("provider_ssh_restricted", "key_only_ssh", "console_available",
                 "vnc_disabled_outside_use", "snapshots_and_backups_off",
                 "no_snapshot_restore", "management_only_eth0",
