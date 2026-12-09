@@ -85,6 +85,9 @@ def validate_bootstrap(a):
                 and all(lab.integer(v) and 0 < v < 2**32 - 1 for v in values),
                 "invalid_role_mapping")
     launcher.all_roles(a)  # validate optional dedicated probe ID extension
+    if "probe_identities" in a:
+        require(a.get("fixture_network_preparation_authorized") is True,
+                "down_network_preparation_not_approved")
     require(exact_id(a["host_user_ns"]) and exact_id(a["host_net_ns"]),
             "invalid_host_identity")
     # Never accept an imported active worker approval as a bootstrap.
@@ -437,6 +440,70 @@ def approval_candidate(a, identities, user, links, peers):
     return candidate
 
 
+def configure_down_candidate(a, candidate, identities):
+    """Apply only fixed down-only synthetic intent in a future approved stage.
+
+    Local command success and local readback are not independent
+    evidence. Never raise an interface or promote candidate authority.
+    Full route/neighbor/role and kernel proof is still a run blocker.
+    """
+    require(EXECUTION_READY and network.EXECUTION_READY and lab.EXECUTION_READY
+            and launcher.EXECUTION_READY and ipv6.EXECUTION_READY,
+            "preparation_only_execution_blocked")
+    require(a.get("fixture_network_preparation_authorized") is True
+            and candidate["run_authorized"] is False
+            and candidate["linkup_authorized"] is False, "down_network_preparation_not_approved")
+    plan = network.configuration_plan(candidate)
+    require(set(identities) == set(ALL_NET_PINS), "incomplete_fixture_namespaces")
+
+    def check_down():
+        host_context(a)
+        for pin_name in ALL_NET_PINS:
+            require(identities[pin_name] != a["host_net_ns"], "host_namespace_refused")
+            indexed = checked_inventory(inspect_links(pin_name, identities),
+                                        network.LINK_NAMES[pin_name])
+            for entry in candidate["probe_endpoints"].values():
+                if entry["pin"] == pin_name:
+                    link = indexed[entry["ifname"]]
+                    require(link["ifindex"] == entry["ifindex"]
+                            and link["address"] == entry["mac"]
+                            and "LOWER_UP" not in link["flags"], "fixture_identity_changed")
+
+    def local(pin_name, argv):
+        require(pin_name in ALL_NET_PINS, "unexpected_network_target")
+        check_down()
+        verify_pin(pin_name, identities[pin_name])
+        output = fixed_command([NSENTER, "--net=" + str(PINS / pin_name), "--", *argv])
+        verify_pin(pin_name, identities[pin_name])
+        check_down()
+        return output
+
+    # Configuration is confined to the fresh fixture while all links
+    # remain down. A failed write/readback stops; no rollback guessing.
+    for pin_name, key, value in plan["settings"]:
+        local(pin_name, ["/usr/sbin/sysctl", "-w", f"{key}={value}"])
+        require(local(pin_name, ["/usr/sbin/sysctl", "-n", key]).strip() == str(value),
+                "fixture_sysctl_readback_mismatch")
+    for pin_name, iface, family, address, prefix, nodad in plan["addresses"]:
+        argv = [lab.IP, f"-{family}", "address", "add", f"{address}/{prefix}",
+                "dev", iface]
+        if nodad:
+            argv.append("nodad")
+        local(pin_name, argv)
+    for pin_name, iface, family, address, mac, state in plan["neighbors"]:
+        local(pin_name, [lab.IP, f"-{family}", "neigh", "add", address,
+                         "lladdr", mac, "nud", state, "dev", iface])
+    for pin_name, iface, family, target, prefix, gateway, flag in plan["routes"]:
+        local(pin_name, [lab.IP, f"-{family}", "route", "add", f"{target}/{prefix}",
+                         "via", gateway, "dev", iface, flag])
+    # Retain only a non-authorizing marker; a later independent
+    # collector must inspect all actual settings, addresses, neighbors,
+    # route tables/rules, peer identity and offload before link-up.
+    check_down()
+    candidate["down_configuration_commands_completed"] = True
+    candidate["fixture_network_configured"] = False
+
+
 def write_candidate(candidate):
     path = PINS / CANDIDATE
     data = (json.dumps(candidate, sort_keys=True, indent=2) + "\n").encode()
@@ -514,6 +581,7 @@ def provision():
             candidate["fixture_network_reviewed"] = False
             candidate["fixture_network_configured"] = False
             candidate["linkup_authorized"] = False
+            configure_down_candidate(a, candidate, identities)
         write_candidate(candidate)
         lab.emit("down_fixture_candidate_not_run_approval")
     finally:
