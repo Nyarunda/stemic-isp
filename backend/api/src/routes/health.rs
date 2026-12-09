@@ -8,7 +8,7 @@ use std::time::Duration;
 use crate::state::AppState;
 
 /// Highest migration this build expects. Readiness fails until it is applied.
-pub const EXPECTED_SCHEMA_VERSION: i32 = 33;
+pub const EXPECTED_SCHEMA_VERSION: i32 = 34;
 
 #[derive(Serialize)]
 pub struct Health {

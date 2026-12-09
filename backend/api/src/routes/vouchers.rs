@@ -31,7 +31,7 @@ use crate::state::AppState;
 /// 31 characters: no 0/O, 1/I/L. Twelve of them are about 59 bits.
 const ALPHABET: &[u8; 31] = b"ABCDEFGHJKMNPQRSTUVWXYZ23456789";
 const CODE_LEN: usize = 12;
-const KEY_NAME: &str = "vouchers.hmac";
+pub(crate) const KEY_NAME: &str = "vouchers.hmac";
 const MAX_BATCH: i64 = 500;
 /// Wrong codes one phone may try in ten minutes, and one address.
 const FAILS_PER_PHONE: i64 = 5;
@@ -59,7 +59,7 @@ fn pretty(code: &str) -> String {
 }
 
 /// Upper case, no dashes or spaces; None when it cannot be a code.
-fn normalise_code(input: &str) -> Option<String> {
+pub(crate) fn normalise_code(input: &str) -> Option<String> {
     let code: String = input
         .chars()
         .filter(|c| !matches!(c, '-' | ' '))
@@ -68,7 +68,7 @@ fn normalise_code(input: &str) -> Option<String> {
     (code.len() == CODE_LEN && code.bytes().all(|b| ALPHABET.contains(&b))).then_some(code)
 }
 
-fn hash_code(key: &[u8], tenant_id: Uuid, code: &str) -> ApiResult<Vec<u8>> {
+pub(crate) fn hash_code(key: &[u8], tenant_id: Uuid, code: &str) -> ApiResult<Vec<u8>> {
     let mut mac = <Hmac<Sha256> as Mac>::new_from_slice(key)
         .map_err(|_| ApiError::Internal("voucher key".into()))?;
     mac.update(tenant_id.as_bytes());
@@ -96,7 +96,7 @@ async fn key_for_issue(
     Ok(key.to_vec())
 }
 
-async fn account_ids(
+pub(crate) async fn account_ids(
     conn: &mut PgConnection,
     tenant_id: Uuid,
     codes: &[&str],
@@ -114,14 +114,14 @@ async fn account_ids(
     Ok(rows)
 }
 
-fn account(rows: &[(String, Uuid)], code: &str) -> ApiResult<Uuid> {
+pub(crate) fn account(rows: &[(String, Uuid)], code: &str) -> ApiResult<Uuid> {
     rows.iter()
         .find(|(c, _)| c == code)
         .map(|(_, id)| *id)
         .ok_or_else(|| ApiError::Internal("account missing".into()))
 }
 
-fn line(account_id: Uuid, debit_minor: i64, credit_minor: i64) -> NewLine {
+pub(crate) fn line(account_id: Uuid, debit_minor: i64, credit_minor: i64) -> NewLine {
     NewLine {
         account_id,
         debit_minor,
@@ -241,7 +241,11 @@ pub struct TopUp {
 }
 
 /// Locks the agent and returns its status.
-async fn lock_agent(conn: &mut PgConnection, tenant_id: Uuid, agent: Uuid) -> ApiResult<String> {
+pub(crate) async fn lock_agent(
+    conn: &mut PgConnection,
+    tenant_id: Uuid,
+    agent: Uuid,
+) -> ApiResult<String> {
     sqlx::query_scalar("SELECT status FROM isp.agents WHERE tenant_id = $1 AND id = $2 FOR UPDATE")
         .bind(tenant_id)
         .bind(agent)
@@ -384,6 +388,7 @@ pub struct BatchView {
     pub issued: i64,
     pub redeemed: i64,
     pub expired: i64,
+    pub voided: i64,
 }
 
 #[derive(Serialize)]
@@ -401,7 +406,9 @@ const BATCH_SQL: &str = "SELECT b.id, b.agent_id, b.plan_name, b.duration_minute
         (SELECT count(*) FROM isp.vouchers v WHERE v.tenant_id = b.tenant_id AND v.batch_id = b.id \
             AND v.state = 'redeemed') AS redeemed, \
         (SELECT count(*) FROM isp.vouchers v WHERE v.tenant_id = b.tenant_id AND v.batch_id = b.id \
-            AND v.state = 'expired') AS expired \
+            AND v.state = 'expired') AS expired, \
+        (SELECT count(*) FROM isp.vouchers v WHERE v.tenant_id = b.tenant_id AND v.batch_id = b.id \
+            AND v.state = 'voided') AS voided \
      FROM isp.voucher_batches b";
 
 pub async fn create_batch(
