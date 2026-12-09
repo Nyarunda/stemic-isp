@@ -79,6 +79,7 @@ class SupervisorFrames:
                 kind = event.get("event")
                 if kind == HEARTBEAT:
                     require(not self.terminal and set(event) == BASE
+                            and now_ns - self.heartbeat.last < ext.SUPERVISOR_TIMEOUT_NS
                             and self.heartbeat.accept(raw, now_ns),
                             "heartbeat_after_fault_or_invalid")
                 elif kind in TERMINAL:
