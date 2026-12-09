@@ -376,8 +376,28 @@ def probe_sandbox_spec():
     return rules
 
 
+def actuator_sandbox_spec():
+    """Candidate in-process close/readback filter, never an exec profile.
+
+    Only route-netlink sockets. Seccomp cannot inspect netlink payloads;
+    trusted fixed close-only code and the child netns are essential.
+    """
+    excluded = {"socket", "execve", "bind", "sendto", "recvfrom",
+                "getsockname", "getpeername", "getsockopt", "setsockopt", "ioctl"}
+    rules = [(name, cmps) for name, cmps in probe_sandbox_spec()
+             if name not in excluded]
+    for name in ("bind", "sendto", "recvmsg", "getsockname", "getsockopt", "setsockopt"):
+        rules.append((name, ()))
+    for flags in (0, socket.SOCK_CLOEXEC, socket.SOCK_NONBLOCK,
+                  socket.SOCK_CLOEXEC | socket.SOCK_NONBLOCK):
+        rules.append(("socket", ((0, 4, socket.AF_NETLINK, 0),
+                                 (1, 4, socket.SOCK_RAW | flags, 0),
+                                 (2, 4, 0, 0))))
+    return rules
+
+
 def install_sandbox(profile="worker"):
-    require(profile in ("worker", "probe"), "unknown_sandbox_profile")
+    require(profile in ("worker", "probe", "actuator"), "unknown_sandbox_profile")
     sec = C.CDLL("libseccomp.so.2", use_errno=True)
     sec.seccomp_init.argtypes = [C.c_uint32]
     sec.seccomp_init.restype = C.c_void_p
@@ -393,7 +413,8 @@ def install_sandbox(profile="worker"):
     ctx = sec.seccomp_init(0x7FFF0000 if profile == "worker" else 0x00050000 | errno.EPERM)
     require(bool(ctx), "seccomp_init_failed")
     try:
-        rules = [(name, 0x00050000 | error, cmps) for name, error, cmps in sandbox_spec()] if profile == "worker" else [(name, 0x7FFF0000, cmps) for name, cmps in probe_sandbox_spec()]
+        rules = [(name, 0x00050000 | error, cmps) for name, error, cmps in sandbox_spec()] if profile == "worker" else [(name, 0x7FFF0000, cmps) for name, cmps in
+                 (probe_sandbox_spec() if profile == "probe" else actuator_sandbox_spec())]
         for name, action, comparisons in rules:
             number = sec.seccomp_syscall_resolve_name(name.encode("ascii"))
             require(number >= 0, "unknown_seccomp_syscall")
