@@ -109,15 +109,24 @@ class Stream:
         except Exception:
             return self.fail()
 
-    def drain_samples(self):
-        """External owner transfers all frames to protected local retention.
+    def retain_samples(self, sink):
+        """Transfer to the trusted local retention adapter before clearing.
 
-        No silent eviction or reset of sequence/deadline/latch. Owner must
-        retain these before acknowledging transfer; on failure contain.
+        A failed or uncertain acknowledgment latches; keep the originals
+        for review. Never clear the sequence/deadline or retry automatically.
         """
-        result = self.samples
+        require(not self.failed, "readback_stream_latched")
+        count = len(self.samples)
+        if not count:
+            return 0
+        try:
+            require(sink(json.loads(json.dumps(self.samples))) is True,
+                    "readback_retention_uncertain")
+        except Exception:
+            self.fail()
+            raise
         self.samples = []
-        return result
+        return count
 
 
 class BoundReader:
