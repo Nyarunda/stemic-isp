@@ -182,6 +182,9 @@ jobs:
       - name: 3A fixture provisioner offline validation
         run: python3 -B -m unittest discover -s scripts/lab -p test_provision_3a.py -v
 
+      - name: 3A containment supervisor offline validation
+        run: python3 -B -m unittest discover -s scripts/lab -p test_contain_3a.py -v
+
       - name: Pure mock activation gate timing and mutation evidence
         run: python3 scripts/mock_activation_gate_evidence.py
 
