@@ -30,6 +30,11 @@ fn to_i32(version: u32) -> ApiResult<i32> {
     i32::try_from(version).map_err(|_| ApiError::Internal("key version too large".into()))
 }
 
+/// The `mpesa.` names are managed only through the owner-only M-Pesa routes.
+pub fn is_mpesa_secret(name: &str) -> bool {
+    name.starts_with("mpesa.")
+}
+
 /// Only the canonical router UUID namespace is reserved. Preserve legacy
 /// generic names such as router.main.
 pub fn is_router_secret(name: &str) -> bool {
