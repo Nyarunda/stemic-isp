@@ -113,6 +113,84 @@ class UnitTests(unittest.TestCase):
             close.assert_not_called()
 
 
+class OwnerMonitorTests(unittest.TestCase):
+    def test_guard_rechecked_at_interval_and_fault_latches(self):
+        monitor = systemd.ServiceMonitor.__new__(systemd.ServiceMonitor)
+        monitor.a = {}
+        monitor.last_check = 10
+        monitor.failed = False
+        with patch.object(systemd, "gate"), \
+                patch.object(systemd.time, "monotonic_ns",
+                             side_effect=[11, 10 + systemd.GUARD_INTERVAL_NS]), \
+                patch.object(systemd, "verify_guard",
+                             side_effect=lab.Blocked("stop_guard_not_armed")) as guard:
+            monitor.check()
+            guard.assert_not_called()
+            with self.assertRaises(lab.Blocked):
+                monitor.check()
+            guard.assert_called_once_with({})
+            self.assertTrue(monitor.failed)
+            with self.assertRaises(lab.Blocked):
+                monitor.check()
+            guard.assert_called_once()
+
+    def test_watchdog_ready_requires_fresh_real_progress(self):
+        monitor = systemd.ServiceMonitor.__new__(systemd.ServiceMonitor)
+        monitor.ready = False
+        monitor.failed = False
+        monitor.lib = Mock()
+        monitor.lib.sd_notify.return_value = 1
+        owner = SimpleNamespace(latched=False)
+        heartbeat = SimpleNamespace(seen=False, failed=False, last=10)
+        supervisor = SimpleNamespace(frames=SimpleNamespace(heartbeat=heartbeat))
+        reader = Mock()
+        reader.stream.tick.return_value = "waiting_for_independent_readback"
+        with patch.object(systemd, "gate"), patch.object(monitor, "check") as check, \
+                patch.object(systemd.time, "monotonic_ns", return_value=11):
+            monitor.progress(owner, supervisor, reader, 1, 1)
+            monitor.lib.sd_notify.assert_not_called()
+            heartbeat.seen = True
+            reader.stream.tick.return_value = "fresh_readback_not_permission"
+            monitor.progress(owner, supervisor, reader, 1, 1)
+            monitor.lib.sd_notify.assert_called_once_with(0, b"READY=1\nWATCHDOG=1")
+            monitor.progress(owner, supervisor, reader, 1, 1)
+            self.assertEqual(monitor.lib.sd_notify.call_args.args, (0, b"WATCHDOG=1"))
+            self.assertTrue(monitor.ready)
+            reader.stream.tick.return_value = "containment_required"
+            with self.assertRaises(lab.Blocked):
+                monitor.progress(owner, supervisor, reader, 1, 1)
+            self.assertEqual(monitor.lib.sd_notify.call_count, 2)
+            self.assertEqual(check.call_count, 4)
+
+    def test_guard_loss_in_running_loop_dispatches_containment(self):
+        a = {"boot_id": "a" * 32}
+        close = Mock(return_value=True)
+        drain = Mock(return_value=True)
+        owner = systemd.ext.Owner(close, drain, lambda: False)
+        children = Mock(spec=retention.owned.OwnedChildren)
+        reader = SimpleNamespace(stream=SimpleNamespace(samples=[]))
+        children.bind_readers.return_value = (Mock(), reader)
+        sink = Mock(spec=retention.LocalSink)
+        sink.boot, sink.generation, sink.failed = a["boot_id"], 1, False
+        monitor = Mock(spec=systemd.ServiceMonitor)
+        monitor.a = a
+        monitor.check.side_effect = [None, lab.Blocked("stop_guard_not_armed")]
+        with patch.object(retention, "gate"), \
+                patch.object(retention.owned, "bind", return_value=owner), \
+                patch.object(retention.owned.runtime, "owner_step"), \
+                patch.object(retention, "retain", return_value=True), \
+                patch.object(retention.time, "sleep"):
+            result = retention.drive(a, None, (), children, sink, 1,
+                                     lambda: ("idle", None), lambda: False,
+                                     monitor=monitor)
+        self.assertEqual(result, "isolation_unverified_console_required")
+        close.assert_called_once_with("uncertain")
+        drain.assert_called_once()
+        monitor.progress.assert_called_once()
+        sink.accept.assert_not_called()
+        self.assertTrue(owner.latched)
+
+
 class FlushTests(unittest.TestCase):
     def test_final_flush_keeps_originals_even_on_success(self):
         sample = reader_sample(phase="down")
