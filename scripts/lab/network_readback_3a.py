@@ -5,11 +5,13 @@ Raw inventories must eventually come from independently scoped readers.
 The validators alone cannot authenticate that provenance.
 """
 import ipaddress
+import time
 
 import closed_only_3a as lab
 import fixture_network_3a as net
 import probe_evidence_3a as evidence
 import systemd_lifecycle_3a as systemd
+import readback_stream_3a as stream
 
 EXECUTION_READY = False
 MAX_ROWS = 64
@@ -38,6 +40,13 @@ def read_plan(a):
             ))
         commands.extend(("/usr/sbin/sysctl", "-n", key)
                         for target, key, _ in plan["settings"] if target == pin)
+        # Acquire full traffic-control and offload inventory in a later
+        # independently scoped collector; no mutation command here.
+        commands.append(("/usr/sbin/tc", "-j", "qdisc", "show"))
+        for iface in sorted(net.LINK_NAMES[pin] - {"lo"}):
+            commands.extend((("/usr/sbin/tc", "-j", "filter", "show", "dev", iface, "ingress"),
+                             ("/usr/sbin/tc", "-j", "filter", "show", "dev", iface, "egress"),
+                             ("/usr/sbin/ethtool", "-k", iface)))
         queries[pin] = tuple(commands)
     return queries
 
@@ -266,6 +275,44 @@ def review_prelink(now, boot, generation, observations, monitor_stamp,
             and now - reader_sample["started_ns"] < MAX_AGE_NS,
             "prelink_readback_stale_or_not_down")
     return "prelink_review_candidate_not_authority"
+
+
+def review_live_dependencies(owner, monitor, supervisor, reader, boot, generation):
+    """Gated fresh dependency check only; cannot raise any interface.
+
+    The final runtime must independently bind these exact objects and
+    serialize observation and each transition against containment.
+    """
+    require(EXECUTION_READY, "preparation_only_execution_blocked")
+    systemd.gate()
+    require(isinstance(owner, systemd.ext.Owner)
+            and isinstance(monitor, systemd.ServiceMonitor)
+            and isinstance(supervisor, systemd.owned.runtime.SupervisorPipe)
+            and isinstance(reader, stream.BoundReader), "prelink_binding_missing")
+    try:
+        require(not owner.latched and monitor.ready and not monitor.failed,
+                "owner_not_ready")
+        monitor.check(force=True)
+        require(supervisor.poll_once() == "observing_not_permission",
+                "supervisor_not_ready")
+        require(reader.poll_once(boot, generation) == "fresh_readback_not_permission",
+                "independent_reader_not_ready")
+        now = time.monotonic_ns()
+        heartbeat = supervisor.frames.heartbeat
+        sample = reader.stream.ledger.last
+        require(heartbeat.seen and not heartbeat.failed and heartbeat.last <= now
+                and now - heartbeat.last < MAX_AGE_NS
+                and monitor.last_check <= now and now - monitor.last_check < MAX_AGE_NS
+                and sample is not None and sample["phase"] == "down"
+                and sample["finished_ns"] <= now
+                and now - sample["started_ns"] < MAX_AGE_NS
+                and all(not item["admin_up"] and not item["carrier_up"]
+                        for item in sample["carrier"].values()),
+                "prelink_dependency_stale")
+        return "dependencies_review_candidate_not_authority"
+    except Exception:
+        owner.contain("uncertain")
+        return "containment_required"
 
 
 def run():
