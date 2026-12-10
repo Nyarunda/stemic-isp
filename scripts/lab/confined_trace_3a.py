@@ -71,6 +71,69 @@ def verify_pidfd(fd, pid, *, reaped=False):
 
 
 
+
+def review_isolation_snapshot(snapshot):
+    """Strict offline shape/consistency check, never a kernel attestation.
+
+    The future launcher must obtain these observations independently from
+    pinned procfs and owner-created handles, not from the tracee.
+    """
+    lab.require(type(snapshot) is dict and set(snapshot) == {
+        "host_pid_ns", "trace_pid_ns", "host_mount_ns", "trace_mount_ns",
+        "procfs_pid_ns", "tasks", "fds", "trace_writer", "sender_writer",
+    }, "invalid_trace_isolation_snapshot")
+    def identity(value):
+        return (type(value) is list and len(value) == 2
+                and all(type(n) is int and n > 0 for n in value))
+    for key in ("host_pid_ns", "trace_pid_ns", "host_mount_ns", "trace_mount_ns",
+                "procfs_pid_ns", "trace_writer", "sender_writer"):
+        lab.require(identity(snapshot[key]), "invalid_trace_isolation_identity")
+    lab.require(snapshot["host_pid_ns"] != snapshot["trace_pid_ns"]
+                and snapshot["host_mount_ns"] != snapshot["trace_mount_ns"]
+                and snapshot["procfs_pid_ns"] == snapshot["trace_pid_ns"]
+                and snapshot["trace_writer"] != snapshot["sender_writer"],
+                "trace_isolation_scope_mismatch")
+    tasks = snapshot["tasks"]
+    lab.require(type(tasks) is dict and set(tasks) == {"init", "tracer", "sender"},
+                "unexpected_trace_tasks")
+    pids = set()
+    for role, task in tasks.items():
+        lab.require(type(task) is dict and set(task) == {
+            "pid", "parent", "caps", "no_new_privs", "seccomp",
+        } and type(task["pid"]) is int and task["pid"] > 0
+                    and type(task["parent"]) is int
+                    and type(task["caps"]) is list and len(task["caps"]) == 5
+                    and all(type(c) is int and c == 0 for c in task["caps"])
+                    and task["no_new_privs"] is True
+                    and type(task["seccomp"]) is int and task["seccomp"] == 2,
+                    "invalid_trace_task_snapshot")
+        lab.require(task["pid"] not in pids, "duplicate_trace_task")
+        pids.add(task["pid"])
+    lab.require(tasks["init"]["pid"] == 1 and tasks["init"]["parent"] == 0
+                and tasks["tracer"]["parent"] == 1
+                and tasks["sender"]["parent"] == tasks["tracer"]["pid"],
+                "wrong_trace_task_lineage")
+    fds = snapshot["fds"]
+    lab.require(type(fds) is dict and set(fds) == set(tasks),
+                "incomplete_trace_fd_snapshot")
+    # Fixed candidate inventory, after bootstrap and before probe start.
+    # Any extra descriptor, even a read end of the trace pipe, refuses.
+    for role, expected in (("init", set()), ("tracer", {"trace"}),
+                           ("sender", {"sender"})):
+        rows = fds[role]
+        lab.require(type(rows) is list and len(rows) == len(expected),
+                    "unexpected_trace_descriptor")
+        seen = set()
+        for row in rows:
+            lab.require(type(row) is dict and set(row) == {"channel", "identity", "mode"}
+                        and row["channel"] in expected and row["channel"] not in seen
+                        and row["mode"] == "write"
+                        and row["identity"] == snapshot[row["channel"] + "_writer"],
+                        "wrong_trace_writer_snapshot")
+            seen.add(row["channel"])
+    return "offline_isolation_snapshot_not_kernel_proof"
+
+
 class OwnerDeadline:
     """Single-thread owner timer candidate, independent of stream polling.
 
