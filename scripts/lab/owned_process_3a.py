@@ -210,6 +210,7 @@ class OwnedChildren:
         self.approval = a
         self.owner_pid = os.getpid()
         self.accounting = Accounting()
+        self.runtime_owner = None
 
     def check_owner(self):
         require(os.getpid() == self.owner_pid
@@ -419,6 +420,7 @@ def bind(a, group, allowed, children):
             and children.approval == a,
             "wrong_owned_children_binding")
     children.check_owner()
+    require(getattr(children, "runtime_owner", None) is None, "runtime_owner_already_bound")
     owner = runtime.bind_runtime_owner(a, group, allowed, children.state)
     close = owner.close_peers
     terminate = owner.terminate_group
@@ -437,6 +439,7 @@ def bind(a, group, allowed, children):
 
     owner.close_peers = tracked_close
     owner.terminate_group = tracked_terminate
+    children.runtime_owner = owner
     return owner
 
 
