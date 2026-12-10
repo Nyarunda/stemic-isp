@@ -43,8 +43,9 @@ def read_plan(a):
         # Acquire full traffic-control and offload inventory in a later
         # independently scoped collector; no mutation command here.
         commands.append(("/usr/sbin/tc", "-j", "qdisc", "show"))
-        for iface in sorted(net.LINK_NAMES[pin] - {"lo"}):
-            commands.extend((("/usr/sbin/tc", "-j", "filter", "show", "dev", iface, "ingress"),
+        for iface in sorted(net.LINK_NAMES[pin]):
+            commands.extend((("/usr/sbin/tc", "-j", "filter", "show", "dev", iface, "root"),
+                             ("/usr/sbin/tc", "-j", "filter", "show", "dev", iface, "ingress"),
                              ("/usr/sbin/tc", "-j", "filter", "show", "dev", iface, "egress"),
                              ("/usr/sbin/ethtool", "-k", iface)))
         queries[pin] = tuple(commands)
