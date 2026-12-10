@@ -101,9 +101,10 @@ class WindowLedger:
         self.pending = b""
         self.total = 0
         self.failed = False
+        self.finished = False
 
     def check_time(self, now):
-        require(not self.failed and lab.integer(now) and now >= self.last_now,
+        require(not self.failed and not self.finished and lab.integer(now) and now >= self.last_now,
                 "witness_clock_or_latch")
         self.last_now = now
         if self.ready is None:
@@ -126,7 +127,8 @@ class WindowLedger:
             for raw in frames:
                 frame = lab.parse_json(raw)
                 require(isinstance(frame, dict) and set(frame) == {"event", "binding", "payload"}
-                        and frame["binding"] == self.binding, "witness_frame_binding_mismatch")
+                        and json.dumps(frame["binding"], sort_keys=True) ==
+                        json.dumps(self.binding, sort_keys=True), "witness_frame_binding_mismatch")
                 if frame["event"] == "ready":
                     started = frame["payload"]
                     require(self.ready is None and self.complete is None
@@ -143,7 +145,8 @@ class WindowLedger:
                             "invalid_witness_completion_time")
                     expected = witness.witness_frame(self.plan, self.ready,
                                                      result["monotonic_ns"], result["observed"])
-                    require(result == expected, "witness_completion_mismatch")
+                    require(json.dumps(result, sort_keys=True) == json.dumps(expected, sort_keys=True),
+                            "witness_completion_mismatch")
                     self.complete = expected
                 else:
                     raise lab.Blocked("unexpected_witness_frame")
@@ -158,6 +161,7 @@ class WindowLedger:
             require(self.complete is not None and not self.pending
                     and os.WIFEXITED(status) and os.WEXITSTATUS(status) == 0,
                     "witness_child_completion_unverified")
+            self.finished = True
             return self.complete
         except Exception:
             self.failed = True
