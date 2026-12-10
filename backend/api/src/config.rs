@@ -72,6 +72,14 @@ fn optional_number<T: std::str::FromStr>(name: &'static str, default: T) -> Resu
     }
 }
 
+/// The mock hotspot payment marks an order paid with no money moving, through a
+/// public address. It is allowed only for local development: loopback bind and
+/// insecure cookies. Production (secure cookies, or a non-loopback bind) refuses
+/// to start with it on.
+fn mock_payments_allowed(mock: bool, cookie_secure: bool, loopback_bind: bool) -> bool {
+    !mock || (!cookie_secure && loopback_bind)
+}
+
 impl Config {
     pub fn from_env() -> Result<Self, ConfigError> {
         let keyring = Keyring::parse(
@@ -98,6 +106,10 @@ impl Config {
         let loopback_bind = bind
             .parse::<std::net::SocketAddr>()
             .is_ok_and(|address| address.ip().is_loopback());
+        let portal_mock_payments = env::var("PORTAL_MOCK_PAYMENTS").as_deref() == Ok("true");
+        if !mock_payments_allowed(portal_mock_payments, cookie_secure, loopback_bind) {
+            return Err(ConfigError::Invalid("PORTAL_MOCK_PAYMENTS"));
+        }
         if invitation_manual_delivery
             && (cookie_secure
                 || invitation_mail_from.is_some()
@@ -125,7 +137,7 @@ impl Config {
             invitation_mail_from,
             invitation_sendmail_path,
             sms,
-            portal_mock_payments: env::var("PORTAL_MOCK_PAYMENTS").as_deref() == Ok("true"),
+            portal_mock_payments,
             session_idle: Duration::minutes(optional_number("SESSION_IDLE_MINUTES", 30_i64)?),
             session_absolute: Duration::hours(optional_number("SESSION_ABSOLUTE_HOURS", 12_i64)?),
             max_failed_logins: optional_number("MAX_FAILED_LOGINS", 5)?,
@@ -138,5 +150,23 @@ impl Config {
             ),
             keyring: Arc::new(keyring),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::mock_payments_allowed;
+
+    #[test]
+    fn mock_payments_are_refused_outside_local_development() {
+        // Off is always fine.
+        for (secure, loopback) in [(true, true), (true, false), (false, true), (false, false)] {
+            assert!(mock_payments_allowed(false, secure, loopback));
+        }
+        // On: only insecure cookies on a loopback bind (the e2e setup).
+        assert!(mock_payments_allowed(true, false, true));
+        assert!(!mock_payments_allowed(true, true, true));
+        assert!(!mock_payments_allowed(true, true, false));
+        assert!(!mock_payments_allowed(true, false, false));
     }
 }
