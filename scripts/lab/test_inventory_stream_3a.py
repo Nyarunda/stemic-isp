@@ -68,6 +68,21 @@ class LedgerTests(unittest.TestCase):
         self.assertFalse(ledger.feed(encode(value), net.MAX_READINESS_AGE_NS + 21))
         self.assertTrue(ledger.failed)
 
+    def test_late_frame_cannot_recover_expired_startup_or_gap(self):
+        a, data = approved()
+        pin = "left.net"
+        ledger = stream.Ledger(a, pin, 0, 0)
+        late = dict(frame(a, data, pin), started_ns=stream.STARTUP_NS - 2,
+                    finished_ns=stream.STARTUP_NS - 1)
+        self.assertFalse(ledger.feed(encode(late), stream.STARTUP_NS))
+        ledger = stream.Ledger(a, pin, 0, 0)
+        self.assertTrue(ledger.feed(encode(frame(a, data, pin)), 21))
+        now = 20 + stream.GAP_NS
+        late = dict(frame(a, data, pin), sequence=2, started_ns=now - 2,
+                    finished_ns=now - 1)
+        self.assertFalse(ledger.feed(encode(late), now))
+        self.assertTrue(ledger.failed)
+
     def test_startup_deadline_and_oversize_frame(self):
         a, _ = approved()
         ledger = stream.Ledger(a, "left.net", 0, 0)
