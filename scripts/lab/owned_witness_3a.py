@@ -37,6 +37,12 @@ def gate():
     acquisition.gate()
 
 
+def require_phase_handoff():
+    # No authenticated up-phase controller exists yet. This is not a
+    # caller-supplied boolean or an approval flag that can bypass it.
+    raise lab.Blocked("witness_phase_handoff_not_implemented")
+
+
 def fixed_window(a, case, phase, nonce):
     """No arbitrary command, interface, role, or target."""
     role = "witness:" + case + ":" + phase
@@ -62,6 +68,7 @@ def binding(a, plan):
 def child_main(case, phase, nonce):
     """Future fixed owned child only; no standalone admission authority."""
     gate()
+    require_phase_handoff()
     a = lab.read_approval()
     _, plan = fixed_window(a, case, phase, nonce)
     require(lab.integer(a["lifecycle_generation"]) and a["lifecycle_generation"] > 0,
@@ -173,7 +180,10 @@ class OwnedWindow:
         require(not children.accounting.sealed and not children.accounting.uncertain,
                 "witness_admission_sealed")
         self.record = children.accounting.children[self.role]
-        require(self.record.get("window_nonce") == nonce and not self.record["reaped"],
+        self.token = self.record.get("window_token")
+        require(children.accounting.active.get(self.token) == "witness_window"
+                and self.token not in children.accounting.unknown
+                and self.record.get("window_nonce") == nonce and not self.record["reaped"],
                 "wrong_owned_witness_record")
         self.pipe, self.pidfd = self.record["pipe"], self.record["pidfd"]
         require(all(lab.integer(fd) and fd > 2 for fd in (self.pipe, self.pidfd))
@@ -239,11 +249,16 @@ class OwnedWindow:
                     os.close(self.record[key])
                     self.record[key] = None
                 del self.children.accounting.children[self.role]
+                self.children.accounting.finish(self.token, True)
                 return "owned_witness_complete_candidate"
+            if self.ledger.complete is not None:
+                return "waiting_for_exit"
             return "window_ready_candidate" if self.ledger.ready is not None else "waiting"
         except Exception:
             self.failed = True
             self.ledger.failed = True
+            if self.token in self.children.accounting.active and self.token not in self.children.accounting.unknown:
+                self.children.accounting.finish(self.token, False)
             self.children.accounting.fail()
             owner.contain("uncertain")
             return "containment_required"
