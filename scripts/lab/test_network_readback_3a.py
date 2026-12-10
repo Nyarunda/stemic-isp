@@ -127,6 +127,7 @@ class ReadinessTests(unittest.TestCase):
         close = Mock(return_value=True)
         owner = systemd.ext.Owner(close, Mock(return_value=True), lambda: False)
         monitor = Mock(spec=systemd.ServiceMonitor)
+        monitor.a = {"network_readback_reviewed": True}
         monitor.ready = True
         monitor.failed = False
         monitor.check.side_effect = lab.Blocked("guard_lost")
