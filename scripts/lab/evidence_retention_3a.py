@@ -172,6 +172,10 @@ def drive(a, group, allowed, children, sink, generation, witness_state, stopping
     reader = None
     try:
         supervisor, reader = children.bind_readers(boot, generation)
+        inventory = None
+        if a.get("inventory_stream_reviewed") is True:
+            from inventory_stream_3a import OwnedInventory
+            inventory = OwnedInventory(a, children)
         while not owner.latched:
             if stopping():
                 return owner.contain("owner_stop")
@@ -179,6 +183,8 @@ def drive(a, group, allowed, children, sink, generation, witness_state, stopping
             status, deadline = witness_state()
             owned.runtime.owner_step(owner, supervisor, reader, boot, generation,
                                      status, deadline)
+            if not owner.latched and inventory is not None:
+                inventory.poll_once(owner)
             if not owner.latched:
                 if not retain(children, reader, sink):
                     return owner.contain("readback_fault")
