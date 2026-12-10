@@ -222,37 +222,34 @@ def verify_routes(a, pin, family, value):
     return {"required_explicit": len(required), "observed_kernel": len(seen - required)}
 
 
-def validate_down_inventory(a, inventory):
-    """Strict candidate normalization of all five namespaces.
+def validate_down_pin(a, pin, value):
+    """Validate every collected pin immediately, even when a batch is stale."""
+    require(pin in net.LINK_NAMES and isinstance(value, dict) and set(value) ==
+            {"links", "addresses", "settings", "rules", "routes", "neighbors"},
+            "incomplete_namespace_inventory")
+    settings = net.configuration_plan(a)["settings"]
+    expected = {key: v for target, key, v in settings if target == pin}
+    require(value["settings"] == expected
+            and all(type(v) is int for v in value["settings"].values()),
+            "fixture_sysctl_mismatch")
+    verify_links(a, pin, value["links"])
+    verify_addresses(a, pin, value["addresses"])
+    for kind in ("rules", "routes", "neighbors"):
+        require(set(value[kind]) == {"4", "6"}, "missing_inventory_family")
+    result = {}
+    for family in (4, 6):
+        key = str(family)
+        verify_rules(value["rules"][key], family)
+        verify_neighbors(a, pin, family, value["neighbors"][key])
+        result[key] = verify_routes(a, pin, family, value["routes"][key])
+    return result
 
-    No default route, policy rule exception or dynamic neighbour allowed.
-    Missing explicit routes fail closed, even if the kernel rejects them.
-    tc/offload, reciprocal FD identity, independent collection and
-    up-phase kernel-generated routes remain separate mandatory proof.
-    """
+
+def validate_down_inventory(a, inventory):
+    """Strict candidate normalization of all five namespaces."""
     require(isinstance(inventory, dict) and set(inventory) == set(net.LINK_NAMES),
             "missing_namespace_inventory")
-    settings = net.configuration_plan(a)["settings"]
-    result = {}
-    for pin, value in inventory.items():
-        require(isinstance(value, dict) and set(value) ==
-                {"links", "addresses", "settings", "rules", "routes", "neighbors"},
-                "incomplete_namespace_inventory")
-        expected = {key: v for target, key, v in settings if target == pin}
-        require(value["settings"] == expected
-                and all(type(v) is int for v in value["settings"].values()),
-                "fixture_sysctl_mismatch")
-        verify_links(a, pin, value["links"])
-        verify_addresses(a, pin, value["addresses"])
-        for kind in ("rules", "routes", "neighbors"):
-            require(set(value[kind]) == {"4", "6"}, "missing_inventory_family")
-        result[pin] = {}
-        for family in (4, 6):
-            key = str(family)
-            verify_rules(value["rules"][key], family)
-            verify_neighbors(a, pin, family, value["neighbors"][key])
-            result[pin][key] = verify_routes(a, pin, family, value["routes"][key])
-    return result
+    return {pin: validate_down_pin(a, pin, value) for pin, value in inventory.items()}
 
 
 def review_prelink(now, boot, generation, observations, monitor_stamp,
