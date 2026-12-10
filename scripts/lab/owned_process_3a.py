@@ -181,9 +181,10 @@ class OwnedChildren:
         self.check_owner()
         ext.contain.context(self.approval)
         if role in INVENTORY_ROLES:
-            import inventory_collector_3a as collector
-            collector.gate()
-            require(self.approval.get("inventory_collector_reviewed") is True,
+            import inventory_stream_3a as inventory
+            inventory.gate()
+            require(self.approval.get("inventory_collector_reviewed") is True
+                    and self.approval.get("inventory_stream_reviewed") is True,
                     "inventory_not_approved")
         self.accounting.claim_role(role)
         token = self.accounting.begin(role + "_start")
@@ -259,7 +260,8 @@ class OwnedChildren:
     def bind_readers(self, boot, generation):
         gate()
         self.check_owner()
-        require(set(self.accounting.children) == set(ROLES)
+        expected = ROLES + INVENTORY_ROLES if self.approval.get("inventory_stream_reviewed") is True else ROLES
+        require(set(self.accounting.children) == set(expected)
                 and not self.accounting.sealed and not self.accounting.uncertain,
                 "owned_roles_incomplete")
         supervisor = self.accounting.children["supervisor"]
