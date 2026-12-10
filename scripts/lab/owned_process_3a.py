@@ -152,7 +152,8 @@ class Accounting:
                 and len(nonce) == 32 and all(c in "0123456789abcdef" for c in nonce)
                 and nonce not in self.used_window_nonces
                 and not any(r in self.children for r in WINDOW_ROLES)
-                and "witness_window" not in self.active.values(),
+                and "witness_window" not in self.active.values()
+                and len(self.active) <= MAX_OPERATIONS - 2,
                 "witness_window_reservation_refused")
         self.claim_role(role)
         self.used_window_nonces.add(nonce)
@@ -164,7 +165,7 @@ class Accounting:
 
 
 def fixed_plan(role):
-    require(role in ADMISSION_ROLES, "invalid_child_role")
+    require(role in ROLES + INVENTORY_ROLES, "invalid_child_role")
     if role in INVENTORY_ROLES:
         return (launcher.PYTHON, "-E", "-s", "-B",
                 str(launcher.INSTALL / "inventory_collector_3a.py"), role.split(":", 1)[1])
