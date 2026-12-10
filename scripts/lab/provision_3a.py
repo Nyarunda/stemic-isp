@@ -436,7 +436,8 @@ def approval_candidate(a, identities, user, links, peers):
                      external_owner_reviewed=False, scoped_actuator_reviewed=False,
                      owned_process_reviewed=False, retention_reviewed=False,
                      witness_reviewed=False, systemd_fixture_reviewed=False,
-                     systemd_stop_reviewed=False, systemd_owner_reviewed=False)
+                     systemd_stop_reviewed=False, systemd_owner_reviewed=False,
+                     network_readback_reviewed=False)
     return candidate
 
 
