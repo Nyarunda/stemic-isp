@@ -27,4 +27,10 @@ CREATE POLICY mpesa_status_requests_all ON isp.mpesa_status_requests FOR ALL TO 
 GRANT SELECT, INSERT ON isp.mpesa_status_requests TO isp_app;
 GRANT UPDATE (state, answered_at) ON isp.mpesa_status_requests TO isp_app;
 
+-- The status worker looks across ISPs for those that have M-Pesa switched on,
+-- the same way the receipt worker reads receipts. Read only: the settings
+-- policies for writing are unchanged.
+CREATE POLICY mpesa_settings_worker_read ON isp.mpesa_settings FOR SELECT TO isp_app
+    USING (isp.is_system_worker());
+
 INSERT INTO isp.schema_version (version) VALUES (38);

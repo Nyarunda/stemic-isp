@@ -48,7 +48,7 @@ proposed further down, which is kept as the original proposal only:
   only that module and its unit tests if anything differs.
 - **Status verification (0037B part 2, migration 0038, schema 38):** table
   `mpesa_status_requests`, one row per Transaction Status question, with a
-  random single-use id. The answer comes back on
+  random single-use id (plus a read-only policy letting the system worker see which ISPs have M-Pesa on). The answer comes back on
   `POST /api/public/pay-callbacks/{tenant}/{token}/status/{request_id}`, so the
   receipt an answer belongs to is decided by us, not by anything Safaricom
   echoes. It is gated like the confirmation route (token; production also needs
