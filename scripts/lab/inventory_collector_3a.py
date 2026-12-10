@@ -107,7 +107,7 @@ def expected_identity(a, pin):
 
 
 def check_scoped(a, pin):
-    role = a["roles"]["observer"]
+    role = a["acquisition_identities"]["inventory"]
     require(lab.identity(os.stat("/proc/self/ns/user")) == a["resource_user_ns"]
             and lab.identity(os.stat("/proc/self/ns/net")) == expected_identity(a, pin)
             and Path("/proc/sys/kernel/random/boot_id").read_text().strip() == a["boot_id"],
@@ -262,7 +262,9 @@ def collect(pin):
     identity = expected_identity(a, pin)
     lib = launcher.libc()
     launcher.enter_network(a, lib, pin, identity)
-    launcher.drop_identity(a, "observer", None, lib)
+    require("inventory" in a.get("acquisition_identities", {}),
+            "dedicated_inventory_identity_required")
+    launcher.drop_identity(a, "inventory", None, lib)
     launcher.close_extra_descriptors()
     launcher.install_sandbox("inventory")
     check_scoped(a, pin)

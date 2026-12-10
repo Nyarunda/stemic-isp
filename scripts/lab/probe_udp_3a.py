@@ -75,6 +75,17 @@ def address(endpoint, family, value):
     return str(ip)
 
 
+def acquisition_identities(a):
+    """Optional separately mapped roles, never reuse an endpoint identity."""
+    extra = a.get("acquisition_identities", {})
+    require(isinstance(extra, dict) and set(extra) in (set(), {"packet_witness", "inventory"}),
+            "invalid_acquisition_roles")
+    for role in extra.values():
+        require(isinstance(role, dict) and set(role) == set(ID_FIELDS),
+                "invalid_acquisition_identity")
+    return extra
+
+
 def validate_identities(a):
     identities = a["probe_identities"]
     require(isinstance(identities, dict) and set(identities) == set(ENDPOINTS),
@@ -84,7 +95,8 @@ def validate_identities(a):
                 "invalid_probe_identity_shape")
     for field in ID_FIELDS:
         values = [r[field] for r in a["roles"].values()] + [
-            identities[name][field] for name in ENDPOINTS]
+            identities[name][field] for name in ENDPOINTS] + [
+            role[field] for role in acquisition_identities(a).values()]
         require(all(lab.integer(v) and 0 < v < 2**32 - 1 for v in values)
                 and len(set(values)) == len(values), "probe_role_identity_overlap")
 
@@ -166,7 +178,8 @@ def check_context(a, endpoint):
     require('VERSION_ID="24.04"' in release and "ID=ubuntu" in release, "os_mismatch")
     for kind in ("uid", "gid"):
         expected = {(0, 0, 1)} | {(r[kind], r["host_" + kind], 1)
-                    for r in (*a["roles"].values(), *a["probe_identities"].values())}
+                    for r in (*a["roles"].values(), *a["probe_identities"].values(),
+                              *acquisition_identities(a).values())}
         rows = [tuple(map(int, line.split())) for line in
                 Path("/proc/self/" + kind + "_map").read_text().splitlines()]
         require(len(rows) == len(expected) and set(rows) == expected, "wrong_probe_id_map")

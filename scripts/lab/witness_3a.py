@@ -8,6 +8,7 @@ The external lifecycle owner must establish provenance before use.
 import hashlib
 import ipaddress
 import re
+import select
 from pathlib import Path
 import socket
 import struct
@@ -279,7 +280,7 @@ def ipv6_noise_hint(plan, namespace, index, address, data):
     return data[6] == socket.IPPROTO_ICMPV6 and data[offset] in (133, 134, 135, 136, 137)
 
 
-def receive_ingress(a, case, phase, nonce, packet_socket, check_context, ready):
+def receive_ingress(a, case, phase, nonce, packet_socket, check_context, ready, *, nonblocking=False):
     """Bounded receive candidate on a prebound, reviewed packet descriptor.
 
     No socket is opened here. The future scoped witness launcher must
@@ -324,11 +325,21 @@ def receive_ingress(a, case, phase, nonce, packet_socket, check_context, ready):
     sequences = []
     frames = 0
     while time.monotonic_ns() < deadline:
-        packet_socket.settimeout(max(0.001, (deadline - time.monotonic_ns()) / 1e9))
+        remaining = deadline - time.monotonic_ns()
+        if nonblocking:
+            # The acquisition profile cannot change descriptor flags or
+            # socket options after sealing. Wait on the prebound FD only.
+            if remaining <= 0 or not select.select([packet_socket], [], [], remaining / 1e9)[0]:
+                break
+        else:
+            packet_socket.settimeout(max(0.001, remaining / 1e9))
         try:
             data, _, flags, address = packet_socket.recvmsg(128)
         except socket.timeout:
             break
+        except BlockingIOError:
+            require(nonblocking, "unexpected_nonblocking_socket")
+            continue
         require(flags == 0 and time.monotonic_ns() <= deadline, "uncertain_capture_frame")
         frames += 1
         require(frames <= MAX_FRAMES, "capture_overflow")
