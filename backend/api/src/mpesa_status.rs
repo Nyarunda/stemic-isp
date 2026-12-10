@@ -47,15 +47,34 @@ pub enum TransportError {
     Failed(String),
 }
 
+/// Tells Safaricom where to send payment confirmations for one shortcode.
+#[derive(Clone, Debug)]
+pub struct RegisterRequest {
+    pub tenant_id: Uuid,
+    pub environment: String,
+    pub shortcode: String,
+    /// The confirmation path including its token, to be put after the public
+    /// address of this system. Secret: never log it.
+    pub confirmation_path: String,
+}
+
 /// The only way this system speaks to Safaricom. It loads the ISP's stored
 /// credentials itself; callers never handle them.
 pub trait DarajaTransport: Send + Sync {
-    /// False means nothing can be sent, so the worker must not even start.
+    /// True only when status questions can really be sent. False keeps the
+    /// worker idle, so receipts wait for a person instead of failing noisily.
     fn is_wired(&self) -> bool;
     fn send_status_request<'a>(
         &'a self,
         request: &'a StatusRequest,
     ) -> BoxFuture<'a, Result<(), TransportError>>;
+    /// A one-off owner action: never repeated automatically.
+    fn register_urls<'a>(
+        &'a self,
+        _request: &'a RegisterRequest,
+    ) -> BoxFuture<'a, Result<(), TransportError>> {
+        Box::pin(async { Err(TransportError::NotWired) })
+    }
 }
 
 pub struct NotWired;

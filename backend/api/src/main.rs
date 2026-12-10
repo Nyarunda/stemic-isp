@@ -28,7 +28,24 @@ async fn main() -> Result<(), Box<dyn Error>> {
 
     let bind = config.bind.clone();
     tracing::info!(?config, "starting Stemic ISP API");
-    let state = AppState::new(pool.clone(), config);
+    let mut state = AppState::new(pool.clone(), config);
+    // Outbound calls to Safaricom exist only when the deployment names a public
+    // address for this system and at least one Safaricom address. Production
+    // calls stay refused regardless (see isp_api::daraja).
+    match isp_api::daraja::DarajaConfig::from_env() {
+        Ok(Some(daraja)) => {
+            let transport = isp_api::daraja::HttpTransport::new(
+                daraja,
+                pool.clone(),
+                state.config.keyring.clone(),
+                None,
+            )?;
+            state.daraja = std::sync::Arc::new(transport);
+            tracing::info!("Safaricom client configured (sandbox calls only)");
+        }
+        Ok(None) => {}
+        Err(message) => return Err(message.into()),
+    }
     let app = isp_api::app(state.clone());
     let listener = TcpListener::bind(&bind).await?;
     // One bounded indexed batch per interval; no extra process or service.
@@ -111,11 +128,11 @@ async fn main() -> Result<(), Box<dyn Error>> {
             if let Err(error) = isp_api::mpesa_receipts::run_once(&receipt_state).await {
                 tracing::warn!(%error, "M-Pesa receipt pass failed");
             }
-            // Asks Safaricom about pending receipts; does nothing in a build
-            // without a wired transport.
+            // Asks Safaricom about pending receipts; does nothing unless a
+            // transport that can really send is configured.
             if let Err(error) = isp_api::mpesa_status::request_statuses(
                 &receipt_state.pool,
-                &isp_api::mpesa_status::NotWired,
+                receipt_state.daraja.as_ref(),
             )
             .await
             {
