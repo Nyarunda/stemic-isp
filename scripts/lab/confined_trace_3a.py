@@ -8,6 +8,7 @@ import os
 import select
 import stat
 import time
+from pathlib import Path
 
 import closed_only_3a as lab
 import witness_acquisition_3a as acquisition
@@ -40,6 +41,28 @@ def admit(*args, **kwargs):
     require_phase_handoff()
 
 
+
+def verify_pidfd(fd, pid, *, reaped=False):
+    """Read-only Linux pidfd identity candidate, not launch authority."""
+    lab.require(lab.integer(fd) and fd > 2 and lab.integer(pid) and pid > 0
+                and type(reaped) is bool and not os.get_inheritable(fd),
+                "invalid_trace_pidfd")
+    lab.require(os.readlink("/proc/self/fd/" + str(fd)) == "anon_inode:[pidfd]",
+                "wrong_trace_pidfd_type")
+    raw = Path("/proc/self/fdinfo/" + str(fd)).read_text(encoding="ascii")
+    lab.require(len(raw) <= 8192, "trace_pidfd_info_overflow")
+    fields = {}
+    for line in raw.splitlines():
+        key, sep, value = line.partition(":")
+        lab.require(sep == ":" and key not in fields, "invalid_trace_pidfd_info")
+        fields[key] = value.strip()
+    expected = str(-1 if reaped else pid)
+    lab.require(fields.get("Pid") == expected
+                and fields.get("NSpid", "").split()[:1] == [expected],
+                "trace_pidfd_target_mismatch")
+    return lab.identity(os.fstat(fd))
+
+
 class OfflineTraceLedger:
     """Synthetic bytes only; cannot attest process or pipe provenance."""
 
@@ -55,14 +78,16 @@ class OfflineTraceLedger:
         self.failed = False
         self.finished = False
 
+    def deadline_ns(self):
+        return (self.start + STARTUP_NS if self.ready_ns is None else
+                self.ready_ns + evidence.MAX_CASE_NS if self.end_ns is None else
+                self.end_ns + EXIT_NS)
+
     def _time(self, now):
         lab.require(not self.failed and not self.finished and lab.integer(now)
                     and self.last <= now,
                     "trace_deadline_or_latch")
-        limit = (self.start + STARTUP_NS if self.ready_ns is None else
-                 self.ready_ns + evidence.MAX_CASE_NS if self.end_ns is None else
-                 self.end_ns + EXIT_NS)
-        lab.require(now <= limit, "trace_deadline")
+        lab.require(now <= self.deadline_ns(), "trace_deadline")
         self.last = now
 
     def ready(self, frame, now):
@@ -278,7 +303,7 @@ class OwnedTracePipes:
                         "invalid_owned_trace_child")
             self.record = record
             self.pid, self.pidfd = record["pid"], record["pidfd"]
-            self.pidfd_identity = lab.identity(os.fstat(self.pidfd))
+            self.pidfd_identity = verify_pidfd(self.pidfd, self.pid)
             lab.require(self.pidfd not in {item["fd"] for item in self.ends.values()},
                         "trace_pidfd_alias")
             self.ledger = OfflineTraceLedger(self.children.approval, self.case,
@@ -311,7 +336,7 @@ class OwnedTracePipes:
                     and self.record.get("reaped") is False
                     and self.record.get("pid") == self.pid
                     and self.record.get("pidfd") == self.pidfd
-                    and lab.identity(os.fstat(self.pidfd)) == self.pidfd_identity,
+                    and verify_pidfd(self.pidfd, self.pid) == self.pidfd_identity,
                     "trace_child_record_changed")
         for channel in CHANNELS:
             lab.require(self._fd(channel, "r") == self.readers[channel]
@@ -393,7 +418,7 @@ class OwnedTracePipes:
         candidate = self.ledger.finish(self.children.approval, self.sender_attempts,
                                        time.monotonic_ns())
         lab.require(self._close_all(), "trace_descriptor_cleanup_uncertain")
-        lab.require(lab.identity(os.fstat(self.pidfd)) == self.pidfd_identity,
+        lab.require(verify_pidfd(self.pidfd, self.pid, reaped=True) == self.pidfd_identity,
                     "trace_pidfd_changed_before_close")
         self.record["pidfd"] = None
         os.close(self.pidfd)
