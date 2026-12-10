@@ -102,6 +102,23 @@ class UnitTests(unittest.TestCase):
                 emit.assert_called_once_with("close_only_candidate_not_drain_proof" if closed
                                              else "isolation_unverified_console_required")
 
+    def test_main_dispatches_all_reviewed_roles_after_gate(self):
+        # Mock only the gate and handlers; exercise the real role validation
+        # and dispatch table without any service or OS operation.
+        handlers = {"anchor": "anchor", "arm": "arm",
+                    "close-only": "close_only", "owner": "owner_service"}
+        for role, handler in handlers.items():
+            with self.subTest(role=role), patch.object(systemd, "gate") as gate, \
+                    patch.object(systemd, handler, return_value=1) as run:
+                self.assertEqual(systemd.main(role), 1)
+                gate.assert_called_once_with()
+                run.assert_called_once_with()
+        with patch.object(systemd, "gate"), \
+                patch.object(systemd, "owner_service") as owner, \
+                self.assertRaisesRegex(lab.Blocked, "invalid_service_role"):
+            systemd.main("unknown")
+        owner.assert_not_called()
+
     def test_hard_gate_before_any_access(self):
         with patch.object(lab, "read_approval") as read, \
                 patch.object(systemd.subprocess, "run") as command, \
