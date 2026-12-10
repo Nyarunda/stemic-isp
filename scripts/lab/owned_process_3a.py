@@ -21,10 +21,18 @@ ROLES = ("supervisor", "reader")
 INVENTORY_ROLES = tuple("inventory:" + pin for pin in
                         ("resource.net", "left.net", "right.net",
                          "control-left.net", "control-right.net"))
-ADMISSION_ROLES = ROLES + INVENTORY_ROLES
+import probe_evidence_3a as probe_evidence
+import probe_udp_3a as probe_udp
+
+WINDOW_ROLES = tuple("witness:" + case + ":" + phase
+                     for case in probe_evidence.CASE_IDS for phase in probe_udp.PHASES
+                     if phase != "denied" or probe_evidence.case_plan(case)["hook"] != "output")
+
+ADMISSION_ROLES = ROLES + INVENTORY_ROLES + WINDOW_ROLES
 OPERATIONS = frozenset(("supervisor_start", "reader_start", "close_peers",
                         "terminate_group", "retain_readback", "reap_children", "inventory_collect"))
-OPERATIONS |= frozenset(role + "_start" for role in INVENTORY_ROLES)
+OPERATIONS |= frozenset(role + "_start" for role in INVENTORY_ROLES + WINDOW_ROLES)
+OPERATIONS |= frozenset(("witness_window",))
 MAX_OPERATIONS = 32
 REAP_NS = 2_000_000_000
 
@@ -102,6 +110,7 @@ class Accounting:
         self.unknown = set()
         self.children = {}
         self.used_roles = set()
+        self.used_window_nonces = set()
         self.next_token = 1
 
     def seal(self):
@@ -176,7 +185,7 @@ class OwnedChildren:
                 and len(os.listdir("/proc/self/task")) == 1,
                 "wrong_or_multithreaded_owner")
 
-    def start(self, role):
+    def start(self, role, *, window=None):
         gate()
         self.check_owner()
         ext.contain.context(self.approval)
@@ -186,6 +195,21 @@ class OwnedChildren:
             require(self.approval.get("inventory_collector_reviewed") is True
                     and self.approval.get("inventory_stream_reviewed") is True,
                     "inventory_not_approved")
+        argv = None
+        if role in WINDOW_ROLES:
+            import owned_witness_3a as witness_window
+            witness_window.gate()
+            require(isinstance(window, tuple) and len(window) == 3,
+                    "missing_fixed_witness_window")
+            expected, argv = witness_window.fixed_argv(self.approval, *window)
+            require(expected == role and not any(r in self.accounting.children
+                        for r in INVENTORY_ROLES + WINDOW_ROLES)
+                    and window[2] not in self.accounting.used_window_nonces,
+                    "witness_window_admission_refused")
+            # No reviewed phase-handoff or live admission authority exists.
+            # Never admit a capture child before that integration is reviewed.
+            raise lab.Blocked("witness_phase_handoff_not_implemented")
+        require(window is None, "unexpected_window_arguments")
         self.accounting.claim_role(role)
         token = self.accounting.begin(role + "_start")
         descriptors = []
@@ -197,7 +221,7 @@ class OwnedChildren:
             descriptors.extend((out_r, out_w))
             go_r, go_w = os.pipe2(os.O_CLOEXEC)
             descriptors.extend((go_r, go_w))
-            argv = fixed_plan(role)
+            argv = fixed_plan(role) if argv is None else argv
             started = time.monotonic_ns()
             child = os.fork()
             if child == 0:
