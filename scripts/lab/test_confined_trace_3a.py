@@ -1,6 +1,7 @@
 import copy
 import json
 import os
+import signal
 import time
 import unittest
 from types import SimpleNamespace
@@ -192,9 +193,12 @@ class OwnedTraceTransportTests(unittest.TestCase):
             except OSError:
                 pass
 
+    def mock_writer(self):
+        return patch.object(trace, "require_exclusive_writer")
+
     def prepare(self):
         with patch.object(trace, "gate"), patch.object(trace, "require_phase_handoff"), \
-                patch.object(trace, "require_kernel_confinement"):
+                patch.object(trace, "require_kernel_confinement"), self.mock_writer():
             self.transport = trace.OwnedTracePipes(self.children, self.case, self.nonce)
         return self.transport
 
@@ -211,6 +215,43 @@ class OwnedTraceTransportTests(unittest.TestCase):
                 self.children.prepare_trace(self.case, self.nonce)
             pipe.assert_not_called()
         self.assertEqual(self.children.accounting.state(), ("open", 0, 0))
+
+
+    def test_exclusive_writer_refuses_before_pipes(self):
+        with patch.object(trace, "gate"), patch.object(trace, "require_phase_handoff"), \
+                patch.object(trace, "require_kernel_confinement"), patch.object(trace.os, "pipe2") as pipe:
+            with self.assertRaisesRegex(lab.Blocked, "trace_exclusive_writer_not_proven"):
+                trace.OwnedTracePipes(self.children, self.case, self.nonce)
+            pipe.assert_not_called()
+
+    def test_timer_fault_without_polling(self):
+        t = self.prepare()
+        t.ledger = Mock()
+        t.ledger.deadline_ns.return_value = time.monotonic_ns() + 30_000_000
+        def blocked_operation(timer):
+            time.sleep(2)
+            self.fail("timer did not interrupt the idle operation")
+        with patch.object(trace, "gate"), patch.object(trace, "require_phase_handoff"), \
+                patch.object(trace, "require_kernel_confinement"), self.mock_writer(), \
+                patch.object(t, "poll_once") as poll:
+            result = trace.run_with_owner_deadline(t, blocked_operation)
+        self.assertEqual(result, "isolation_unverified_console_required")
+        poll.assert_not_called()
+        self.assertTrue(self.children.accounting.uncertain)
+        self.close_peers.assert_called_once_with("uncertain")
+        self.terminate_group.assert_called_once()
+        self.assertEqual(signal.getitimer(signal.ITIMER_REAL), (0.0, 0.0))
+        self.assertEqual(signal.getsignal(signal.SIGALRM), signal.SIG_DFL)
+
+    def test_timer_refuses_existing_handler(self):
+        old = signal.signal(signal.SIGALRM, lambda *args: None)
+        try:
+            with patch.object(trace, "gate"), patch.object(trace, "require_phase_handoff"), \
+                    patch.object(trace, "require_kernel_confinement"), self.mock_writer():
+                with self.assertRaisesRegex(lab.Blocked, "trace_timer_not_exclusive"):
+                    trace.OwnerDeadline()
+        finally:
+            signal.signal(signal.SIGALRM, old)
 
     def test_shared_role_nonce_and_window_reservations(self):
         a = self.children.accounting
@@ -258,7 +299,7 @@ class OwnedTraceTransportTests(unittest.TestCase):
     def test_partial_pipe_allocation_failure_closes_and_contains(self):
         first = os.pipe2(os.O_CLOEXEC)
         with patch.object(trace, "gate"), patch.object(trace, "require_phase_handoff"), \
-                patch.object(trace, "require_kernel_confinement"), patch.object(
+                patch.object(trace, "require_kernel_confinement"), self.mock_writer(), patch.object(
                     trace.os, "pipe2", side_effect=[first, OSError("synthetic failure")]):
             with self.assertRaises(OSError):
                 trace.OwnedTracePipes(self.children, self.case, self.nonce)
@@ -283,7 +324,7 @@ class OwnedTraceTransportTests(unittest.TestCase):
                   "trace_nonce": self.nonce, "trace_transport": t}
         self.children.accounting.children[t.role] = record
         with patch.object(trace, "gate"), patch.object(trace, "require_phase_handoff"), \
-                patch.object(trace, "require_kernel_confinement"), patch.object(
+                patch.object(trace, "require_kernel_confinement"), self.mock_writer(), patch.object(
                     trace, "verify_pidfd", side_effect=lambda fd, pid, **kw: lab.identity(os.fstat(fd))):
             t.bind_child()
         return t, record, writers, notify
@@ -306,7 +347,7 @@ class OwnedTraceTransportTests(unittest.TestCase):
 
     def poll(self, t, status):
         with patch.object(trace, "gate"), patch.object(trace, "require_phase_handoff"), \
-                patch.object(trace, "require_kernel_confinement"), patch.object(
+                patch.object(trace, "require_kernel_confinement"), self.mock_writer(), patch.object(
                     trace, "verify_pidfd", side_effect=lambda fd, pid, **kw: lab.identity(os.fstat(fd))), \
                 patch.object(trace.os, "waitid", return_value=status) as wait:
             result = None
