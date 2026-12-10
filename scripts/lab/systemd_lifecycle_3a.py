@@ -147,6 +147,179 @@ def close_only():
     return 0
 
 
+def owner_contract():
+    return {
+        "Id": OWNER, "User": "root", "Group": "root",
+        "Restart": "no", "Delegate": "no", "KillMode": "control-group",
+        "Type": "notify", "NotifyAccess": "main", "ControlGroup": OWNER_GROUP,
+        "DropInPaths": "", "UnitFileState": "static", "NeedDaemonReload": "no",
+        "FragmentPath": "/etc/systemd/system/" + OWNER, "OnFailure": STOP,
+    }
+
+
+def verify_owner_unit():
+    gate()
+    expected = owner_contract()
+    fields = unit_properties(OWNER, tuple(expected) + ("MainPID", "ActiveState",
+                                                        "BindsTo", "PartOf", "After"))
+    require(fields.pop("MainPID") == str(os.getpid())
+            and fields.pop("ActiveState") in ("activating", "active"),
+            "wrong_owner_main_process")
+    required = {FIXTURE, GUARD}
+    require(set(fields.pop("BindsTo").split()) == required
+            and set(fields.pop("PartOf").split()) == required
+            and required <= set(fields.pop("After").split())
+            and fields == expected, "owner_unit_contract_mismatch")
+
+
+def verify_fallback_unit():
+    expected = {
+        "Id": STOP, "Type": "oneshot", "User": "root", "Group": "root",
+        "Restart": "no", "Delegate": "no", "KillMode": "control-group",
+        "DropInPaths": "", "UnitFileState": "static", "NeedDaemonReload": "no",
+        "FragmentPath": "/etc/systemd/system/" + STOP,
+    }
+    require(unit_properties(STOP, tuple(expected)) == expected,
+            "close_only_unit_contract_mismatch")
+
+
+class ServiceMonitor:
+    """Main-thread watchdog progress, no detached heartbeat or restart.
+
+    The systemd manager is the independent watchdog candidate. READY and
+    WATCHDOG notifications are emitted only after a real owner iteration
+    and fresh supervisor/reader evidence. A stalled fsync or polling
+    operation cannot renew the watchdog.
+    """
+    def __init__(self, a):
+        gate()
+        require(a.get("systemd_owner_reviewed") is True, "owner_service_not_reviewed")
+        self.a = a
+        self.last_check = None
+        self.ready = False
+        self.failed = False
+        self.anchor_pid = None
+        self.anchor_fd = None
+        self.lib = ctypes.CDLL("libsystemd.so.0")
+        self.lib.sd_watchdog_enabled.argtypes = [ctypes.c_int,
+                                                ctypes.POINTER(ctypes.c_uint64)]
+        self.lib.sd_watchdog_enabled.restype = ctypes.c_int
+        self.lib.sd_notify.argtypes = [ctypes.c_int, ctypes.c_char_p]
+        self.lib.sd_notify.restype = ctypes.c_int
+        interval = ctypes.c_uint64()
+        require(self.lib.sd_watchdog_enabled(0, ctypes.byref(interval)) == 1
+                and interval.value == WATCHDOG_US, "owner_watchdog_not_bound")
+
+    def check(self, force=False):
+        gate()
+        require(not self.failed, "owner_monitor_latched")
+        try:
+            now = time.monotonic_ns()
+            require(self.last_check is None or now >= self.last_check,
+                    "owner_monitor_clock_rollback")
+            if not force and self.last_check is not None and now - self.last_check < GUARD_INTERVAL_NS:
+                return
+            verify_guard(self.a)
+            verify_owner_unit()
+            verify_fallback_unit()
+            props = unit_properties(FIXTURE, tuple(owned.UNIT_PROPERTIES) + ("MainPID",))
+            pid = props.pop("MainPID")
+            require(props == owned.UNIT_PROPERTIES and pid.isdecimal() and int(pid) > 1,
+                    "fixture_anchor_not_active")
+            pid = int(pid)
+            if self.anchor_fd is None:
+                self.anchor_fd = os.pidfd_open(pid)
+                self.anchor_pid = pid
+            require(pid == self.anchor_pid, "fixture_anchor_replaced")
+            poller = select.poll()
+            poller.register(self.anchor_fd, select.POLLIN)
+            require(not poller.poll(0), "fixture_anchor_dead")
+            base = Path("/proc") / str(pid)
+            expected = (launcher.PYTHON, "-E", "-s", "-B",
+                        str(launcher.INSTALL / "systemd_lifecycle_3a.py"), "anchor")
+            require(base.joinpath("cgroup").read_text().splitlines() ==
+                    ["0::" + ext.CGROUP_RELATIVE]
+                    and base.joinpath("cmdline").read_bytes() ==
+                    b"".join(p.encode() + b"\0" for p in expected)
+                    and not poller.poll(0), "fixture_anchor_identity_changed")
+            require(not os.path.lexists(launcher.PINS / ext.contain.LATCH),
+                    "existing_containment_latch")
+            self.last_check = time.monotonic_ns()
+        except Exception:
+            self.failed = True
+            raise
+
+    def progress(self, owner, supervisor, reader, boot, generation):
+        gate()
+        require(not owner.latched and not self.failed, "owner_progress_latched")
+        self.check()
+        now = time.monotonic_ns()
+        heartbeat = supervisor.frames.heartbeat
+        status = reader.stream.tick(now, boot, generation)
+        require(not heartbeat.failed and now - heartbeat.last < ext.SUPERVISOR_TIMEOUT_NS
+                and status != "containment_required", "owner_progress_stale")
+        if not heartbeat.seen or status != "fresh_readback_not_permission":
+            require(not self.ready, "owner_readiness_lost")
+            return
+        payload = b"WATCHDOG=1" if self.ready else b"READY=1\nWATCHDOG=1"
+        require(self.lib.sd_notify(0, payload) > 0, "owner_watchdog_notify_failed")
+        self.ready = True
+
+    def close(self):
+        if self.anchor_fd is not None:
+            os.close(self.anchor_fd)
+            self.anchor_fd = None
+
+
+def owner_service():
+    """Fixed down-only owner candidate, never a link-up executor."""
+    a = context("owner")
+    require(a.get("systemd_owner_reviewed") is True
+            and a.get("run_authorized") is True, "owner_service_not_reviewed")
+    generation = a.get("lifecycle_generation")
+    require(lab.integer(generation) and 0 < generation <= 2**63 - 1,
+            "owner_generation_missing")
+    launcher.verified_directory(launcher.PINS)
+    # Boot-local exclusive admission; never remove or reuse in this service.
+    lock = os.open(launcher.PINS / "owner.lock", os.O_WRONLY | os.O_CREAT
+                   | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+    monitor = group = children = sink = None
+    stopping = [False]
+
+    def stop(_sig, _frame):
+        stopping[0] = True
+
+    try:
+        signal.signal(signal.SIGTERM, stop)
+        signal.signal(signal.SIGINT, stop)
+        monitor = ServiceMonitor(a)
+        monitor.check(force=True)
+        group = ext.FixedGroup(lab.identity(os.stat(ext.CGROUP, follow_symlinks=False)))
+        children = owned.OwnedChildren(a, group)
+        sink = retention.LocalSink(a, generation)
+        for role in owned.ROLES:
+            require(not stopping[0], "operator_stop_requested")
+            monitor.check(force=True)
+            children.start(role)
+        # Existing down-phase reader may race baseline installation;
+        # failure is containment, not a reason to relax readiness.
+        retention.drive(a, group, (), children, sink, generation,
+                        lambda: ("idle", None), lambda: stopping[0], monitor=monitor)
+    except Exception:
+        if children is not None:
+            try:
+                owned.bind(a, group, (), children).contain("uncertain")
+            except Exception:
+                pass  # independent systemd close-only fallback is mandatory
+    finally:
+        for item in (sink, group, monitor):
+            if item is not None:
+                item.close()
+        os.close(lock)
+    # Any end to the owner is a failure, not a restart or a healthy exit.
+    return 1
+
+
 def main(role):
     gate()
     require(role in ("anchor", "arm", "close-only"), "invalid_service_role")
