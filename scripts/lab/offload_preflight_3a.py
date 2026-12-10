@@ -4,7 +4,9 @@ The producer is separate from the persistent inventory collector.
 Only reviewed, already-installed tools may be queried. No installation,
 automatic approval promotion, arbitrary feature name or link-up.
 """
+import json
 import re
+import sys
 
 import closed_only_3a as lab
 import fixture_network_3a as network
@@ -65,13 +67,7 @@ def build_tool_fields(a, versions):
     return candidate["inventory_tools"]
 
 
-def produce_tool_fields():
-    """Gated read-only preflight candidate; no approval write or installation.
-
-    Invoke only after independent review of binary/dependency provenance.
-    The caller must separately review the output and include the exact map
-    in the bootstrap. No current live CLI or invocation is provided.
-    """
+def preflight_context():
     gate()
     import provision_3a as provision
     a = provision.read_bootstrap()
@@ -79,14 +75,32 @@ def produce_tool_fields():
     provision.verify_context(a)
     require(a.get("inventory_tool_preflight_authorized") is True,
             "tool_preflight_not_authorized")
+    return a
+
+
+def observe_binary_digests():
+    """Candidate hashes only; no binary execution and no approval writes."""
+    preflight_context()
+    return {"observed_inventory_binary_sha256": {
+        path: collector.tool_file_digest(path) for path in collector.TOOLS},
+        "inventory_tools_reviewed": False}
+
+
+def observe_versions(a):
+    import provision_3a as provision
     seed = tool_seed(a)
     versions = {}
     for path, args in collector.TOOLS.items():
-        # Protected path and exact independent hash before every query.
         collector.verify_tool_files(seed)
         versions[path] = provision.fixed_command([path, *args])
         collector.verify_tool_files(seed)
-    return {"inventory_tools": build_tool_fields(a, versions),
+    return build_tool_fields(a, versions)
+
+
+def produce_tool_fields():
+    """Read-only candidate; independently reviewed hashes are mandatory."""
+    a = preflight_context()
+    return {"inventory_tools": observe_versions(a),
             "inventory_tools_reviewed": False}
 
 
@@ -99,6 +113,12 @@ def verify_bootstrap_fields(a):
             and all(manifest[path]["sha256"] == seed[path]["sha256"] for path in seed),
             "tool_fields_not_independently_reviewed")
     return manifest
+
+
+def verify_reviewed_tools(a):
+    gate()
+    expected = verify_bootstrap_fields(a)
+    require(observe_versions(a) == expected, "reviewed_tool_version_mismatch")
 
 
 def feature_command(candidate, pin, iface, feature, observed):
@@ -147,9 +167,14 @@ def build_offload_fields(candidate, observations):
     return fields
 
 
-def run():
-    raise lab.Blocked("preparation_only_execution_blocked")
+def main():
+    gate()
+    require(len(sys.argv) == 2 and sys.argv[1] in ("binary-candidate", "tool-candidate"),
+            "invalid_preflight_operation")
+    result = (observe_binary_digests() if sys.argv[1] == "binary-candidate"
+              else produce_tool_fields())
+    print(json.dumps(result, sort_keys=True))
 
 
 if __name__ == "__main__":
-    run()
+    main()
