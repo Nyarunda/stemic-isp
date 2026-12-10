@@ -332,6 +332,8 @@ if __name__ == "__main__":
     try:
         gate()
         require(len(sys.argv) == 2, "invalid_service_arguments")
+        # Use the canonical module identity for the loop's typed binding.
+        sys.modules["systemd_lifecycle_3a"] = sys.modules[__name__]
         sys.exit(main(sys.argv[1]))
     except Exception:
         lab.emit("isolation_unverified_console_required")
