@@ -32,7 +32,7 @@ ADMISSION_ROLES = ROLES + INVENTORY_ROLES + WINDOW_ROLES
 OPERATIONS = frozenset(("supervisor_start", "reader_start", "close_peers",
                         "terminate_group", "retain_readback", "reap_children", "inventory_collect"))
 OPERATIONS |= frozenset(role + "_start" for role in INVENTORY_ROLES + WINDOW_ROLES)
-OPERATIONS |= frozenset(("witness_window",))
+OPERATIONS |= frozenset(("witness_window", "trace_window"))
 MAX_OPERATIONS = 32
 REAP_NS = 2_000_000_000
 
@@ -111,6 +111,7 @@ class Accounting:
         self.children = {}
         self.used_roles = set()
         self.used_window_nonces = set()
+        self.trace_transport = None
         self.next_token = 1
 
     def seal(self):
@@ -123,7 +124,7 @@ class Accounting:
     def begin(self, kind):
         require(kind in OPERATIONS and len(self.active) < MAX_OPERATIONS,
                 "invalid_operation")
-        require(kind not in ({role + "_start" for role in ADMISSION_ROLES} | {"witness_window"})
+        require(kind not in ({role + "_start" for role in ADMISSION_ROLES} | {"witness_window", "trace_window"})
                 or not (self.sealed or self.uncertain), "admission_sealed")
         token = self.next_token
         self.next_token += 1
@@ -152,12 +153,29 @@ class Accounting:
                 and len(nonce) == 32 and all(c in "0123456789abcdef" for c in nonce)
                 and nonce not in self.used_window_nonces
                 and not any(r in self.children for r in WINDOW_ROLES)
-                and "witness_window" not in self.active.values()
+                and not {"witness_window", "trace_window"}.intersection(self.active.values())
+                and self.trace_transport is None
                 and len(self.active) <= MAX_OPERATIONS - 2,
                 "witness_window_reservation_refused")
         self.claim_role(role)
         self.used_window_nonces.add(nonce)
         return self.begin("witness_window")
+
+    def reserve_trace(self, role, nonce):
+        """Reserve a denied OUTPUT role, without permitting generic start()."""
+        from owned_witness_3a import TRACE_ROLES
+        require(not self.sealed and not self.uncertain and role in TRACE_ROLES
+                and role not in self.used_roles and isinstance(nonce, str)
+                and len(nonce) == 32 and all(c in "0123456789abcdef" for c in nonce)
+                and nonce not in self.used_window_nonces
+                and self.trace_transport is None
+                and not any(r in self.children for r in INVENTORY_ROLES + WINDOW_ROLES + TRACE_ROLES)
+                and not {"witness_window", "trace_window"}.intersection(self.active.values())
+                and len(self.active) <= MAX_OPERATIONS - 2,
+                "trace_window_reservation_refused")
+        self.used_roles.add(role)
+        self.used_window_nonces.add(nonce)
+        return self.begin("trace_window")
 
     def state(self):
         phase = "uncertain" if self.uncertain else "sealed" if self.sealed else "open"
@@ -192,6 +210,7 @@ class OwnedChildren:
         self.approval = a
         self.owner_pid = os.getpid()
         self.accounting = Accounting()
+        self.runtime_owner = None
 
     def check_owner(self):
         require(os.getpid() == self.owner_pid
@@ -301,6 +320,13 @@ class OwnedChildren:
             for fd in descriptors:
                 os.close(fd)
 
+    def prepare_trace(self, case, nonce):
+        """Owned transport only; admission still refuses before allocation."""
+        gate()
+        import confined_trace_3a as trace
+        trace.require_phase_handoff()
+        return trace.OwnedTracePipes(self, case, nonce)
+
     def bind_readers(self, boot, generation):
         gate()
         self.check_owner()
@@ -348,7 +374,16 @@ class OwnedChildren:
                 del self.accounting.children[role]
             except Exception:
                 self.accounting.fail()
-        return not self.accounting.children and not self.accounting.uncertain
+        # Even a transport whose child never started must be closed. A failed
+        # trace remains outstanding and can never count as a successful drain.
+        transport = self.accounting.trace_transport
+        if transport is not None:
+            try:
+                transport.abort()
+            except Exception:
+                self.accounting.fail()
+        return (not self.accounting.children and self.accounting.trace_transport is None
+                and not self.accounting.uncertain)
 
     def state(self):
         self.check_owner()
@@ -385,6 +420,7 @@ def bind(a, group, allowed, children):
             and children.approval == a,
             "wrong_owned_children_binding")
     children.check_owner()
+    require(getattr(children, "runtime_owner", None) is None, "runtime_owner_already_bound")
     owner = runtime.bind_runtime_owner(a, group, allowed, children.state)
     close = owner.close_peers
     terminate = owner.terminate_group
@@ -403,6 +439,7 @@ def bind(a, group, allowed, children):
 
     owner.close_peers = tracked_close
     owner.terminate_group = tracked_terminate
+    children.runtime_owner = owner
     return owner
 
 
