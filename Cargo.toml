@@ -38,6 +38,10 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 tower = { version = "0.5", features = ["util"] }
 http-body-util = "0.1"
+# Outbound HTTPS to Safaricom only (backend/api/src/daraja). TLS via rustls with the
+# ring provider and the bundled webpki roots, as sqlx already uses; no HTTP/2, no
+# system proxy, no redirects followed by default (set in code), no cookies.
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls-webpki-roots"] }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
