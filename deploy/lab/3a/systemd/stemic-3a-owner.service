@@ -1,0 +1,23 @@
+# Review candidate only. Explicit separate admission; no [Install].
+[Unit]
+Description=Stemic 3A external lifecycle owner
+BindsTo=stemic-3a-fixture.service stemic-3a-stop-guard.service
+PartOf=stemic-3a-fixture.service stemic-3a-stop-guard.service
+After=stemic-3a-fixture.service stemic-3a-stop-guard.service
+OnFailure=stemic-3a-close-only.service
+
+[Service]
+Type=notify
+NotifyAccess=main
+User=root
+Group=root
+Slice=system.slice
+Restart=no
+Delegate=no
+KillMode=control-group
+WatchdogSec=8s
+WatchdogSignal=SIGKILL
+TimeoutStartSec=90s
+TimeoutStopSec=60s
+ExecStart=/usr/bin/python3 -E -s -B /opt/stemic-lab/3a/systemd_lifecycle_3a.py owner
+ExecStopPost=/usr/bin/python3 -E -s -B /opt/stemic-lab/3a/systemd_lifecycle_3a.py close-only

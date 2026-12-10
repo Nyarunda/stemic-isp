@@ -153,6 +153,7 @@ UNIT_FILES = (
     ("stemic-3a-fixture.service", "fixture_unit_sha256"),
     ("stemic-3a-stop-guard.service", "stop_guard_unit_sha256"),
     ("stemic-3a-close-only.service", "close_only_unit_sha256"),
+    ("stemic-3a-owner.service", "owner_unit_sha256"),
 )
 
 

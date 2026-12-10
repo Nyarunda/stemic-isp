@@ -151,7 +151,7 @@ def final_flush(owner, reader, sink):
         return False
 
 
-def drive(a, group, allowed, children, sink, generation, witness_state, stopping):
+def drive(a, group, allowed, children, sink, generation, witness_state, stopping, *, monitor):
     """Candidate owner loop with actual accounting and retention binding.
 
     No startup or service entrypoint. The final lifecycle must supply
@@ -159,6 +159,10 @@ def drive(a, group, allowed, children, sink, generation, witness_state, stopping
     wiring. Synchronous filesystem latency must be measured before use.
     """
     gate()
+    # Local import avoids circular module initialization.
+    import systemd_lifecycle_3a as systemd
+    require(isinstance(monitor, systemd.ServiceMonitor) and monitor.a == a,
+            "wrong_owner_monitor_binding")
     require(isinstance(children, owned.OwnedChildren)
             and isinstance(sink, LocalSink) and sink.boot == a["boot_id"]
             and sink.generation == generation, "wrong_runtime_retention_binding")
@@ -171,12 +175,14 @@ def drive(a, group, allowed, children, sink, generation, witness_state, stopping
         while not owner.latched:
             if stopping():
                 return owner.contain("owner_stop")
+            monitor.check()
             status, deadline = witness_state()
             owned.runtime.owner_step(owner, supervisor, reader, boot, generation,
                                      status, deadline)
             if not owner.latched:
                 if not retain(children, reader, sink):
                     return owner.contain("readback_fault")
+                monitor.progress(owner, supervisor, reader, boot, generation)
                 time.sleep(owned.ext.contain.POLL_MS / 1000)
         return owner.result
     except Exception:

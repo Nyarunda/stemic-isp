@@ -39,7 +39,7 @@ UNIT_PROPERTIES = {
     "Delegate": "no", "KillMode": "control-group", "Type": "exec",
     "ControlGroup": ext.CGROUP_RELATIVE, "ActiveState": "active",
     "FragmentPath": "/etc/systemd/system/" + UNIT, "DropInPaths": "",
-    "UnitFileState": "static",
+    "UnitFileState": "static", "NeedDaemonReload": "no",
 }
 
 
