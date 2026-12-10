@@ -356,6 +356,7 @@ class OwnedChildren:
         gate()
         self.check_owner()
         require(self.accounting.sealed, "admission_not_sealed")
+        from owned_witness_3a import TRACE_ROLES
         deadline = time.monotonic_ns() + REAP_NS
         for role, record in list(self.accounting.children.items()):
             try:
