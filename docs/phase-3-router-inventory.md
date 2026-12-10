@@ -4,7 +4,7 @@ This increment adds migration 0012, tenant-scoped router registration,
 metadata editing, replacement of connection details/credentials, and
 retirement, with a Vue inventory screen. **There is no network I/O.**
 Registration does not assert that a router is reachable, authenticate to
-it, inspect it or change it. The UI displays Not tested.
+it, inspect it or change it. The UI first displayed Not tested; it now shows the latest stored health reading (read-only, never a live connection).
 
 ## Access and data
 

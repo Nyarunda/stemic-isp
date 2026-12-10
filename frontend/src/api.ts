@@ -150,6 +150,21 @@ export interface RouterInventory {
   updated_at: string
 }
 
+export type RouterHealthStatus =
+  | 'unknown' | 'stale' | 'unreachable' | 'degraded'
+  | 'authentication_failed' | 'tls_failed' | 'healthy'
+
+/** Read-only: the latest stored observation, never a live connection. */
+export interface RouterHealth {
+  mock_only: boolean
+  healthy: boolean
+  fresh: boolean
+  complete: boolean
+  status: RouterHealthStatus
+  polling_slowed: boolean
+  polling_slow_reason: string | null
+}
+
 // ----- billing (Phase 6B) -----
 export interface BillingSettings {
   invoice_lead_days: number; max_prepaid_periods: number; finance_adjust_limit_minor: number
