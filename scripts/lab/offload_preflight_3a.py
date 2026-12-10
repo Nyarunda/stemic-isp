@@ -125,6 +125,18 @@ def verify_reviewed_tools(a):
     require(observe_versions(a) == expected, "reviewed_tool_version_mismatch")
 
 
+def validate_active_fields(a):
+    seed = tool_seed(a)["inventory_tools"]
+    manifest = collector.validate_tool_manifest(a)
+    require(all(a.get(flag) is True for flag in
+                ("inventory_tools_reviewed", "inventory_binary_provenance_reviewed",
+                 "inventory_offloads_reviewed", "offload_preparation_reviewed"))
+            and a.get("offload_preparation_commands_completed") is True
+            and all(manifest[path]["sha256"] == seed[path]["sha256"] for path in seed),
+            "offload_preflight_not_reviewed")
+    collector.validate_offload_manifest(a)
+
+
 def feature_command(candidate, pin, iface, feature, observed):
     """At most one fixed disable operation, never target loopback/host.
 
