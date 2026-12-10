@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
-import { api, formatTime, type RouterInventory } from '../api'
+import { api, formatTime, type RouterHealth, type RouterHealthStatus, type RouterInventory } from '../api'
 import { can, session } from '../session'
 
 const rows = ref<RouterInventory[]>([])
@@ -15,9 +15,49 @@ const metadata = reactive({ name: '', site: '' })
 const connection = reactive({
   management_ip: '', api_port: 8729, tls_fingerprint: '', username: '', password: '',
 })
+const health = reactive<Record<string, RouterHealth | 'error'>>({})
+const HEALTH_LABEL: Record<RouterHealthStatus, { text: string; tone: string }> = {
+  healthy: { text: 'Healthy', tone: 'badge-success' },
+  degraded: { text: 'Degraded', tone: 'badge-warning' },
+  stale: { text: 'Out of date', tone: 'badge-warning' },
+  unreachable: { text: 'Unreachable', tone: 'badge-destructive' },
+  authentication_failed: { text: 'Login rejected', tone: 'badge-destructive' },
+  tls_failed: { text: 'Certificate mismatch', tone: 'badge-destructive' },
+  unknown: { text: 'No data yet', tone: 'badge-outline' },
+}
 const canManage = computed(() => can('routers.manage'))
 const canCredentials = computed(() => canManage.value && can('routers.credentials'))
 let generation = 0
+
+// Reads only the stored observation for each active router, a few at a time.
+// It never contacts a router, and a failure shows as "Health unavailable".
+async function loadHealth(list: RouterInventory[], current: number) {
+  const queue = list.filter((row) => !row.retired_at && !(row.id in health))
+  async function worker() {
+    for (let row = queue.shift(); row; row = queue.shift()) {
+      let value: RouterHealth | 'error'
+      try {
+        value = await api<RouterHealth>('GET', '/routers/' + row.id + '/health')
+      } catch {
+        value = 'error'
+      }
+      if (generation !== current) return
+      health[row.id] = value
+    }
+  }
+  await Promise.all([worker(), worker(), worker(), worker()])
+}
+function healthView(row: RouterInventory): { text: string; tone: string; note: string } {
+  if (row.retired_at) return { text: 'Retired', tone: 'badge-outline', note: '' }
+  const value = health[row.id]
+  if (value === undefined) return { text: 'Checking…', tone: 'badge-outline', note: '' }
+  if (value === 'error') return { text: 'Health unavailable', tone: 'badge-outline', note: '' }
+  const label = HEALTH_LABEL[value.status] ?? HEALTH_LABEL.unknown
+  const notes: string[] = []
+  if (value.mock_only) notes.push('Test data only; no live router is being read yet.')
+  if (value.polling_slowed) notes.push('Checks are slowed' + (value.polling_slow_reason ? ': ' + value.polling_slow_reason : '.'))
+  return { ...label, note: notes.join(' ') }
+}
 
 function clearForm() {
   mode.value = null
@@ -34,6 +74,7 @@ async function load(append = false) {
   if (!append) {
     rows.value = []
     next.value = null
+    for (const key of Object.keys(health)) delete health[key]
   }
   try {
     const query = append && next.value ? '&after=' + encodeURIComponent(next.value) : ''
@@ -41,6 +82,7 @@ async function load(append = false) {
     if (generation !== current) return
     rows.value = append ? [...rows.value, ...result] : result
     next.value = result.length === 50 ? result[result.length - 1]!.id : null
+    void loadHealth(result, current)
   } catch (e) {
     if (generation === current) error.value = e instanceof Error ? e.message : String(e)
   } finally {
@@ -115,7 +157,7 @@ onUnmounted(() => { generation++; clearForm() })
     <div class="page-header">
       <div>
         <h1>Router inventory</h1>
-        <p class="description">Register MikroTik management endpoints and encrypted credentials. Connectivity and monitoring are not enabled yet.</p>
+        <p class="description">Register MikroTik management endpoints and encrypted credentials. The connection column shows the latest stored health reading. Nothing here connects to a router or changes one.</p>
       </div>
       <button v-if="canCredentials" class="btn" type="button" :disabled="busy" @click="openForm('register')">Register router</button>
     </div>
@@ -154,12 +196,15 @@ onUnmounted(() => { generation++; clearForm() })
       </div>
       <div class="table-wrap">
         <table>
-          <thead><tr><th>Router</th><th>Management address</th><th>Connection</th><th>Updated</th><th v-if="canManage">Actions</th></tr></thead>
+          <thead><tr><th>Router</th><th>Management address</th><th>Health</th><th>Updated</th><th v-if="canManage">Actions</th></tr></thead>
           <tbody>
             <tr v-for="row in rows" :key="row.id">
               <td><div class="cell-primary">{{ row.name }}</div><div class="cell-secondary">{{ row.site || 'No site' }}</div></td>
               <td class="mono">{{ row.management_ip }}:{{ row.api_port }}</td>
-              <td><span class="badge badge-outline">{{ row.retired_at ? 'Retired' : 'Not tested' }}</span></td>
+              <td>
+                <span class="badge" :class="healthView(row).tone">{{ healthView(row).text }}</span>
+                <div v-if="healthView(row).note" class="cell-secondary">{{ healthView(row).note }}</div>
+              </td>
               <td>{{ formatTime(row.updated_at) }}</td>
               <td v-if="canManage">
                 <div v-if="!row.retired_at" class="actions">
