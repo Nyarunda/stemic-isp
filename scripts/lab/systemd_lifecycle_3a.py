@@ -324,7 +324,7 @@ def owner_service():
 
 def main(role):
     gate()
-    require(role in ("anchor", "arm", "close-only"), "invalid_service_role")
+    require(role in ("anchor", "arm", "close-only", "owner"), "invalid_service_role")
     return {"anchor": anchor, "arm": arm, "close-only": close_only,
             "owner": owner_service}[role]()
 
