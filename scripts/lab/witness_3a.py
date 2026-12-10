@@ -264,12 +264,19 @@ def ipv6_noise_hint(plan, namespace, index, address, data):
             or namespace != plan["namespace"] or index != plan["ifindex"]
             or address[0] != plan["ifname"] or address[1] != ETHERTYPES[6]
             or not isinstance(data, bytes) or len(data) < 48
-            or data[0] >> 4 != 6 or data[6] != socket.IPPROTO_ICMPV6
+            or data[0] >> 4 != 6
             or struct.unpack_from("!H", data, 4)[0] + 40 != len(data)):
         return False
-    # MLD and neighbour/router discovery classes only. This is a hint,
-    # not an acceptance rule, checksum or protocol validation.
-    return data[40] in (130, 131, 132, 133, 134, 135, 136, 137, 143)
+    # One bounded Hop-by-Hop header for MLD (not a general extension
+    # walker). The label is diagnostic, never an acceptance exception.
+    offset = 40
+    if data[6] == 0:
+        size = (data[41] + 1) * 8
+        if data[40] != socket.IPPROTO_ICMPV6 or size > 64 or offset + size + 8 > len(data):
+            return False
+        offset += size
+        return data[offset] in (130, 131, 132, 143)
+    return data[6] == socket.IPPROTO_ICMPV6 and data[offset] in (133, 134, 135, 136, 137)
 
 
 def receive_ingress(a, case, phase, nonce, packet_socket, check_context, ready):
