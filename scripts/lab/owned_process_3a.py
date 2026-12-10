@@ -18,8 +18,13 @@ import readback_stream_3a as stream
 
 EXECUTION_READY = False
 ROLES = ("supervisor", "reader")
+INVENTORY_ROLES = tuple("inventory:" + pin for pin in
+                        ("resource.net", "left.net", "right.net",
+                         "control-left.net", "control-right.net"))
+ADMISSION_ROLES = ROLES + INVENTORY_ROLES
 OPERATIONS = frozenset(("supervisor_start", "reader_start", "close_peers",
-                        "terminate_group", "retain_readback", "reap_children"))
+                        "terminate_group", "retain_readback", "reap_children", "inventory_collect"))
+OPERATIONS |= frozenset(role + "_start" for role in INVENTORY_ROLES)
 MAX_OPERATIONS = 32
 REAP_NS = 2_000_000_000
 
@@ -109,7 +114,7 @@ class Accounting:
     def begin(self, kind):
         require(kind in OPERATIONS and len(self.active) < MAX_OPERATIONS,
                 "invalid_operation")
-        require(kind not in ("supervisor_start", "reader_start")
+        require(kind not in {role + "_start" for role in ADMISSION_ROLES}
                 or not (self.sealed or self.uncertain), "admission_sealed")
         token = self.next_token
         self.next_token += 1
@@ -128,7 +133,7 @@ class Accounting:
             self.fail()
 
     def claim_role(self, role):
-        require(not self.sealed and not self.uncertain and role in ROLES
+        require(not self.sealed and not self.uncertain and role in ADMISSION_ROLES
                 and role not in self.used_roles, "child_admission_refused")
         self.used_roles.add(role)
 
@@ -138,7 +143,10 @@ class Accounting:
 
 
 def fixed_plan(role):
-    require(role in ROLES, "invalid_child_role")
+    require(role in ADMISSION_ROLES, "invalid_child_role")
+    if role in INVENTORY_ROLES:
+        return (launcher.PYTHON, "-E", "-s", "-B",
+                str(launcher.INSTALL / "inventory_collector_3a.py"), role.split(":", 1)[1])
     if role == "supervisor":
         return (launcher.PYTHON, "-E", "-s", "-B",
                 str(launcher.INSTALL / "contain_3a.py"))
@@ -172,6 +180,11 @@ class OwnedChildren:
         gate()
         self.check_owner()
         ext.contain.context(self.approval)
+        if role in INVENTORY_ROLES:
+            import inventory_collector_3a as collector
+            collector.gate()
+            require(self.approval.get("inventory_collector_reviewed") is True,
+                    "inventory_not_approved")
         self.accounting.claim_role(role)
         token = self.accounting.begin(role + "_start")
         descriptors = []

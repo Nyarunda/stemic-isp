@@ -147,6 +147,7 @@ INSTALL_MODULES = (
     ("evidence_retention_3a.py", "evidence_retention_sha256"),
     ("systemd_lifecycle_3a.py", "systemd_lifecycle_sha256"),
     ("network_readback_3a.py", "network_readback_sha256"),
+    ("inventory_collector_3a.py", "inventory_collector_sha256"),
 )
 
 
@@ -472,8 +473,40 @@ def actuator_sandbox_spec():
     return rules
 
 
+def inventory_sandbox_spec():
+    """Trusted fixed read-only tool runner, zero caps, scoped namespace.
+
+    Seccomp cannot enforce exec paths or netlink message contents.
+    No packet/raw IP socket, ptrace, namespace switch or privilege gain.
+    Process creation is limited to ordinary subprocess implementation
+    forms; exact ABI and tool compatibility must be tested.
+    """
+    rules = [(name, cmps) for name, cmps in actuator_sandbox_spec()
+             if name != "socket"]
+    for name in ("execve", "pipe2", "dup2", "dup3", "wait4", "vfork",
+                 "fork", "recvfrom", "sendmsg", "close_range"):
+        rules.append((name, ()))
+    # Only ordinary child-process flags; no new namespace or thread.
+    for flags in (17, 0x4111):
+        rules.append(("clone", ((0, 4, flags, 0),)))
+    for request in (0x8946, 0x8933, 0x541b, 0x5401):
+        rules.append(("ioctl", ((1, 4, request, 0),)))
+    for kind in (socket.SOCK_RAW, socket.SOCK_DGRAM):
+        for flags in (0, socket.SOCK_CLOEXEC, socket.SOCK_NONBLOCK,
+                      socket.SOCK_CLOEXEC | socket.SOCK_NONBLOCK):
+            for protocol in (0, 16):
+                rules.append(("socket", ((0, 4, socket.AF_NETLINK, 0),
+                                         (1, 4, kind | flags, 0),
+                                         (2, 4, protocol, 0))))
+    # Legacy ethtool may require an ordinary datagram ioctl socket.
+    rules.append(("socket", ((0, 4, socket.AF_INET, 0),
+                             (1, 4, socket.SOCK_DGRAM | socket.SOCK_CLOEXEC, 0),
+                             (2, 4, 0, 0))))
+    return rules
+
+
 def install_sandbox(profile="worker"):
-    require(profile in ("worker", "probe", "actuator"), "unknown_sandbox_profile")
+    require(profile in ("worker", "probe", "actuator", "inventory"), "unknown_sandbox_profile")
     sec = C.CDLL("libseccomp.so.2", use_errno=True)
     sec.seccomp_init.argtypes = [C.c_uint32]
     sec.seccomp_init.restype = C.c_void_p
@@ -490,7 +523,10 @@ def install_sandbox(profile="worker"):
     require(bool(ctx), "seccomp_init_failed")
     try:
         rules = [(name, 0x00050000 | error, cmps) for name, error, cmps in sandbox_spec()] if profile == "worker" else [(name, 0x7FFF0000, cmps) for name, cmps in
-                 (probe_sandbox_spec() if profile == "probe" else actuator_sandbox_spec())]
+                 (probe_sandbox_spec() if profile == "probe" else
+                  inventory_sandbox_spec() if profile == "inventory" else actuator_sandbox_spec())]
+        if profile == "inventory":
+            rules.append(("clone3", 0x00050000 | errno.ENOSYS, ()))
         for name, action, comparisons in rules:
             number = sec.seccomp_syscall_resolve_name(name.encode("ascii"))
             require(number >= 0, "unknown_seccomp_syscall")
