@@ -172,7 +172,7 @@ def verify_qdisc(pin, value):
     require(seen == net.LINK_NAMES[pin], "missing_fixture_qdisc")
 
 
-def parse_offload(iface, raw):
+def parse_feature_map(iface, raw):
     require(isinstance(raw, str) and len(raw) <= MAX_TOOL_BYTES,
             "invalid_offload_readback")
     lines = raw.splitlines()
@@ -182,7 +182,17 @@ def parse_offload(iface, raw):
         match = re.fullmatch(r"\s*([a-z0-9-]+): (on|off)( \[fixed\])?", line)
         require(match is not None and match[1] not in features, "invalid_offload_feature")
         features[match[1]] = match[2] + (match[3] or "")
-    require(OFF_REQUIRED <= set(features), "missing_offload_features")
+    require(OFF_REQUIRED <= set(features) and len(features) <= 128,
+            "missing_or_excess_offload_features")
+    return features
+
+
+def require_safe_features(iface, features):
+    require(isinstance(features, dict) and OFF_REQUIRED <= set(features)
+            and len(features) <= 128
+            and all(isinstance(k, str) and re.fullmatch(r"[a-z0-9-]{1,96}", k)
+                    and v in ("on", "off", "on [fixed]", "off [fixed]")
+                    for k, v in features.items()), "invalid_feature_map")
     # Loopback is independently required down and has immutable features.
     # Its entire reviewed feature map must still match exactly.
     if iface != "lo":
@@ -192,6 +202,22 @@ def parse_offload(iface, raw):
     return features
 
 
+def parse_offload(iface, raw):
+    return require_safe_features(iface, parse_feature_map(iface, raw))
+
+
+def validate_offload_manifest(a):
+    expected = a.get("inventory_offloads")
+    require(isinstance(expected, dict) and set(expected) == set(net.LINK_NAMES),
+            "missing_reviewed_offload_inventory")
+    for pin, interfaces in expected.items():
+        require(isinstance(interfaces, dict) and set(interfaces) == net.LINK_NAMES[pin],
+                "missing_interface_offload")
+        for iface, features in interfaces.items():
+            require_safe_features(iface, features)
+    return expected
+
+
 def verify_traffic(a, pin, qdisc, filters, offload):
     verify_qdisc(pin, qdisc)
     interfaces = net.LINK_NAMES[pin]
@@ -199,9 +225,7 @@ def verify_traffic(a, pin, qdisc, filters, offload):
             and all(set(v) == {"root", "ingress", "egress"}
                     and all(v[k] == [] for k in v) for v in filters.values()),
             "unexpected_fixture_filter")
-    expected = a.get("inventory_offloads")
-    require(isinstance(expected, dict) and set(expected) == set(net.LINK_NAMES),
-            "missing_reviewed_offload_inventory")
+    expected = validate_offload_manifest(a)
     require(set(offload) == set(expected[pin]) == interfaces,
             "missing_interface_offload")
     for iface, raw in offload.items():
@@ -258,6 +282,10 @@ def collect(pin):
             and a["lifecycle_generation"] > 0, "inventory_not_approved")
     require(Path(__file__).resolve() == launcher.INSTALL / "inventory_collector_3a.py",
             "wrong_inventory_collector_location")
+    require(a.get("inventory_tools_reviewed") is True
+            and a.get("inventory_offloads_reviewed") is True,
+            "preflight_fields_not_reviewed")
+    validate_offload_manifest(a)
     verify_tool_files(a)
     identity = expected_identity(a, pin)
     lib = launcher.libc()
