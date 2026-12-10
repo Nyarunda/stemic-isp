@@ -82,7 +82,7 @@ class HandoffLedger:
                         "handoff_binding_or_order_mismatch")
             raw = canonical(frame)
             expected = hmac.digest(self.keys[PARTIES[self.sequence]],
-                                   b"stemic-3a-handoff-v1\\x00" + raw, "sha256")
+                                   b"stemic-3a-handoff-v1\x00" + raw, "sha256")
             lab.require(type(tag) is bytes and len(tag) == 32
                         and hmac.compare_digest(tag, expected), "handoff_authentication_failed")
             self.previous = hashlib.sha256(raw + tag).hexdigest()
