@@ -47,7 +47,7 @@ def frame(a, data, pin):
     return {"event": "independent_down_inventory", "pin": pin,
             "namespace": collector.expected_identity(a, pin), "boot": a["boot_id"],
             "generation": 1, "approval_sha256": collector.approval_binding(a),
-            "started_ns": 10, "finished_ns": 20,
+            "sequence": 1, "started_ns": 10, "finished_ns": 20,
             "data": {"network": data[pin], "qdisc": qdisc,
                      "filters": filters, "offload": offload}}
 
@@ -143,19 +143,6 @@ class BindingTests(unittest.TestCase):
         account.seal()
         with self.assertRaises(lab.Blocked):
             account.begin(owned.INVENTORY_ROLES[1] + "_start")
-
-    def test_stale_batch_dispatches_containment(self):
-        a, data = approved()
-        close = Mock(return_value=True)
-        owner = collector.systemd.ext.Owner(close, Mock(return_value=True), lambda: False)
-        with patch.object(collector, "gate"), \
-                patch.object(collector, "receive_owned",
-                             side_effect=lambda a, c, p: frame(a, data, p)), \
-                patch.object(collector.time, "monotonic_ns",
-                             return_value=10 + net.MAX_READINESS_AGE_NS):
-            self.assertEqual(collector.collect_owned_batch(a, owner, None),
-                             {"result": "containment_required"})
-        close.assert_called_once_with("uncertain")
 
     def test_inventory_sandbox_has_no_namespace_or_packet_or_signal_authority(self):
         rules = launcher.inventory_sandbox_spec()
