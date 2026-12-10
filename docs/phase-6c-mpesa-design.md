@@ -172,16 +172,41 @@ two matches, closed customer; same receipt to two orders (must fail); two
 simultaneous callbacks for one receipt (one credit); kill switch on;
 tenant isolation; secrets never in responses or logs.
 
-## Open decisions for the owner
+## Owner decisions (recorded 2026-12-10)
 
-1. Does OxyWiFi already have a Paybill or Till and an approved Daraja app?
-2. Paybill or Till (Till customers cannot use an account number, so C2B
-   matching would rely on phone number)?
-3. Statement source for reconciliation: staff upload first, API later?
-4. Late payments: wallet credit by default (proposed) or hold for staff?
-5. Amount cap for the pilot period.
-6. Whether hotspot receipts should also appear in the payments list for one
-   reconciliation view (audit finding 11).
+1. **Accounts:** OxyWiFi already has a Paybill or Till and a Daraja app.
+   Whether the Daraja app is approved for production use is still to be
+   confirmed with its go-live evidence before any production step.
+2. **Both Paybill and Till.** The settings hold a shortcode type per
+   shortcode, and an ISP may have more than one. Matching differs by type:
+   - Paybill: match by account number (bill reference) to a customer.
+   - Till (buy goods): there is no account number, so match by the payer's
+     phone number to exactly one open customer; otherwise `unmatched`. STK Push
+     for a Till uses the buy-goods transaction type, not the paybill one.
+   The phone as received is a masked identifier in the payload, so a phone match
+   is only used when the payload carries a usable number; if not, the receipt is
+   `unmatched` and staff assign it. Confirm against Safaricom's docs at build.
+3. **Reconciliation: both.** Staff statement upload ships first (rollout step
+   5); an API-based statement fetch follows as a later slice where Safaricom
+   offers it for that ISP. Both feed the same comparison.
+4. **Late payments: wallet credit by default** when the phone matches exactly
+   one customer, otherwise held for staff, as proposed.
+5. **Amount cap: no Stemic-imposed cap.** Safaricom's own per-transaction and
+   daily limits still apply. Each ISP keeps an optional owner-set cap and a
+   global kill switch, left empty by default; the owner may set one for the
+   first live weeks.
+6. **Hotspot receipts in the payments list: yes, as one unified view.**
+   `mpesa_receipts` is the single list of money received. The payments page
+   gains a source filter (subscription payment, top-up, hotspot sale, unmatched)
+   reading that table. A hotspot sale does **not** get a wallet payment row,
+   because it has no customer wallet and would otherwise be credited twice. Its
+   receipt links to the order and the existing journal entry.
+
+## Still open
+
+1. Production approval of the Daraja app (evidence of go-live status).
+2. Confirm `PORTAL_MOCK_PAYMENTS` is off on `stemic-prod` (audit finding 17).
+3. The owner's first-weeks cap, if any, once the pilot is scheduled.
 
 ## Not decided here
 
