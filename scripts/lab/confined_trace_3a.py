@@ -79,7 +79,7 @@ class OwnerDeadline:
     A future external watchdog must cover a wedged owner or blocked
     native code; Python signal delivery alone does not prove that bound.
     """
-    def __init__(self, on_expiry):
+    def __init__(self):
         gate()
         require_phase_handoff()
         require_kernel_confinement()
@@ -88,7 +88,6 @@ class OwnerDeadline:
                     and signal.getsignal(signal.SIGALRM) == signal.SIG_DFL
                     and signal.getitimer(signal.ITIMER_REAL) == (0.0, 0.0),
                     "trace_timer_not_exclusive")
-        self.on_expiry = on_expiry
         self.closed = False
         self.deadline = None
         signal.signal(signal.SIGALRM, self._expire)
@@ -136,10 +135,13 @@ def run_with_owner_deadline(transport, operation):
     transport._check_owner()
     timer = None
     try:
-        timer = OwnerDeadline(None)
+        timer = OwnerDeadline()
         timer.arm(transport.ledger.deadline_ns())
         return operation(timer)
-    except TraceDeadlineExpired:
+    except BaseException:
+        # Disarm before cleanup; a second alarm must not interrupt containment.
+        if timer is not None:
+            timer.close()
         transport._mark_failed()
         return transport.owner.contain("uncertain")
     finally:
@@ -412,6 +414,19 @@ class OwnedTracePipes:
             self.owner.contain("uncertain")
             raise
 
+    def run_until_complete(self, owner_tick):
+        """Bounded owner-loop candidate; timer also interrupts idle waits."""
+        def operation(timer):
+            while True:
+                status = self.poll_once()
+                if status != "trace_transport_pending_not_permission":
+                    return status
+                timer.arm(self.ledger.deadline_ns())
+                if owner_tick() is not True:
+                    raise lab.Blocked("trace_owner_tick_failed")
+                time.sleep(0.01)
+        return run_with_owner_deadline(self, operation)
+
     def _record_check(self):
         self._check_owner()
         lab.require(self.record is not None
@@ -545,6 +560,9 @@ class OwnedTracePipes:
                 if self.eof == set(CHANNELS):
                     return self._finish()
             return "trace_transport_pending_not_permission"
+        except TraceDeadlineExpired:
+            # The outer deadline boundary disarms before containment.
+            raise
         except BaseException:
             self._mark_failed()
             self.owner.contain("uncertain")
