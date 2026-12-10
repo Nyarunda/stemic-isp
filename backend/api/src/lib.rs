@@ -15,6 +15,7 @@ pub mod journal;
 pub mod middleware;
 pub mod mpesa_c2b;
 pub mod mpesa_receipts;
+pub mod mpesa_status;
 pub mod outbox;
 pub mod router_manager;
 pub mod routes;

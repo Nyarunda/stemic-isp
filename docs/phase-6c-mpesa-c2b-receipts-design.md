@@ -15,8 +15,8 @@ proposed further down, which is kept as the original proposal only:
   (deduplicated), permission `payments.verify` (owner only), `alert_phone` on
   `mpesa_settings`, and the `mpesa_alert` SMS kind (one text per kind and
   receipt per hour).
-- **Not built (0037B part 2):** Register URL, the Transaction Status client and
-  result callback, and production activation. There is no
+- **Not built:** Register URL, a real outbound transport, and production
+  activation. There is no
   `mpesa_callback_tokens` table: callback tokens live in the sealed secrets
   store (see below). The status path takes an
   already parsed result, and tests use synthetic fixtures.
@@ -46,10 +46,29 @@ proposed further down, which is kept as the original proposal only:
   UTC+3 assumption (informational only, never used for matching); the
   acknowledgement body; and whether Safaricom retries on a non-2xx answer. Fix
   only that module and its unit tests if anything differs.
-- **Still to build (0037B part 2):** Register URL, the Transaction Status
-  request and its result callback (which is what moves a receipt from
-  `pending` to `verified`), and production activation. Until then production
-  receipts stay pending and need a person with `payments.verify` and evidence.
+- **Status verification (0037B part 2, migration 0038, schema 38):** table
+  `mpesa_status_requests`, one row per Transaction Status question, with a
+  random single-use id. The answer comes back on
+  `POST /api/public/pay-callbacks/{tenant}/{token}/status/{request_id}`, so the
+  receipt an answer belongs to is decided by us, not by anything Safaricom
+  echoes. It is gated like the confirmation route (token; production also needs
+  an allow-listed address), must match the environment of the question, answers
+  once and goes stale after 24 hours, and verifies a receipt only through
+  `apply_status_result` (all five facts agree). A refusal, or any disagreement,
+  fails the receipt; an unreadable answer changes nothing and the question
+  expires after an hour. A receipt is asked about at most 5 times, 5 minutes
+  apart, then the owner is alerted and a person can still verify it by hand.
+- **No outbound client in this build.** The backend has no HTTP client and
+  adding one is a separate dependency decision (new crate, `Cargo.lock`). The
+  worker therefore runs against `NotWired`: it asks nothing and nothing is ever
+  sent to Safaricom. Receipts stay pending until a person with
+  `payments.verify` checks them with evidence. A real transport implements
+  `mpesa_status::DarajaTransport` (load the stored credentials, obtain a token,
+  send `contract::status_request_body` with the `ResultURL` set to the status
+  callback address above), plus Register URL, which is also not built. The
+  status result format (`ResultCode`, and `ReceiptNo`, `Amount`, `ShortCode`
+  parameters) is a UNVERIFIED guess in `mpesa_status::contract`: if it is wrong,
+  receipts fail to verify, they are never verified wrongly.
 - **Staff screen:** `/mpesa` in the app (receipts, filters, verification
   evidence, conflicts, reconciliation, manual assignment, history).
 
