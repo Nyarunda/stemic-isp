@@ -1,6 +1,7 @@
 import copy
 import json
 import os
+import signal
 import time
 import unittest
 from types import SimpleNamespace
@@ -29,6 +30,67 @@ class TraceTests(unittest.TestCase):
 
     def ready(self, ledger):
         ledger.ready(self.frame(ledger), 11)
+
+
+    def test_real_pidfd_type_and_identity(self):
+        fd = os.pidfd_open(os.getpid())
+        try:
+            self.assertEqual(trace.verify_pidfd(fd, os.getpid()), lab.identity(os.fstat(fd)))
+            with self.assertRaises(lab.Blocked):
+                trace.verify_pidfd(fd, os.getpid() + 1)
+        finally:
+            os.close(fd)
+        r, w = os.pipe2(os.O_CLOEXEC)
+        try:
+            with self.assertRaisesRegex(lab.Blocked, "wrong_trace_pidfd_type"):
+                trace.verify_pidfd(r, os.getpid())
+        finally:
+            os.close(r)
+            os.close(w)
+
+    def test_deadline_without_stream_activity(self):
+        _, ledger = self.ledger()
+        self.assertEqual(ledger.deadline_ns(), 10 + trace.STARTUP_NS)
+        self.ready(ledger)
+        self.assertEqual(ledger.deadline_ns(), 11 + trace.evidence.MAX_CASE_NS)
+        ledger.feed(b"x", 12)
+        ledger.end(13)
+        self.assertEqual(ledger.deadline_ns(), 13 + trace.EXIT_NS)
+
+
+    def test_isolation_snapshot_is_never_authority(self):
+        sample = {
+            "host_pid_ns": [1, 1], "trace_pid_ns": [1, 2],
+            "host_mount_ns": [1, 3], "trace_mount_ns": [1, 4],
+            "procfs_pid_ns": [1, 2], "trace_writer": [2, 1],
+            "sender_writer": [2, 2],
+            "tasks": {role: {"pid": pid, "parent": parent, "caps": [0]*5,
+                             "no_new_privs": True, "seccomp": 2}
+                      for role, pid, parent in (("init", 1, 0), ("tracer", 2, 1),
+                                                ("sender", 3, 2))},
+            "fds": {"init": [], "tracer": [{"channel": "trace",
+                     "identity": [2, 1], "mode": "write"}],
+                    "sender": [{"channel": "sender",
+                     "identity": [2, 2], "mode": "write"}]},
+        }
+        self.assertEqual(trace.review_isolation_snapshot(sample),
+                         "offline_isolation_snapshot_not_kernel_proof")
+        for mutate in (
+            lambda a: a.update(trace_pid_ns=a["host_pid_ns"]),
+            lambda a: a.update(procfs_pid_ns=a["host_pid_ns"]),
+            lambda a: a["tasks"]["sender"].update(parent=1),
+            lambda a: a["tasks"]["sender"].update(caps=[1,0,0,0,0]),
+            lambda a: a["fds"]["sender"].append(a["fds"]["tracer"][0]),
+            lambda a: a["fds"]["sender"][0].update(identity=a["trace_writer"]),
+        ):
+            altered = copy.deepcopy(sample)
+            mutate(altered)
+            with self.assertRaises(lab.Blocked):
+                trace.review_isolation_snapshot(altered)
+        with self.assertRaises(lab.Blocked):
+            trace.require_kernel_confinement()
+        with self.assertRaises(lab.Blocked):
+            trace.require_exclusive_writer()
 
     def test_roles_and_refusal(self):
         self.assertEqual(len(trace.TRACE_ROLES), 4)
@@ -166,9 +228,12 @@ class OwnedTraceTransportTests(unittest.TestCase):
             except OSError:
                 pass
 
+    def mock_writer(self):
+        return patch.object(trace, "require_exclusive_writer")
+
     def prepare(self):
         with patch.object(trace, "gate"), patch.object(trace, "require_phase_handoff"), \
-                patch.object(trace, "require_kernel_confinement"):
+                patch.object(trace, "require_kernel_confinement"), self.mock_writer():
             self.transport = trace.OwnedTracePipes(self.children, self.case, self.nonce)
         return self.transport
 
@@ -185,6 +250,43 @@ class OwnedTraceTransportTests(unittest.TestCase):
                 self.children.prepare_trace(self.case, self.nonce)
             pipe.assert_not_called()
         self.assertEqual(self.children.accounting.state(), ("open", 0, 0))
+
+
+    def test_exclusive_writer_refuses_before_pipes(self):
+        with patch.object(trace, "gate"), patch.object(trace, "require_phase_handoff"), \
+                patch.object(trace, "require_kernel_confinement"), patch.object(trace.os, "pipe2") as pipe:
+            with self.assertRaisesRegex(lab.Blocked, "trace_exclusive_writer_not_proven"):
+                trace.OwnedTracePipes(self.children, self.case, self.nonce)
+            pipe.assert_not_called()
+
+    def test_timer_fault_without_polling(self):
+        t = self.prepare()
+        t.ledger = Mock()
+        t.ledger.deadline_ns.return_value = time.monotonic_ns() + 30_000_000
+        def blocked_operation(timer):
+            time.sleep(2)
+            self.fail("timer did not interrupt the idle operation")
+        with patch.object(trace, "gate"), patch.object(trace, "require_phase_handoff"), \
+                patch.object(trace, "require_kernel_confinement"), self.mock_writer(), \
+                patch.object(t, "poll_once") as poll:
+            result = trace.run_with_owner_deadline(t, blocked_operation)
+        self.assertEqual(result, "isolation_unverified_console_required")
+        poll.assert_not_called()
+        self.assertTrue(self.children.accounting.uncertain)
+        self.close_peers.assert_called_once_with("uncertain")
+        self.terminate_group.assert_called_once()
+        self.assertEqual(signal.getitimer(signal.ITIMER_REAL), (0.0, 0.0))
+        self.assertEqual(signal.getsignal(signal.SIGALRM), signal.SIG_DFL)
+
+    def test_timer_refuses_existing_handler(self):
+        old = signal.signal(signal.SIGALRM, lambda *args: None)
+        try:
+            with patch.object(trace, "gate"), patch.object(trace, "require_phase_handoff"), \
+                    patch.object(trace, "require_kernel_confinement"), self.mock_writer():
+                with self.assertRaisesRegex(lab.Blocked, "trace_timer_not_exclusive"):
+                    trace.OwnerDeadline()
+        finally:
+            signal.signal(signal.SIGALRM, old)
 
     def test_shared_role_nonce_and_window_reservations(self):
         a = self.children.accounting
@@ -232,7 +334,7 @@ class OwnedTraceTransportTests(unittest.TestCase):
     def test_partial_pipe_allocation_failure_closes_and_contains(self):
         first = os.pipe2(os.O_CLOEXEC)
         with patch.object(trace, "gate"), patch.object(trace, "require_phase_handoff"), \
-                patch.object(trace, "require_kernel_confinement"), patch.object(
+                patch.object(trace, "require_kernel_confinement"), self.mock_writer(), patch.object(
                     trace.os, "pipe2", side_effect=[first, OSError("synthetic failure")]):
             with self.assertRaises(OSError):
                 trace.OwnedTracePipes(self.children, self.case, self.nonce)
@@ -257,7 +359,8 @@ class OwnedTraceTransportTests(unittest.TestCase):
                   "trace_nonce": self.nonce, "trace_transport": t}
         self.children.accounting.children[t.role] = record
         with patch.object(trace, "gate"), patch.object(trace, "require_phase_handoff"), \
-                patch.object(trace, "require_kernel_confinement"):
+                patch.object(trace, "require_kernel_confinement"), self.mock_writer(), patch.object(
+                    trace, "verify_pidfd", side_effect=lambda fd, pid, **kw: lab.identity(os.fstat(fd))):
             t.bind_child()
         return t, record, writers, notify
 
@@ -279,8 +382,9 @@ class OwnedTraceTransportTests(unittest.TestCase):
 
     def poll(self, t, status):
         with patch.object(trace, "gate"), patch.object(trace, "require_phase_handoff"), \
-                patch.object(trace, "require_kernel_confinement"), patch.object(
-                    trace.os, "waitid", return_value=status) as wait:
+                patch.object(trace, "require_kernel_confinement"), self.mock_writer(), patch.object(
+                    trace, "verify_pidfd", side_effect=lambda fd, pid, **kw: lab.identity(os.fstat(fd))), \
+                patch.object(trace.os, "waitid", return_value=status) as wait:
             result = None
             for _ in range(8):
                 result = t.poll_once()
@@ -345,6 +449,32 @@ class OwnedTraceTransportTests(unittest.TestCase):
         self.assertIs(self.children.accounting.trace_transport, t)
         # Do not close a replacement merely because its number matches.
         self.assertEqual(lab.identity(os.fstat(original)), lab.identity(os.fstat(other_r)))
+
+
+    def test_containment_reaps_exact_trace_pidfd(self):
+        t, record, writers, notify = self.bind_synthetic_child()
+        fd = record["pidfd"]
+        self.children.seal()
+        with patch.object(owned, "gate"), patch.object(trace, "verify_pidfd",
+                side_effect=lambda fd, pid, **kw: lab.identity(os.fstat(fd))), \
+                patch.object(owned.os, "waitid", return_value=SimpleNamespace(si_pid=123)) as wait, \
+                patch.object(owned.os, "waitpid") as numeric:
+            self.children.reap()
+        wait.assert_called_once_with(os.P_PIDFD, fd, os.WEXITED | os.WNOHANG)
+        numeric.assert_not_called()
+        self.extra_fds.remove(fd)
+        self.assertTrue(record["reaped"])
+        self.assertNotIn(t.role, self.children.accounting.children)
+
+    def test_containment_rejects_changed_pidfd_identity(self):
+        t, record, writers, notify = self.bind_synthetic_child()
+        self.children.seal()
+        with patch.object(owned, "gate"), patch.object(trace, "verify_pidfd",
+                return_value=[999, 999]), patch.object(owned.os, "waitid") as wait:
+            self.assertFalse(self.children.reap())
+        wait.assert_not_called()
+        self.assertIn(t.role, self.children.accounting.children)
+        self.assertTrue(self.children.accounting.uncertain)
 
     def test_owner_containment_aborts_unstarted_transport(self):
         t = self.prepare()

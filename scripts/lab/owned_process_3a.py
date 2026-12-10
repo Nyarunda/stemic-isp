@@ -356,21 +356,61 @@ class OwnedChildren:
         gate()
         self.check_owner()
         require(self.accounting.sealed, "admission_not_sealed")
+        from owned_witness_3a import TRACE_ROLES
         deadline = time.monotonic_ns() + REAP_NS
         for role, record in list(self.accounting.children.items()):
             try:
-                while not record["reaped"]:
-                    pid, status = os.waitpid(record["pid"], os.WNOHANG)
-                    if pid == record["pid"]:
-                        record["reaped"] = True
-                        break
-                    require(pid == 0 and time.monotonic_ns() < deadline,
-                            "owned_child_reap_timeout")
-                    time.sleep(0.02)
+                if role in TRACE_ROLES:
+                    # Trace children never fall back to numeric-PID waits.
+                    import confined_trace_3a as trace
+                    transport = record.get("trace_transport")
+                    require(transport is self.accounting.trace_transport
+                            and transport is not None
+                            and transport.record is record
+                            and transport.pid == record["pid"]
+                            and not record.get("close_uncertain"),
+                            "trace_reap_unbound")
+                    fd = record["pidfd"]
+                    if fd is not None:
+                        while not record["reaped"]:
+                            require(trace.verify_pidfd(fd, record["pid"])
+                                    == transport.pidfd_identity,
+                                    "trace_reap_identity_changed")
+                            status = os.waitid(os.P_PIDFD, fd, os.WEXITED | os.WNOHANG)
+                            if status is not None:
+                                require(status.si_pid == record["pid"],
+                                        "trace_reap_wrong_child")
+                                record["reaped"] = True
+                                break
+                            require(time.monotonic_ns() < deadline,
+                                    "owned_child_reap_timeout")
+                            time.sleep(0.02)
+                        require(trace.verify_pidfd(fd, record["pid"], reaped=True)
+                                == transport.pidfd_identity,
+                                "trace_reap_close_identity_changed")
+                    require(record["reaped"] and record["pipe"] is None,
+                            "trace_reap_incomplete")
+                else:
+                    while not record["reaped"]:
+                        pid, status = os.waitpid(record["pid"], os.WNOHANG)
+                        if pid == record["pid"]:
+                            record["reaped"] = True
+                            break
+                        require(pid == 0 and time.monotonic_ns() < deadline,
+                                "owned_child_reap_timeout")
+                        time.sleep(0.02)
+                require(not record.get("close_uncertain"), "owned_close_uncertain")
                 for key in ("pidfd", "pipe"):
-                    if record[key] is not None:
-                        os.close(record[key])
+                    fd = record[key]
+                    if fd is not None:
+                        # Relinquish the number before close: an error may
+                        # mean the descriptor was already released.
                         record[key] = None
+                        try:
+                            os.close(fd)
+                        except BaseException:
+                            record["close_uncertain"] = True
+                            raise
                 del self.accounting.children[role]
             except Exception:
                 self.accounting.fail()

@@ -7,7 +7,10 @@ import json
 import os
 import select
 import stat
+import signal
+import threading
 import time
+from pathlib import Path
 
 import closed_only_3a as lab
 import witness_acquisition_3a as acquisition
@@ -35,9 +38,179 @@ def require_kernel_confinement():
     raise lab.Blocked("trace_kernel_confinement_not_implemented")
 
 
+def require_exclusive_writer():
+    raise lab.Blocked("trace_exclusive_writer_not_proven")
+
+
 def admit(*args, **kwargs):
     # No reservation, descriptor acquisition or process creation.
     require_phase_handoff()
+
+
+
+def verify_pidfd(fd, pid, *, reaped=False):
+    """Read-only Linux pidfd identity candidate, not launch authority."""
+    lab.require(lab.integer(fd) and fd > 2 and lab.integer(pid) and pid > 0
+                and type(reaped) is bool and not os.get_inheritable(fd),
+                "invalid_trace_pidfd")
+    lab.require(os.readlink("/proc/self/fd/" + str(fd)) in ("anon_inode:[pidfd]", "anon_inode:pidfd", "pidfd"),
+                "wrong_trace_pidfd_type")
+    with Path("/proc/self/fdinfo/" + str(fd)).open("r", encoding="ascii") as info:
+        raw = info.read(8193)
+    lab.require(len(raw) <= 8192, "trace_pidfd_info_overflow")
+    fields = {}
+    for line in raw.splitlines():
+        key, sep, value = line.partition(":")
+        lab.require(sep == ":" and key not in fields, "invalid_trace_pidfd_info")
+        fields[key] = value.strip()
+    expected = str(-1 if reaped else pid)
+    lab.require(fields.get("Pid") == expected
+                and fields.get("NSpid", "").split()[:1] == [expected],
+                "trace_pidfd_target_mismatch")
+    return lab.identity(os.fstat(fd))
+
+
+
+
+def review_isolation_snapshot(snapshot):
+    """Strict offline shape/consistency check, never a kernel attestation.
+
+    The future launcher must obtain these observations independently from
+    pinned procfs and owner-created handles, not from the tracee.
+    """
+    lab.require(type(snapshot) is dict and set(snapshot) == {
+        "host_pid_ns", "trace_pid_ns", "host_mount_ns", "trace_mount_ns",
+        "procfs_pid_ns", "tasks", "fds", "trace_writer", "sender_writer",
+    }, "invalid_trace_isolation_snapshot")
+    def identity(value):
+        return (type(value) is list and len(value) == 2
+                and all(type(n) is int and n > 0 for n in value))
+    for key in ("host_pid_ns", "trace_pid_ns", "host_mount_ns", "trace_mount_ns",
+                "procfs_pid_ns", "trace_writer", "sender_writer"):
+        lab.require(identity(snapshot[key]), "invalid_trace_isolation_identity")
+    lab.require(snapshot["host_pid_ns"] != snapshot["trace_pid_ns"]
+                and snapshot["host_mount_ns"] != snapshot["trace_mount_ns"]
+                and snapshot["procfs_pid_ns"] == snapshot["trace_pid_ns"]
+                and snapshot["trace_writer"] != snapshot["sender_writer"],
+                "trace_isolation_scope_mismatch")
+    tasks = snapshot["tasks"]
+    lab.require(type(tasks) is dict and set(tasks) == {"init", "tracer", "sender"},
+                "unexpected_trace_tasks")
+    pids = set()
+    for role, task in tasks.items():
+        lab.require(type(task) is dict and set(task) == {
+            "pid", "parent", "caps", "no_new_privs", "seccomp",
+        } and type(task["pid"]) is int and task["pid"] > 0
+                    and type(task["parent"]) is int
+                    and type(task["caps"]) is list and len(task["caps"]) == 5
+                    and all(type(c) is int and c == 0 for c in task["caps"])
+                    and task["no_new_privs"] is True
+                    and type(task["seccomp"]) is int and task["seccomp"] == 2,
+                    "invalid_trace_task_snapshot")
+        lab.require(task["pid"] not in pids, "duplicate_trace_task")
+        pids.add(task["pid"])
+    lab.require(tasks["init"]["pid"] == 1 and tasks["init"]["parent"] == 0
+                and tasks["tracer"]["parent"] == 1
+                and tasks["sender"]["parent"] == tasks["tracer"]["pid"],
+                "wrong_trace_task_lineage")
+    fds = snapshot["fds"]
+    lab.require(type(fds) is dict and set(fds) == set(tasks),
+                "incomplete_trace_fd_snapshot")
+    # Fixed candidate inventory, after bootstrap and before probe start.
+    # Any extra descriptor, even a read end of the trace pipe, refuses.
+    for role, expected in (("init", set()), ("tracer", {"trace"}),
+                           ("sender", {"sender"})):
+        rows = fds[role]
+        lab.require(type(rows) is list and len(rows) == len(expected),
+                    "unexpected_trace_descriptor")
+        seen = set()
+        for row in rows:
+            lab.require(type(row) is dict and set(row) == {"channel", "identity", "mode"}
+                        and row["channel"] in expected and row["channel"] not in seen
+                        and row["mode"] == "write"
+                        and row["identity"] == snapshot[row["channel"] + "_writer"],
+                        "wrong_trace_writer_snapshot")
+            seen.add(row["channel"])
+    return "offline_isolation_snapshot_not_kernel_proof"
+
+
+class OwnerDeadline:
+    """Single-thread owner timer candidate, independent of stream polling.
+
+    SIGALRM is reserved exclusively; a pre-existing handler or timer
+    refuses admission. Expiry raises into the owner stack, so containment
+    runs in the same owner thread. No asynchronous thread mutates state.
+    A future external watchdog must cover a wedged owner or blocked
+    native code; Python signal delivery alone does not prove that bound.
+    """
+    def __init__(self):
+        gate()
+        require_phase_handoff()
+        require_kernel_confinement()
+        require_exclusive_writer()
+        lab.require(threading.current_thread() is threading.main_thread()
+                    and signal.getsignal(signal.SIGALRM) == signal.SIG_DFL
+                    and signal.getitimer(signal.ITIMER_REAL) == (0.0, 0.0),
+                    "trace_timer_not_exclusive")
+        self.closed = False
+        self.deadline = None
+        signal.signal(signal.SIGALRM, self._expire)
+
+    def arm(self, deadline):
+        lab.require(not self.closed and lab.integer(deadline),
+                    "invalid_trace_timer_deadline")
+        self.deadline = deadline
+        remaining = deadline - time.monotonic_ns()
+        if remaining <= 0:
+            self._expire(None, None)
+        signal.setitimer(signal.ITIMER_REAL, remaining / 1_000_000_000)
+
+    def _expire(self, signum, frame):
+        if self.closed:
+            return
+        # Raise rather than invoke arbitrary I/O inside an interrupted
+        # descriptor/accounting mutation. The owner boundary catches it.
+        raise TraceDeadlineExpired("trace_deadline_expired")
+
+    def close(self):
+        if self.closed:
+            return
+        self.closed = True
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, signal.SIG_DFL)
+
+
+class TraceDeadlineExpired(BaseException):
+    """Never swallowed by ordinary Exception handlers."""
+
+
+def run_with_owner_deadline(transport, operation):
+    """Future owner-loop boundary; no launch or permission grant.
+
+    The operation must be trusted owner code. This candidate is gated
+    before installing a timer. An expired timer faults the owned
+    transport and requests containment even if no stream is readable.
+    """
+    gate()
+    require_phase_handoff()
+    require_kernel_confinement()
+    require_exclusive_writer()
+    lab.require(isinstance(transport, OwnedTracePipes), "invalid_trace_timer_owner")
+    transport._check_owner()
+    timer = None
+    try:
+        timer = OwnerDeadline()
+        timer.arm(transport.ledger.deadline_ns())
+        return operation(timer)
+    except BaseException:
+        # Disarm before cleanup; a second alarm must not interrupt containment.
+        if timer is not None:
+            timer.close()
+        transport._mark_failed()
+        return transport.owner.contain("uncertain")
+    finally:
+        if timer is not None:
+            timer.close()
 
 
 class OfflineTraceLedger:
@@ -55,14 +228,16 @@ class OfflineTraceLedger:
         self.failed = False
         self.finished = False
 
+    def deadline_ns(self):
+        return (self.start + STARTUP_NS if self.ready_ns is None else
+                self.ready_ns + evidence.MAX_CASE_NS if self.end_ns is None else
+                self.end_ns + EXIT_NS)
+
     def _time(self, now):
         lab.require(not self.failed and not self.finished and lab.integer(now)
                     and self.last <= now,
                     "trace_deadline_or_latch")
-        limit = (self.start + STARTUP_NS if self.ready_ns is None else
-                 self.ready_ns + evidence.MAX_CASE_NS if self.end_ns is None else
-                 self.end_ns + EXIT_NS)
-        lab.require(now <= limit, "trace_deadline")
+        lab.require(now <= self.deadline_ns(), "trace_deadline")
         self.last = now
 
     def ready(self, frame, now):
@@ -134,6 +309,7 @@ class OwnedTracePipes:
         gate()
         require_phase_handoff()
         require_kernel_confinement()
+        require_exclusive_writer()
         import owned_process_3a as owned
         lab.require(isinstance(children, owned.OwnedChildren), "wrong_trace_owner")
         children.check_owner()
@@ -262,6 +438,7 @@ class OwnedTracePipes:
         gate()
         require_phase_handoff()
         require_kernel_confinement()
+        require_exclusive_writer()
         try:
             self._check_owner()
             lab.require(self.record is None, "trace_child_already_bound")
@@ -278,7 +455,7 @@ class OwnedTracePipes:
                         "invalid_owned_trace_child")
             self.record = record
             self.pid, self.pidfd = record["pid"], record["pidfd"]
-            self.pidfd_identity = lab.identity(os.fstat(self.pidfd))
+            self.pidfd_identity = verify_pidfd(self.pidfd, self.pid)
             lab.require(self.pidfd not in {item["fd"] for item in self.ends.values()},
                         "trace_pidfd_alias")
             self.ledger = OfflineTraceLedger(self.children.approval, self.case,
@@ -301,6 +478,19 @@ class OwnedTracePipes:
             self.owner.contain("uncertain")
             raise
 
+    def run_until_complete(self, owner_tick):
+        """Bounded owner-loop candidate; timer also interrupts idle waits."""
+        def operation(timer):
+            while True:
+                status = self.poll_once()
+                if status != "trace_transport_pending_not_permission":
+                    return status
+                timer.arm(self.ledger.deadline_ns())
+                if owner_tick() is not True:
+                    raise lab.Blocked("trace_owner_tick_failed")
+                time.sleep(0.01)
+        return run_with_owner_deadline(self, operation)
+
     def _record_check(self):
         self._check_owner()
         lab.require(self.record is not None
@@ -311,7 +501,7 @@ class OwnedTracePipes:
                     and self.record.get("reaped") is False
                     and self.record.get("pid") == self.pid
                     and self.record.get("pidfd") == self.pidfd
-                    and lab.identity(os.fstat(self.pidfd)) == self.pidfd_identity,
+                    and verify_pidfd(self.pidfd, self.pid) == self.pidfd_identity,
                     "trace_child_record_changed")
         for channel in CHANNELS:
             lab.require(self._fd(channel, "r") == self.readers[channel]
@@ -393,7 +583,7 @@ class OwnedTracePipes:
         candidate = self.ledger.finish(self.children.approval, self.sender_attempts,
                                        time.monotonic_ns())
         lab.require(self._close_all(), "trace_descriptor_cleanup_uncertain")
-        lab.require(lab.identity(os.fstat(self.pidfd)) == self.pidfd_identity,
+        lab.require(verify_pidfd(self.pidfd, self.pid, reaped=True) == self.pidfd_identity,
                     "trace_pidfd_changed_before_close")
         self.record["pidfd"] = None
         os.close(self.pidfd)
@@ -407,6 +597,7 @@ class OwnedTracePipes:
         gate()
         require_phase_handoff()
         require_kernel_confinement()
+        require_exclusive_writer()
         if self.owner.latched:
             return "containment_required"
         try:
@@ -433,6 +624,9 @@ class OwnedTracePipes:
                 if self.eof == set(CHANNELS):
                     return self._finish()
             return "trace_transport_pending_not_permission"
+        except TraceDeadlineExpired:
+            # The outer deadline boundary disarms before containment.
+            raise
         except BaseException:
             self._mark_failed()
             self.owner.contain("uncertain")
