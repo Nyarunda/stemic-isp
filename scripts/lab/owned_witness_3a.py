@@ -183,7 +183,8 @@ class OwnedWindow:
         self.token = self.record.get("window_token")
         require(children.accounting.active.get(self.token) == "witness_window"
                 and self.token not in children.accounting.unknown
-                and self.record.get("window_nonce") == nonce and not self.record["reaped"],
+                and self.record.get("window_nonce") == nonce and not self.record["reaped"]
+                and not self.record.get("window_bound"),
                 "wrong_owned_witness_record")
         self.pipe, self.pidfd = self.record["pipe"], self.record["pidfd"]
         require(all(lab.integer(fd) and fd > 2 for fd in (self.pipe, self.pidfd))
@@ -197,6 +198,7 @@ class OwnedWindow:
         self.poller = select.poll()
         self.poller.register(self.pipe, select.POLLIN | select.POLLHUP | select.POLLERR)
         self.poller.register(self.pidfd, select.POLLIN)
+        self.record["window_bound"] = True
         self.eof = False
         self.result = None
         self.failed = False
@@ -215,6 +217,8 @@ class OwnedWindow:
                     and self.record["pipe"] == self.pipe
                     and self.record["pidfd"] == self.pidfd
                     and not self.record["reaped"]
+                    and self.record.get("window_bound") is True
+                    and self.children.accounting.active.get(self.token) == "witness_window"
                     and lab.identity(os.fstat(self.pipe)) == self.identity
                     and not os.get_blocking(self.pipe), "witness_record_changed")
             self.ledger.check_time(time.monotonic_ns())
