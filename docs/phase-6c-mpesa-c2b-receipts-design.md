@@ -1,9 +1,38 @@
 # Phase 6C slice 2: M-Pesa receipts and C2B matching (design for approval)
 
-Status: **design only, awaiting owner approval.** No migration file, route or
-code is written by this document. The SQL below is the exact proposed
-`0037_mpesa_receipts.sql`. Sandbox only until the owner approves go-live.
+Status: **owner-approved with amendments (2026-12-10); not yet implemented.**
+This document writes no migration, route or code. The SQL below is the exact
+proposed `0037_mpesa_receipts.sql` after the owner's amendments. Sandbox only:
+production activation, live Safaricom calls and router changes are not
+authorized. **Daraja wire contracts are not yet verified against Safaricom's
+official documentation** (see "Contract verification status"); the migration
+must not be written until that is done.
 Builds on `docs/phase-6c-mpesa-design.md` and the merged settings slice.
+
+## Contract verification status (blocking)
+
+The owner required the Daraja contracts to be checked against official
+documentation before the migration is written. Status when this was written:
+
+- Safaricom's developer portal (`developer.safaricom.co.ke`) pages for the C2B
+  Register URL and Transaction Status APIs exist, but they load their content
+  with scripts, and what could be retrieved from them was only a title and an
+  overview. The request and callback field lists, the MSISDN handling, the
+  merchant response codes and any statement about callback source addresses
+  were **not** available from them. The field lists in this document come from
+  public third-party integration guides and are therefore **unverified**.
+- Official statements that could be read: the portal's Getting Started page says
+  security credentials are the initiator password encrypted with M-Pesa's public
+  key certificate, with a different certificate for sandbox and production.
+- **No source address list is recorded here, and none may be guessed.**
+
+Needed from the owner (who has portal access) before 0037 is written: the text
+of the C2B Register URL page, the C2B confirmation payload and response
+definitions, the Transaction Status request, synchronous response and result
+callback definitions, and Safaricom's own confirmation of the callback source
+addresses for production. Alternatively Safaricom support can confirm them in
+writing. Until then the parts that depend on exact wire format (the callback
+parser and the Transaction Status client) stay isolated and marked unverified.
 
 ## Two rules everything below serves
 
@@ -241,23 +270,52 @@ hotspot receipts, no statement upload, no registering URLs with Safaricom, no
 router change, no subscription activation. Access intents still follow the
 existing subscription and settlement flow after a payment exists.
 
-## Decisions for the owner
+## Owner decisions and mandatory safeguards (approved 2026-12-10)
 
-- **D1 Verification.** Recommended: every receipt is verified by Safaricom's
-  Transaction Status API (needs initiator credentials per ISP and one more
-  callback), with staff verification as the fallback. Alternative: trust an
-  authenticated callback, credit at once and reconcile against the statement
-  afterwards. That is faster to build but credits money before it is verified,
-  which breaks the rule you set, so I do not recommend it.
-- **D2 Sandbox allocation.** Recommended: dry-run only, enforced by a database
-  check, so test money can never enter the books.
-- **D3 Till matching.** Recommended for the first version: Till receipts go to
-  staff. Phone matching is added later only if Safaricom's payload carries a
-  usable number.
-- **D4 Staff verification rights.** Proposed: `payments.record` plus "not the
-  person who last changed that ISP's M-Pesa credentials". Confirm or name a
-  stricter rule.
-- **D5 Alert channel** for stuck, failed or conflicting receipts: audit plus the
-  existing SMS notice to the owner, or audit only.
-- **D6 Safaricom address list.** Who supplies the current list for production
-  (it must come from Safaricom's own published source at deployment time).
+| ID | Decision | Binding requirement |
+|---|---|---|
+| D1 | Transaction Status API verifies every automatically allocated receipt | No credit on the callback alone. The status result must independently establish: transaction reference, success status, amount, receiving shortcode, and the correct ISP and environment. If any of the five cannot be established, the receipt is held for reconciliation. The database rejects a `transaction_status` verification unless the stored status fields equal the receipt's. |
+| D2 | Sandbox is dry-run only | No wallet credit, journal entry, subscription activation or router change, enforced in the database and in the application. |
+| D3 | Till receipts are matched manually | No automatic matching by phone number alone, in this slice or later, unless the owner reverses this. |
+| D4 | Staff verification with stricter controls | New permission `payments.verify`, separate from `payments.record`; the verifier cannot be the person who recorded the credentials or the person assigning the receipt; supporting evidence is mandatory (for example an independently obtained M-Pesa statement). A staff assertion alone is never enough. |
+| D5 | Alerts by audit plus SMS to the owner | For persistent failures, conflicting receipts and exhausted retries; rate-limited and deduplicated (one SMS per kind and reference per hour). |
+| D6 | Safaricom address allow-list is mandatory in production | Taken only from Safaricom's authoritative documentation or written confirmation. Production refuses to start with M-Pesa enabled and the list empty. No guessed ranges. |
+
+Additional safeguards, all binding:
+
+- **Callbacks:** tokens and credentials are never logged; forwarded client
+  address headers are trusted only from explicitly trusted proxies; tokens can
+  be rotated and revoked; strict parsing, a request-size limit and rate limiting
+  apply; an accepted response is sent only after the receipt is durably
+  committed or an identical receipt already exists.
+- **Conflicts:** a second callback for the same `TransID` that differs in
+  amount, shortcode or reference never overwrites. It is stored in a quarantine
+  table (`isp.mpesa_receipt_conflicts`) and alerts the owner; the first receipt
+  stands until staff resolve the conflict.
+- **Money and history:** amounts are exact integers in minor units (`bigint`,
+  never floating point); the original receipt data is preserved and immutable;
+  nothing in this slice has a delete grant; allocation is idempotent in the
+  database (unique payment link, unique payment idempotency key); workers take
+  receipts with `FOR UPDATE SKIP LOCKED` so two workers cannot allocate one
+  receipt; sandbox isolation is enforced by database constraints and checked
+  again in the application; credentials stay encrypted and per ISP.
+
+### Schema amendments to the proposal below
+
+Add to `mpesa_receipts`: `verified_via` (`transaction_status` or `staff`),
+`evidence_ref` (mandatory for staff verification), and the stored status result
+(`ts_receipt_no`, `ts_amount_minor`, `ts_shortcode`, `ts_success`,
+`ts_checked_at`). Constraints: a staff verification needs `verified_by`,
+`evidence_ref` and a reason, and the verifier must differ from `assigned_by`;
+a `transaction_status` verification needs `ts_success` and all three stored
+values equal to the receipt's. Add `isp.mpesa_receipt_conflicts` (quarantine:
+tenant, environment, trans_id, the differing fields, payload hash, state
+`open` or `resolved`, resolved_by, reason) and `isp.mpesa_alerts` (tenant, kind,
+reference, first and last seen, count, last notified) for deduplicated alerts.
+Add the `payments.verify` permission to the permission list and to the owner
+role only by default.
+
+## Decision record from the earlier proposal (superseded by the table above)
+
+The earlier options D1 to D6 are answered above. Recommended choices were
+adopted with the stricter controls shown.
