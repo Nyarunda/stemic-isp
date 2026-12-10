@@ -254,6 +254,24 @@ def require_capture_gate():
             "preparation_only_execution_blocked")
 
 
+def ipv6_noise_hint(plan, namespace, index, address, data):
+    """Diagnostic only: never count control traffic as a probe or ignore it.
+
+    A plausible ICMPv6 control header is not validated neighbour evidence.
+    No addresses, packet contents or host identities leave this function.
+    """
+    if (plan["family"] != 6 or not isinstance(address, tuple) or len(address) != 5
+            or namespace != plan["namespace"] or index != plan["ifindex"]
+            or address[0] != plan["ifname"] or address[1] != ETHERTYPES[6]
+            or not isinstance(data, bytes) or len(data) < 48
+            or data[0] >> 4 != 6 or data[6] != socket.IPPROTO_ICMPV6
+            or struct.unpack_from("!H", data, 4)[0] + 40 != len(data)):
+        return False
+    # MLD and neighbour/router discovery classes only. This is a hint,
+    # not an acceptance rule, checksum or protocol validation.
+    return data[40] in (130, 131, 132, 133, 134, 135, 136, 137, 143)
+
+
 def receive_ingress(a, case, phase, nonce, packet_socket, check_context, ready):
     """Bounded receive candidate on a prebound, reviewed packet descriptor.
 
@@ -310,6 +328,8 @@ def receive_ingress(a, case, phase, nonce, packet_socket, check_context, ready):
         namespace, index = verify_context()
         # Strict quiet window. Unexpected traffic is inconclusive rather
         # than filtered away, including wrong direction or family.
+        if ipv6_noise_hint(plan, namespace, index, address, data):
+            raise lab.Blocked("ipv6_control_noise_inconclusive")
         sequence = accept_ingress(plan, namespace, index, address, data)
         require(sequence not in sequences, "duplicate_witness_packet")
         sequences.append(sequence)
