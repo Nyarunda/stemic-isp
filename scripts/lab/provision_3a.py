@@ -431,13 +431,16 @@ def approval_candidate(a, identities, user, links, peers):
                      links=links, peers=peers)
     if "probe_identities" in a:
         candidate["probe_identities"] = a["probe_identities"]
+        if "acquisition_identities" in a:
+            candidate["acquisition_identities"] = a["acquisition_identities"]
     candidate.update(probe_role_reviewed=False, probe_topology_reviewed=False,
                      evidence_readback_authorized=False,
                      external_owner_reviewed=False, scoped_actuator_reviewed=False,
                      owned_process_reviewed=False, retention_reviewed=False,
                      witness_reviewed=False, systemd_fixture_reviewed=False,
                      systemd_stop_reviewed=False, systemd_owner_reviewed=False,
-                     network_readback_reviewed=False, inventory_collector_reviewed=False)
+                     network_readback_reviewed=False, inventory_collector_reviewed=False,
+                     witness_acquisition_reviewed=False)
     return candidate
 
 
