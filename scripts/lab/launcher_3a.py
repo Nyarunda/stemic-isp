@@ -146,6 +146,7 @@ INSTALL_MODULES = (
     ("owned_process_3a.py", "owned_process_sha256"),
     ("evidence_retention_3a.py", "evidence_retention_sha256"),
     ("systemd_lifecycle_3a.py", "systemd_lifecycle_sha256"),
+    ("network_readback_3a.py", "network_readback_sha256"),
 )
 
 
