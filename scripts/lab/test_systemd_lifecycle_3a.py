@@ -78,13 +78,14 @@ class UnitTests(unittest.TestCase):
         self.assertIs(candidate["run_authorized"], False)
 
     def test_guard_required_and_readback_exact(self):
-        expected = systemd.guard_contract()
+        expected = dict(systemd.guard_contract(), After=systemd.FIXTURE)
         for properties in (expected, dict(expected, ActiveState="inactive"),
+                           dict(expected, After=""),
                            dict(expected, Restart="always"),
                            dict(expected, NeedDaemonReload="yes")):
             with patch.object(systemd, "gate"), \
                     patch.object(launcher, "verify_unit_files"), \
-                    patch.object(systemd, "unit_properties", return_value=properties):
+                    patch.object(systemd, "unit_properties", return_value=dict(properties)):
                 if properties == expected:
                     systemd.verify_guard({"systemd_stop_reviewed": True})
                 else:
