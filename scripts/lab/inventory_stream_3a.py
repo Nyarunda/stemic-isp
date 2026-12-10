@@ -53,7 +53,8 @@ class Ledger:
             require(not self.failed and lab.integer(now) and now >= self.last_now
                     and isinstance(data, bytes) and 0 < len(data) <= READ_BYTES,
                     "invalid_inventory_chunk")
-            self.last_now = now
+            require(self.status(now) != "containment_required",
+                    "inventory_deadline_already_elapsed")
             lines = (self.pending + data).split(b"\n")
             self.pending = lines.pop()
             require(len(self.pending) < collector.MAX_FRAME_BYTES
