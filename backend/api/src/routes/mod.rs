@@ -6,6 +6,7 @@ pub mod health;
 pub mod invitations;
 pub mod journal;
 pub mod mpesa;
+pub mod mpesa_callbacks;
 pub mod mpesa_receipts;
 pub mod phone;
 pub mod plans;

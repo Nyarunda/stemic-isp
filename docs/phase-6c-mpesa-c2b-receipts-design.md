@@ -1,6 +1,77 @@
 # Phase 6C slice 2: M-Pesa receipts and C2B matching (design for approval)
 
-Status: **owner-approved with amendments (2026-12-10); not yet implemented.**
+Status: **owner-approved with amendments (2026-12-10). Part A (0037A) is
+implemented and merged (PR #134, schema 37); part B (0037B) is not.**
+
+## Implementation status (read this first)
+
+What was merged as `migrations/0037_mpesa_receipts.sql` differs from the SQL
+proposed further down, which is kept as the original proposal only:
+
+- **Built (0037A):** `mpesa_receipts` (with `verified_via`, `evidence_ref`, the
+  stored status result, and database constraints for sandbox isolation,
+  verified-only matching, status-agrees-on-every-fact and staff separation of
+  duties), `mpesa_receipt_conflicts` (quarantine), `mpesa_alerts`
+  (deduplicated), permission `payments.verify` (owner only), `alert_phone` on
+  `mpesa_settings`, and the `mpesa_alert` SMS kind (one text per kind and
+  receipt per hour).
+- **Not built:** Register URL, a real outbound transport, and production
+  activation. There is no
+  `mpesa_callback_tokens` table: callback tokens live in the sealed secrets
+  store (see below). The status path takes an
+  already parsed result, and tests use synthetic fixtures.
+- **Rule changes made while building:** a person who has *ever* set the ISP's
+  M-Pesa credentials cannot verify by hand (stricter than "last"); a receipt
+  that arrives while M-Pesa is off for production is held as
+  `integration_disabled`; a Till receipt is never matched automatically;
+  matching a receipt also needs M-Pesa on for production, credentials stored
+  and the receipt's shortcode to be the ISP's own.
+- **Callback intake (0037B part 1, no migration):** a public route
+  `POST /api/public/pay-callbacks/{tenant}/{token}/confirmation`, outside the
+  same-origin check because Safaricom's servers send no Origin. The token is 32
+  random bytes, one per environment, stored sealed as `mpesa.callback.<env>`,
+  shown once when the owner creates it (`POST /mpesa/callbacks/{env}/token`),
+  and compared in constant time. Production also needs the source address to be
+  in the allow-list the owner types in (`PUT /mpesa/callbacks/allowed-ips`,
+  stored sealed as `mpesa.callback_ips`; nothing is built in; empty list means
+  production is refused; ranges wider than /16 or /48 are refused). Sandbox
+  needs only the token and its receipts are practice only. A stored
+  confirmation is a `pending` claim: no payment, no journal entry. The payer's
+  phone number is not kept. Wrong tokens, unknown ISPs and unset tokens all
+  answer 404; failures count against the sender's address; tokens and payloads
+  are never logged or audited (only a reason code).
+- **What the owner must check against Safaricom's official text** (all in
+  `backend/api/src/mpesa_c2b.rs`, module `contract`, marked UNVERIFIED): the
+  confirmation field names; the amount format; the `TransTime` format and its
+  UTC+3 assumption (informational only, never used for matching); the
+  acknowledgement body; and whether Safaricom retries on a non-2xx answer. Fix
+  only that module and its unit tests if anything differs.
+- **Status verification (0037B part 2, migration 0038, schema 38):** table
+  `mpesa_status_requests`, one row per Transaction Status question, with a
+  random single-use id (plus a read-only policy letting the system worker see which ISPs have M-Pesa on). The answer comes back on
+  `POST /api/public/pay-callbacks/{tenant}/{token}/status/{request_id}`, so the
+  receipt an answer belongs to is decided by us, not by anything Safaricom
+  echoes. It is gated like the confirmation route (token; production also needs
+  an allow-listed address), must match the environment of the question, answers
+  once and goes stale after 24 hours, and verifies a receipt only through
+  `apply_status_result` (all five facts agree). A refusal, or any disagreement,
+  fails the receipt; an unreadable answer changes nothing and the question
+  expires after an hour. A receipt is asked about at most 5 times, 5 minutes
+  apart, then the owner is alerted and a person can still verify it by hand.
+- **No outbound client in this build.** The backend has no HTTP client and
+  adding one is a separate dependency decision (new crate, `Cargo.lock`). The
+  worker therefore runs against `NotWired`: it asks nothing and nothing is ever
+  sent to Safaricom. Receipts stay pending until a person with
+  `payments.verify` checks them with evidence. A real transport implements
+  `mpesa_status::DarajaTransport` (load the stored credentials, obtain a token,
+  send `contract::status_request_body` with the `ResultURL` set to the status
+  callback address above), plus Register URL, which is also not built. The
+  status result format (`ResultCode`, and `ReceiptNo`, `Amount`, `ShortCode`
+  parameters) is a UNVERIFIED guess in `mpesa_status::contract`: if it is wrong,
+  receipts fail to verify, they are never verified wrongly.
+- **Staff screen:** `/mpesa` in the app (receipts, filters, verification
+  evidence, conflicts, reconciliation, manual assignment, history).
+
 This document writes no migration, route or code. The SQL below is the exact
 proposed `0037_mpesa_receipts.sql` after the owner's amendments. Sandbox only:
 production activation, live Safaricom calls and router changes are not
@@ -154,7 +225,7 @@ never edits a receipt's identity fields.
 
 | Method | Path | Purpose |
 |---|---|---|
-| GET | `/mpesa/receipts?state=&after=&limit=` | Queue and history, newest first, cursor paging |
+| GET | `/mpesa/receipts?state=&search=&limit=&offset=` | Queue and history, newest first (created time, then id). Returns `{items, total, limit, offset}`. Filter and search run on the server before paging; limit 1 to 100 (default 50); search matches receipt number, account typed, shortcode or amount |
 | GET | `/mpesa/receipts/{id}` | One receipt with its audit trail |
 | POST | `/mpesa/receipts/{id}/assign` | Staff assigns a verified unmatched receipt to a customer |
 | POST | `/mpesa/receipts/{id}/verify` | Staff verification with reason and evidence |

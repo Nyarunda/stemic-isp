@@ -5,12 +5,18 @@
 
 mod common;
 
-use axum::http::{Method, StatusCode};
+use axum::body::Body;
+use axum::http::{header, Method, Request, StatusCode};
 use common::{unique, TestApp, PASSWORD};
+use http_body_util::BodyExt;
 use isp_api::db::{self, Scope};
 use isp_api::mpesa_receipts::{self, Ingested, NewReceipt, StatusOutcome, StatusResult};
+use isp_api::mpesa_status::{
+    self, BoxFuture, DarajaTransport, NotWired, StatusRequest, TransportError,
+};
 use serde_json::{json, Value};
 use time::{Duration, OffsetDateTime};
+use tower::ServiceExt;
 use uuid::Uuid;
 
 const PAYBILL: &str = "123456";
@@ -731,8 +737,7 @@ async fn other_isps_cannot_see_or_allocate_a_receipt() {
     assert_eq!(seen.status, StatusCode::NOT_FOUND, "{:?}", seen.body);
     let list = app.get("/api/mpesa/receipts", &b.admin).await;
     assert_eq!(list.status, StatusCode::OK, "{:?}", list.body);
-    let ids: Vec<&str> = list
-        .body
+    let ids: Vec<&str> = list.body["items"]
         .as_array()
         .unwrap()
         .iter()
@@ -1342,7 +1347,8 @@ async fn hold_and_dismiss_never_move_money_and_keep_the_row() {
     let list = app
         .get("/api/mpesa/receipts?state=dismissed", &isp.support)
         .await;
-    assert_eq!(list.body.as_array().unwrap().len(), 1);
+    assert_eq!(list.body["items"].as_array().unwrap().len(), 1);
+    assert_eq!(list.body["total"], 1);
     let bad_filter = app
         .get("/api/mpesa/receipts?state=nonsense", &isp.support)
         .await;
@@ -1461,4 +1467,588 @@ async fn the_owner_is_texted_once_an_hour_about_a_conflict() {
     .await
     .unwrap();
     tx.commit().await.unwrap();
+}
+
+#[tokio::test]
+async fn the_receipt_list_pages_searches_and_filters_on_the_server() {
+    let Some(app) = common::setup().await else {
+        return;
+    };
+    let isp = isp(&app, true).await;
+    let other = isp_configured_other_shortcode(&app).await;
+
+    // 130 receipts, so well past any first page, plus one for another ISP.
+    let mut made = Vec::new();
+    for n in 0..130i64 {
+        let bill_ref = if n == 3 { Some("ACCT-OLDEST") } else { None };
+        made.push(store(&app, &isp, "sandbox", PAYBILL, 1_000 + n, bill_ref).await);
+    }
+    store(&app, &other, "sandbox", PAYBILL, 1_000, Some("ACCT-OLDEST")).await;
+
+    let first = app.get("/api/mpesa/receipts", &isp.support).await;
+    assert_eq!(first.status, StatusCode::OK, "{:?}", first.body);
+    assert_eq!(first.body["total"], 130);
+    assert_eq!(first.body["limit"], 50);
+    let page_one: Vec<String> = first.body["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["id"].as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(page_one.len(), 50);
+    // Newest first: the last stored receipt leads.
+    assert_eq!(page_one[0], made[129].id.to_string());
+
+    // Walking every page returns each receipt exactly once, in a stable order.
+    let mut seen = Vec::new();
+    let mut offset = 0;
+    loop {
+        let page = app
+            .get(
+                &format!("/api/mpesa/receipts?limit=25&offset={offset}"),
+                &isp.support,
+            )
+            .await;
+        let items = page.body["items"].as_array().unwrap();
+        if items.is_empty() {
+            break;
+        }
+        seen.extend(items.iter().map(|r| r["id"].as_str().unwrap().to_string()));
+        offset += 25;
+    }
+    assert_eq!(seen.len(), 130);
+    let mut unique_ids = seen.clone();
+    unique_ids.sort();
+    unique_ids.dedup();
+    assert_eq!(unique_ids.len(), 130);
+    assert_eq!(&seen[..50], &page_one[..]);
+
+    // An old receipt is found by search although it is far beyond the first page.
+    let found = app
+        .get("/api/mpesa/receipts?search=oldest", &isp.support)
+        .await;
+    assert_eq!(found.body["total"], 1);
+    assert_eq!(found.body["items"][0]["id"], made[3].id.to_string());
+    // A wildcard typed by a person is a literal, never "match everything".
+    let wildcard = app
+        .get("/api/mpesa/receipts?search=%25", &isp.support)
+        .await;
+    assert_eq!(wildcard.body["total"], 0);
+    // Amounts match as money.
+    let by_amount = app
+        .get("/api/mpesa/receipts?search=11.05", &isp.support)
+        .await;
+    assert_eq!(by_amount.body["total"], 1);
+    assert_eq!(by_amount.body["items"][0]["amount_minor"], 1_105);
+    // Filters apply before paging; the total follows the filter.
+    let none = app
+        .get("/api/mpesa/receipts?state=matched&limit=25", &isp.support)
+        .await;
+    assert_eq!(none.body["total"], 0);
+    assert!(none.body["items"].as_array().unwrap().is_empty());
+    // Limits are clamped and bad searches refused.
+    let clamped = app
+        .get("/api/mpesa/receipts?limit=100000&offset=-5", &isp.support)
+        .await;
+    assert_eq!(clamped.body["limit"], 100);
+    assert_eq!(clamped.body["offset"], 0);
+    let long = "x".repeat(65);
+    let too_long = app
+        .get(&format!("/api/mpesa/receipts?search={long}"), &isp.support)
+        .await;
+    assert_eq!(too_long.status, StatusCode::BAD_REQUEST);
+
+    // Another ISP never sees these receipts or counts them.
+    let theirs = app
+        .get("/api/mpesa/receipts?search=oldest", &other.support)
+        .await;
+    assert_eq!(theirs.body["total"], 1);
+    assert_ne!(theirs.body["items"][0]["id"], made[3].id.to_string());
+}
+
+/// A confirmation as Safaricom's server would send it: no cookie, no Origin,
+/// arriving from `peer`.
+async fn callback(app: &TestApp, path: &str, peer: &str, body: String) -> (StatusCode, Value) {
+    let mut request = Request::builder()
+        .method(Method::POST)
+        .uri(path)
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(body))
+        .unwrap();
+    request
+        .extensions_mut()
+        .insert(axum::extract::ConnectInfo(std::net::SocketAddr::new(
+            peer.parse().unwrap(),
+            4000,
+        )));
+    let response = app.router.clone().oneshot(request).await.unwrap();
+    let status = response.status();
+    let bytes = response.into_body().collect().await.unwrap().to_bytes();
+    (
+        status,
+        serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+    )
+}
+
+fn confirmation(trans_id: &str, amount: &str, account: &str) -> String {
+    json!({
+        "TransID": trans_id, "TransTime": "20260101123000", "TransAmount": amount,
+        "BusinessShortCode": PAYBILL, "BillRefNumber": account,
+        "MSISDN": "254700000000", "FirstName": "Synthetic"
+    })
+    .to_string()
+}
+
+async fn new_token(app: &TestApp, cookie: &str, environment: &str) -> String {
+    let made = app
+        .call(
+            Method::POST,
+            &format!("/api/mpesa/callbacks/{environment}/token"),
+            Some(cookie),
+            None,
+        )
+        .await;
+    assert_eq!(made.status, StatusCode::OK, "{:?}", made.body);
+    made.body["confirmation_path"].as_str().unwrap().to_string()
+}
+
+#[tokio::test]
+async fn the_callback_intake_is_gated_stored_and_never_credits() {
+    let Some(app) = common::setup().await else {
+        return;
+    };
+    let isp = isp(&app, true).await;
+    let other = isp_configured_other_shortcode(&app).await;
+    const SAFARICOM: &str = "198.51.100.7";
+    const STRANGER: &str = "203.0.113.9";
+
+    // Only the owner manages callbacks.
+    for cookie in [&isp.admin, &isp.support, &isp.viewer] {
+        let refused = app
+            .call(
+                Method::POST,
+                "/api/mpesa/callbacks/sandbox/token",
+                Some(cookie),
+                None,
+            )
+            .await;
+        assert_eq!(refused.status, StatusCode::FORBIDDEN, "{:?}", refused.body);
+    }
+    let sandbox_path = new_token(&app, &isp.owner, "sandbox").await;
+    let production_path = new_token(&app, &isp.owner, "production").await;
+    let status = app.get("/api/mpesa/callbacks", &isp.owner).await;
+    assert_eq!(status.body["sandbox_token_set"], true);
+    assert_eq!(status.body["production_token_set"], true);
+    assert_eq!(status.body["allowed_ips"].as_array().unwrap().len(), 0);
+    // The token is never shown again.
+    let token = sandbox_path.split('/').nth(5).unwrap().to_string();
+    assert!(!status.body.to_string().contains(&token));
+
+    // Sandbox: the token alone admits; the receipt is stored, pending, practice only.
+    let (code, body) = callback(
+        &app,
+        &sandbox_path,
+        STRANGER,
+        confirmation("SBX1234567", "1500.50", "1042"),
+    )
+    .await;
+    assert_eq!(code, StatusCode::OK, "{body:?}");
+    assert_eq!(body["ResultCode"], 0);
+    let stored = |sql: &'static str| count(&app, isp.tenant, sql);
+    assert_eq!(
+        stored("SELECT count(*) FROM isp.mpesa_receipts WHERE tenant_id = $1 AND environment = 'sandbox' AND verification = 'pending' AND amount_minor = 150050").await,
+        1
+    );
+    // The payer's phone number is not kept.
+    assert_eq!(
+        stored("SELECT count(*) FROM isp.mpesa_receipts WHERE tenant_id = $1 AND msisdn_hint IS NOT NULL").await,
+        0
+    );
+    // A retry is answered the same and stores nothing more.
+    let (again, _) = callback(
+        &app,
+        &sandbox_path,
+        STRANGER,
+        confirmation("SBX1234567", "1500.50", "1042"),
+    )
+    .await;
+    assert_eq!(again, StatusCode::OK);
+    assert_eq!(
+        stored("SELECT count(*) FROM isp.mpesa_receipts WHERE tenant_id = $1").await,
+        1
+    );
+    // The same number with other facts is quarantined; the first copy stands.
+    let (clash, _) = callback(
+        &app,
+        &sandbox_path,
+        STRANGER,
+        confirmation("SBX1234567", "99.00", "1042"),
+    )
+    .await;
+    assert_eq!(clash, StatusCode::OK);
+    assert_eq!(
+        stored("SELECT count(*) FROM isp.mpesa_receipt_conflicts WHERE tenant_id = $1").await,
+        1
+    );
+    assert_eq!(
+        stored("SELECT count(*) FROM isp.mpesa_receipts WHERE tenant_id = $1 AND amount_minor = 150050").await,
+        1
+    );
+
+    // Wrong, malformed and foreign tokens all look the same.
+    let wrong = sandbox_path.replace(&token, &"0".repeat(64));
+    for path in [
+        wrong,
+        sandbox_path.replace(&token, "not-a-token"),
+        sandbox_path.replace(&isp.tenant.to_string(), &other.tenant.to_string()),
+    ] {
+        let (code, _) =
+            callback(&app, &path, STRANGER, confirmation("SBX7654321", "10", "1")).await;
+        assert_eq!(code, StatusCode::NOT_FOUND, "{path}");
+    }
+
+    // Production is refused until the owner lists Safaricom's addresses.
+    let (code, _) = callback(
+        &app,
+        &production_path,
+        SAFARICOM,
+        confirmation("PRD1234567", "500", "1042"),
+    )
+    .await;
+    assert_eq!(code, StatusCode::FORBIDDEN);
+    assert_eq!(
+        stored("SELECT count(*) FROM isp.mpesa_receipts WHERE tenant_id = $1 AND environment = 'production'").await,
+        0
+    );
+    for bad in [
+        json!({"ips": []}),
+        json!({"ips": ["0.0.0.0/0"]}),
+        json!({"ips": ["10.0.0.0/8"]}),
+        json!({"ips": ["nonsense"]}),
+    ] {
+        let refused = app
+            .call(
+                Method::PUT,
+                "/api/mpesa/callbacks/allowed-ips",
+                Some(&isp.owner),
+                Some(bad),
+            )
+            .await;
+        assert_eq!(
+            refused.status,
+            StatusCode::BAD_REQUEST,
+            "{:?}",
+            refused.body
+        );
+    }
+    let put = app
+        .call(
+            Method::PUT,
+            "/api/mpesa/callbacks/allowed-ips",
+            Some(&isp.owner),
+            Some(json!({"ips": ["198.51.100.0/24"]})),
+        )
+        .await;
+    assert_eq!(put.status, StatusCode::NO_CONTENT, "{:?}", put.body);
+    let (code, _) = callback(
+        &app,
+        &production_path,
+        STRANGER,
+        confirmation("PRD1234567", "500", "1042"),
+    )
+    .await;
+    assert_eq!(code, StatusCode::FORBIDDEN);
+    let (code, _) = callback(
+        &app,
+        &production_path,
+        SAFARICOM,
+        confirmation("PRD1234567", "500", "1042"),
+    )
+    .await;
+    assert_eq!(code, StatusCode::OK);
+    // Stored as a claim only: pending, unmatched, no payment, no journal entry.
+    assert_eq!(
+        stored("SELECT count(*) FROM isp.mpesa_receipts WHERE tenant_id = $1 AND environment = 'production' AND verification = 'pending' AND allocation = 'unmatched'").await,
+        1
+    );
+    assert_eq!(payments(&app, isp.tenant).await, 0);
+    let entries_before = journal_entries(&app, isp.tenant).await;
+
+    // Unreadable confirmations store nothing.
+    for body in [
+        "{}".to_string(),
+        "nope".to_string(),
+        confirmation("SBX2222222", "1.234", "1"),
+    ] {
+        let (code, _) = callback(&app, &sandbox_path, STRANGER, body).await;
+        assert_eq!(code, StatusCode::BAD_REQUEST);
+    }
+    let (code, _) = callback(&app, &sandbox_path, STRANGER, "x".repeat(20_000)).await;
+    assert_eq!(code, StatusCode::PAYLOAD_TOO_LARGE);
+    assert_eq!(
+        stored("SELECT count(*) FROM isp.mpesa_receipts WHERE tenant_id = $1").await,
+        2
+    );
+    assert_eq!(journal_entries(&app, isp.tenant).await, entries_before);
+
+    // Every refusal and receipt is on the audit trail, and no token is.
+    assert!(
+        stored("SELECT count(*) FROM isp.audit_log WHERE tenant_id = $1 AND action = 'mpesa.callback.rejected'").await >= 2
+    );
+    assert!(
+        stored("SELECT count(*) FROM isp.audit_log WHERE tenant_id = $1 AND action = 'mpesa.callback.received'").await >= 3
+    );
+    let production_token = production_path.split('/').nth(5).unwrap().to_string();
+    for secret in [&token, &production_token] {
+        let leaked: i64 = {
+            let mut tx = db::begin_scoped(&app.app_pool, &worker(isp.tenant))
+                .await
+                .unwrap();
+            let n = sqlx::query_scalar("SELECT count(*) FROM isp.audit_log WHERE tenant_id = $1 AND (details::text LIKE '%' || $2 || '%' OR coalesce(target_id::text, '') LIKE '%' || $2 || '%')")
+                .bind(isp.tenant)
+                .bind(secret)
+                .fetch_one(&mut *tx)
+                .await
+                .unwrap();
+            tx.rollback().await.unwrap();
+            n
+        };
+        assert_eq!(leaked, 0);
+    }
+    // The other ISP saw none of it.
+    assert_eq!(
+        count(
+            &app,
+            other.tenant,
+            "SELECT count(*) FROM isp.mpesa_receipts WHERE tenant_id = $1"
+        )
+        .await,
+        0
+    );
+}
+
+/// A stand-in for Safaricom's side: it records what would be sent.
+struct Recorder {
+    sent: std::sync::Mutex<Vec<StatusRequest>>,
+    refuse: std::sync::atomic::AtomicBool,
+}
+
+impl DarajaTransport for Recorder {
+    fn is_wired(&self) -> bool {
+        true
+    }
+    fn send_status_request<'a>(
+        &'a self,
+        request: &'a StatusRequest,
+    ) -> BoxFuture<'a, Result<(), TransportError>> {
+        Box::pin(async move {
+            if self.refuse.load(std::sync::atomic::Ordering::SeqCst) {
+                return Err(TransportError::Failed("refused".into()));
+            }
+            self.sent.lock().unwrap().push(request.clone());
+            Ok(())
+        })
+    }
+}
+
+/// The newest question about a receipt: its id and state.
+async fn question(app: &TestApp, tenant: Uuid, receipt: Uuid) -> Option<(Uuid, String)> {
+    let mut tx = db::begin_scoped(&app.app_pool, &worker(tenant))
+        .await
+        .unwrap();
+    let row = sqlx::query_as(
+        "SELECT id, state FROM isp.mpesa_status_requests WHERE receipt_id = $1 \
+          ORDER BY created_at DESC, id DESC LIMIT 1",
+    )
+    .bind(receipt)
+    .fetch_optional(&mut *tx)
+    .await
+    .unwrap();
+    tx.rollback().await.unwrap();
+    row
+}
+
+/// Runs the worker until it has dealt with this receipt (other tests' receipts
+/// share the database and may be asked about first).
+async fn ask(
+    app: &TestApp,
+    transport: &dyn DarajaTransport,
+    tenant: Uuid,
+    receipt: Uuid,
+) -> (Uuid, String) {
+    for _ in 0..60 {
+        mpesa_status::request_statuses(&app.state.pool, transport)
+            .await
+            .unwrap();
+        if let Some(found) = question(app, tenant, receipt).await {
+            return found;
+        }
+    }
+    panic!("the receipt was never asked about");
+}
+
+fn answer(receipt_no: &str, amount_minor: i64, shortcode: &str) -> String {
+    json!({"Result": {"ResultCode": 0, "ResultParameters": {"ResultParameter": [
+        {"Key": "ReceiptNo", "Value": receipt_no},
+        {"Key": "Amount", "Value": format!("{}.{:02}", amount_minor / 100, amount_minor % 100)},
+        {"Key": "ShortCode", "Value": shortcode},
+    ]}}})
+    .to_string()
+}
+
+async fn verification_of(app: &TestApp, tenant: Uuid, receipt: Uuid) -> String {
+    let mut tx = db::begin_scoped(&app.app_pool, &worker(tenant))
+        .await
+        .unwrap();
+    let state: String =
+        sqlx::query_scalar("SELECT verification FROM isp.mpesa_receipts WHERE id = $1")
+            .bind(receipt)
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap();
+    tx.rollback().await.unwrap();
+    state
+}
+
+#[tokio::test]
+async fn a_status_question_is_asked_once_and_only_a_gated_complete_answer_verifies() {
+    let Some(app) = common::setup().await else {
+        return;
+    };
+    let isp = isp(&app, true).await;
+    const SAFARICOM: &str = "198.51.100.7";
+    const STRANGER: &str = "203.0.113.9";
+    let production_path = new_token(&app, &isp.owner, "production").await;
+    let sandbox_path = new_token(&app, &isp.owner, "sandbox").await;
+    let put = app
+        .call(
+            Method::PUT,
+            "/api/mpesa/callbacks/allowed-ips",
+            Some(&isp.owner),
+            Some(json!({"ips": ["198.51.100.0/24"]})),
+        )
+        .await;
+    assert_eq!(put.status, StatusCode::NO_CONTENT);
+    let base = production_path
+        .trim_end_matches("/confirmation")
+        .to_string();
+    let sandbox_base = sandbox_path.trim_end_matches("/confirmation").to_string();
+
+    let good = store(&app, &isp, "production", PAYBILL, 250_000, Some("1")).await;
+    let wrong_amount = store(&app, &isp, "production", PAYBILL, 300_000, Some("2")).await;
+    let refused = store(&app, &isp, "production", PAYBILL, 400_000, Some("3")).await;
+
+    // A build without a wired transport asks nothing.
+    let none = mpesa_status::request_statuses(&app.state.pool, &NotWired)
+        .await
+        .unwrap();
+    assert_eq!(none, mpesa_status::Report::default());
+    assert!(question(&app, isp.tenant, good.id).await.is_none());
+
+    // With a transport, each receipt is asked about once, then left alone.
+    let transport = Recorder {
+        sent: Default::default(),
+        refuse: Default::default(),
+    };
+    let (good_q, state) = ask(&app, &transport, isp.tenant, good.id).await;
+    assert_eq!(state, "sent");
+    let (wrong_q, _) = ask(&app, &transport, isp.tenant, wrong_amount.id).await;
+    let (refused_q, _) = ask(&app, &transport, isp.tenant, refused.id).await;
+    for _ in 0..3 {
+        mpesa_status::request_statuses(&app.state.pool, &transport)
+            .await
+            .unwrap();
+    }
+    let mine = |receipt_no: &str| {
+        transport
+            .sent
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|r| r.tenant_id == isp.tenant && r.receipt_no == receipt_no)
+            .count()
+    };
+    assert_eq!(mine(&good.trans_id), 1);
+    assert_eq!(mine(&wrong_amount.trans_id), 1);
+
+    // The answer is refused unless it comes with the token, from the allowed
+    // address, for a real open question, and in the right environment.
+    let body = answer(&good.trans_id, 250_000, PAYBILL);
+    let at = |base: &str, id: Uuid| format!("{base}/status/{id}");
+    let (code, _) = callback(&app, &at(&base, good_q), STRANGER, body.clone()).await;
+    assert_eq!(code, StatusCode::FORBIDDEN);
+    let token = base.split('/').nth(5).unwrap().to_string();
+    let (code, _) = callback(
+        &app,
+        &at(&base.replace(&token, &"0".repeat(64)), good_q),
+        SAFARICOM,
+        body.clone(),
+    )
+    .await;
+    assert_eq!(code, StatusCode::NOT_FOUND);
+    let (code, _) = callback(&app, &at(&base, Uuid::new_v4()), SAFARICOM, body.clone()).await;
+    assert_eq!(code, StatusCode::NOT_FOUND);
+    let (code, _) = callback(&app, &at(&sandbox_base, good_q), STRANGER, body.clone()).await;
+    assert_eq!(
+        code,
+        StatusCode::FORBIDDEN,
+        "a sandbox token cannot answer a production question"
+    );
+    let (code, _) = callback(&app, &at(&base, good_q), SAFARICOM, "{}".into()).await;
+    assert_eq!(code, StatusCode::BAD_REQUEST);
+    let partial = json!({"Result": {"ResultCode": 0}}).to_string();
+    let (code, _) = callback(&app, &at(&base, good_q), SAFARICOM, partial).await;
+    assert_eq!(code, StatusCode::BAD_REQUEST);
+    assert_eq!(verification_of(&app, isp.tenant, good.id).await, "pending");
+
+    // The complete, agreeing answer verifies the receipt, once.
+    let (code, ack) = callback(&app, &at(&base, good_q), SAFARICOM, body.clone()).await;
+    assert_eq!(code, StatusCode::OK, "{ack:?}");
+    assert_eq!(verification_of(&app, isp.tenant, good.id).await, "verified");
+    assert_eq!(
+        question(&app, isp.tenant, good.id).await.unwrap().1,
+        "answered"
+    );
+    let (code, _) = callback(&app, &at(&base, good_q), SAFARICOM, body).await;
+    assert_eq!(
+        code,
+        StatusCode::NOT_FOUND,
+        "an answered question cannot be answered again"
+    );
+
+    // An answer that disagrees on any fact fails the receipt instead.
+    let (code, _) = callback(
+        &app,
+        &at(&base, wrong_q),
+        SAFARICOM,
+        answer(&wrong_amount.trans_id, 1, PAYBILL),
+    )
+    .await;
+    assert_eq!(code, StatusCode::OK);
+    assert_eq!(
+        verification_of(&app, isp.tenant, wrong_amount.id).await,
+        "failed"
+    );
+    // So does Safaricom saying it does not know the transaction.
+    let declined = json!({"Result": {"ResultCode": 2001}}).to_string();
+    let (code, _) = callback(&app, &at(&base, refused_q), SAFARICOM, declined).await;
+    assert_eq!(code, StatusCode::OK);
+    assert_eq!(
+        verification_of(&app, isp.tenant, refused.id).await,
+        "failed"
+    );
+
+    // A transport that cannot send leaves a failed question and a pending receipt.
+    let unlucky = store(&app, &isp, "production", PAYBILL, 500_000, Some("4")).await;
+    transport
+        .refuse
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let (_, state) = ask(&app, &transport, isp.tenant, unlucky.id).await;
+    assert_eq!(state, "failed");
+    assert_eq!(
+        verification_of(&app, isp.tenant, unlucky.id).await,
+        "pending"
+    );
+    // Nothing was credited by any of this.
+    assert_eq!(payments(&app, isp.tenant).await, 0);
 }

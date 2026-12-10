@@ -32,10 +32,15 @@ pub struct ReceiptView {
     pub bill_ref: Option<String>,
     pub verification: String,
     pub verified_via: Option<String>,
+    pub verified_by: Option<Uuid>,
+    pub verification_reason: Option<String>,
+    pub evidence_ref: Option<String>,
     #[serde(with = "time::serde::rfc3339::option")]
     pub verified_at: Option<OffsetDateTime>,
     pub allocation: String,
     pub hold_reason: Option<String>,
+    pub assigned_by: Option<Uuid>,
+    pub allocation_reason: Option<String>,
     pub customer_id: Option<Uuid>,
     pub payment_id: Option<Uuid>,
     pub simulated_customer_id: Option<Uuid>,
@@ -44,27 +49,85 @@ pub struct ReceiptView {
     pub attempts: i32,
     pub last_error: Option<String>,
     #[serde(with = "time::serde::rfc3339")]
+    pub next_attempt_at: OffsetDateTime,
+    #[serde(with = "time::serde::rfc3339")]
     pub created_at: OffsetDateTime,
 }
 
 const VIEW_FIELDS: &str = "id, environment, shortcode, trans_id, trans_time, amount_minor, \
-    bill_ref, verification, verified_via, verified_at, allocation, hold_reason, customer_id, \
-    payment_id, simulated_customer_id, matched_at, attempts, last_error, created_at";
+    bill_ref, verification, verified_via, verified_by, verification_reason, evidence_ref, verified_at, \
+    allocation, hold_reason, assigned_by, allocation_reason, customer_id, payment_id, \
+    simulated_customer_id, matched_at, attempts, last_error, next_attempt_at, created_at";
 
 #[derive(Deserialize)]
 pub struct ListQuery {
     /// One of: pending, failed, unmatched, held, matched, dismissed.
     pub state: Option<String>,
-    /// Keyset cursor: the id of the last receipt of the previous page.
-    pub before: Option<Uuid>,
+    /// Matches the receipt number, account reference, shortcode or amount.
+    pub search: Option<String>,
+    /// Page size: 1 to 100, default 50.
     pub limit: Option<i64>,
+    /// Receipts to skip, newest first.
+    pub offset: Option<i64>,
+}
+
+#[derive(Serialize)]
+pub struct ReceiptPage {
+    pub items: Vec<ReceiptView>,
+    /// Every receipt that matches the filter and search, not only this page.
+    pub total: i64,
+    pub limit: i64,
+    pub offset: i64,
+}
+
+const MAX_SEARCH_CHARS: usize = 64;
+const MAX_OFFSET: i64 = 10_000_000;
+
+/// The filter is shared by the page and the total so they always agree.
+/// $1 tenant, $2 allocation, $3 verification, $4 text pattern, $5 exact
+/// shortcode, $6 amount in minor units.
+const LIST_FILTER: &str = "tenant_id = $1 AND ($2::text IS NULL OR allocation = $2) \
+    AND ($3::text IS NULL OR verification = $3) \
+    AND ($4::text IS NULL OR trans_id ILIKE $4 OR bill_ref ILIKE $4 \
+         OR shortcode = $5 OR amount_minor = $6)";
+
+/// A search typed as money ("1500" or "1500.50") in minor units.
+fn amount_minor_from(text: &str) -> Option<i64> {
+    let (whole, frac) = text.split_once('.').unwrap_or((text, ""));
+    if whole.is_empty() && frac.is_empty() {
+        return None;
+    }
+    let digits = |s: &str| s.chars().all(|c| c.is_ascii_digit());
+    if !digits(whole) || !digits(frac) || frac.len() > 2 || whole.len() > 12 {
+        return None;
+    }
+    let whole: i64 = if whole.is_empty() {
+        0
+    } else {
+        whole.parse().ok()?
+    };
+    let frac: i64 = format!("{frac:0<2}").parse().ok()?;
+    whole.checked_mul(100)?.checked_add(frac)
+}
+
+/// Escapes LIKE wildcards so a typed `%` or `_` is only ever a literal.
+fn like_pattern(text: &str) -> String {
+    let mut out = String::from("%");
+    for c in text.chars() {
+        if matches!(c, '\\' | '%' | '_') {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+    out.push('%');
+    out
 }
 
 pub async fn list_receipts(
     State(state): State<AppState>,
     ctx: AuthContext,
     Query(query): Query<ListQuery>,
-) -> ApiResult<Json<Vec<ReceiptView>>> {
+) -> ApiResult<Json<ReceiptPage>> {
     let tenant = ctx.require_tenant(Permission::BillingRead)?;
     let (allocation, verification) = match query.state.as_deref() {
         None | Some("") => (None, None),
@@ -76,24 +139,52 @@ pub async fn list_receipts(
             ))
         }
     };
+    let search = query
+        .search
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    if search.is_some_and(|s| s.chars().count() > MAX_SEARCH_CHARS) {
+        return Err(ApiError::BadRequest("search is too long".into()));
+    }
+    let pattern = search.map(like_pattern);
+    let amount = search.and_then(amount_minor_from);
+    let limit = query.limit.unwrap_or(50).clamp(1, 100);
+    let offset = query.offset.unwrap_or(0).clamp(0, MAX_OFFSET);
+
     let mut tx = db::begin_scoped(&state.pool, &ctx.tenant_scope(tenant)).await?;
-    let rows = sqlx::query_as::<_, ReceiptView>(&format!(
-        "SELECT {VIEW_FIELDS} FROM isp.mpesa_receipts \
-          WHERE tenant_id = $1 AND ($2::text IS NULL OR allocation = $2) \
-            AND ($3::text IS NULL OR verification = $3) \
-            AND ($4::uuid IS NULL OR (created_at, id) < \
-                 (SELECT created_at, id FROM isp.mpesa_receipts WHERE tenant_id = $1 AND id = $4)) \
-          ORDER BY created_at DESC, id DESC LIMIT $5"
+    let total: i64 = sqlx::query_scalar(&format!(
+        "SELECT count(*) FROM isp.mpesa_receipts WHERE {LIST_FILTER}"
     ))
     .bind(tenant.tenant_id)
     .bind(allocation)
     .bind(verification)
-    .bind(query.before)
-    .bind(query.limit.unwrap_or(50).clamp(1, 200))
+    .bind(pattern.as_deref())
+    .bind(search)
+    .bind(amount)
+    .fetch_one(&mut *tx)
+    .await?;
+    let items = sqlx::query_as::<_, ReceiptView>(&format!(
+        "SELECT {VIEW_FIELDS} FROM isp.mpesa_receipts WHERE {LIST_FILTER} \
+          ORDER BY created_at DESC, id DESC LIMIT $7 OFFSET $8"
+    ))
+    .bind(tenant.tenant_id)
+    .bind(allocation)
+    .bind(verification)
+    .bind(pattern.as_deref())
+    .bind(search)
+    .bind(amount)
+    .bind(limit)
+    .bind(offset)
     .fetch_all(&mut *tx)
     .await?;
     tx.commit().await?;
-    Ok(Json(rows))
+    Ok(Json(ReceiptPage {
+        items,
+        total,
+        limit,
+        offset,
+    }))
 }
 
 #[derive(Serialize, sqlx::FromRow)]
@@ -430,4 +521,29 @@ pub async fn get_reconciliation(
     let summary = receipts::reconciliation(&mut tx, tenant.tenant_id, from, to).await?;
     tx.commit().await?;
     Ok(Json(summary))
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+    use super::{amount_minor_from, like_pattern};
+
+    #[test]
+    fn amounts_are_read_as_money_or_not_at_all() {
+        assert_eq!(amount_minor_from("1500"), Some(150_000));
+        assert_eq!(amount_minor_from("1500.5"), Some(150_050));
+        assert_eq!(amount_minor_from("1500.50"), Some(150_050));
+        assert_eq!(amount_minor_from(".5"), Some(50));
+        assert_eq!(amount_minor_from("1.234"), None);
+        assert_eq!(amount_minor_from("abc"), None);
+        assert_eq!(amount_minor_from("-5"), None);
+        assert_eq!(amount_minor_from("."), None);
+        assert_eq!(amount_minor_from("9999999999999"), None);
+    }
+
+    #[test]
+    fn wildcards_in_a_search_are_literal() {
+        assert_eq!(like_pattern("a%b_c"), "%a\\%b\\_c%");
+        assert_eq!(like_pattern("a\\b"), "%a\\\\b%");
+    }
 }
