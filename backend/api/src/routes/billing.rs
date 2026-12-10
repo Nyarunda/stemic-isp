@@ -124,6 +124,138 @@ fn is_unique_violation(error: &sqlx::Error) -> bool {
     matches!(error, sqlx::Error::Database(db) if db.code().as_deref() == Some("23505"))
 }
 
+/// A payment to post. The single path by which money enters a wallet: staff
+/// recording and M-Pesa receipt allocation both come through here, so the
+/// journal entry, payment row, wallet movement and settlement are identical.
+pub(crate) struct NewPayment<'a> {
+    pub tenant_id: Uuid,
+    pub customer_id: Uuid,
+    pub amount_minor: i64,
+    pub method: &'a str,
+    pub external_ref: Option<&'a str>,
+    pub idempotency_key: &'a str,
+    pub received_at: Option<OffsetDateTime>,
+    /// The person recording it. `None` for the system worker.
+    pub recorded_by: Option<Uuid>,
+}
+
+pub(crate) enum PostFailure {
+    /// A unique index refused the payment: the key or receipt is already used.
+    Duplicate,
+    Api(ApiError),
+}
+
+impl From<ApiError> for PostFailure {
+    fn from(error: ApiError) -> Self {
+        PostFailure::Api(error)
+    }
+}
+
+impl From<sqlx::Error> for PostFailure {
+    fn from(error: sqlx::Error) -> Self {
+        PostFailure::Api(ApiError::from(error))
+    }
+}
+
+fn payment_error_conflict() -> ApiError {
+    ApiError::Conflict("that idempotency key or receipt reference was already used".into())
+}
+
+/// Posts one payment inside the caller's transaction. The caller has already
+/// checked for a replay; a unique-index refusal comes back as `Duplicate`.
+pub(crate) async fn post_payment(
+    conn: &mut PgConnection,
+    payment: &NewPayment<'_>,
+) -> Result<PaymentView, PostFailure> {
+    let asset_code = payment_asset_code(payment.method)
+        .ok_or_else(|| bad("method must be cash, mpesa, bank or other"))?;
+    require_open_customer(&mut *conn, payment.tenant_id, payment.customer_id).await?;
+    let accounts = account_ids(&mut *conn, payment.tenant_id, &["2100", asset_code]).await?;
+    let payment_id = Uuid::new_v4();
+    journal::post(
+        &mut *conn,
+        payment.tenant_id,
+        payment.recorded_by,
+        &NewEntry {
+            idempotency_key: format!("payment:{payment_id}"),
+            currency: "KES".into(),
+            memo: format!("Payment received ({})", payment.method),
+            lines: vec![
+                NewLine {
+                    account_id: account(&accounts, asset_code)?,
+                    debit_minor: payment.amount_minor,
+                    credit_minor: 0,
+                },
+                NewLine {
+                    account_id: account(&accounts, "2100")?,
+                    debit_minor: 0,
+                    credit_minor: payment.amount_minor,
+                },
+            ],
+        },
+        None,
+    )
+    .await?;
+    let entry_id: Uuid = sqlx::query_scalar(
+        "SELECT id FROM isp.journal_entries WHERE tenant_id = $1 AND idempotency_key = $2",
+    )
+    .bind(payment.tenant_id)
+    .bind(format!("payment:{payment_id}"))
+    .fetch_one(&mut *conn)
+    .await?;
+
+    // The database stamps the request fingerprint and refuses a future
+    // received_at or a closed customer.
+    let inserted = sqlx::query_as::<_, PaymentView>(&format!(
+        "INSERT INTO isp.payments (tenant_id, id, customer_id, amount_minor, method, \
+             external_ref, idempotency_key, request_fingerprint, received_at, recorded_by, \
+             journal_entry_id) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, decode(repeat('00', 32), 'hex'), \
+             COALESCE($8::timestamptz, now()), $9, $10) \
+         RETURNING {PAYMENT_FIELDS}"
+    ))
+    .bind(payment.tenant_id)
+    .bind(payment_id)
+    .bind(payment.customer_id)
+    .bind(payment.amount_minor)
+    .bind(payment.method)
+    .bind(payment.external_ref)
+    .bind(payment.idempotency_key)
+    .bind(payment.received_at)
+    .bind(payment.recorded_by)
+    .bind(entry_id)
+    .fetch_one(&mut *conn)
+    .await;
+    let view = match inserted {
+        Ok(view) => view,
+        Err(error) if is_unique_violation(&error) => return Err(PostFailure::Duplicate),
+        Err(error) => return Err(PostFailure::Api(payment_error(error))),
+    };
+
+    // The movement credits the wallet under the wallet row lock; the balance
+    // and revision are set by the database.
+    sqlx::query(
+        "INSERT INTO isp.wallet_movements (tenant_id, customer_id, kind, amount_minor, \
+             balance_after_minor, wallet_revision, payment_id) \
+         VALUES ($1, $2, 'payment', $3, 0, 1, $4)",
+    )
+    .bind(payment.tenant_id)
+    .bind(payment.customer_id)
+    .bind(payment.amount_minor)
+    .bind(payment_id)
+    .execute(&mut *conn)
+    .await?;
+    // Money in the wallet pays the oldest open invoices straight away.
+    settlement::settle_customer(
+        &mut *conn,
+        payment.tenant_id,
+        payment.customer_id,
+        payment.recorded_by,
+    )
+    .await?;
+    Ok(view)
+}
+
 pub async fn record_payment(
     State(state): State<AppState>,
     meta: ClientMeta,
@@ -138,8 +270,8 @@ pub async fn record_payment(
         )));
     }
     let method = request.method.trim().to_string();
-    let asset_code = payment_asset_code(&method)
-        .ok_or_else(|| bad("method must be cash, mpesa, bank or other"))?;
+    // Validate the method up front; the posting path looks the account up itself.
+    payment_asset_code(&method).ok_or_else(|| bad("method must be cash, mpesa, bank or other"))?;
     let external_ref = match request.external_ref.as_deref() {
         None | Some("") => None,
         Some(value) => Some(
@@ -199,88 +331,32 @@ pub async fn record_payment(
             };
         }
 
-        require_open_customer(&mut tx, tenant.tenant_id, customer_id).await?;
-        let accounts = account_ids(&mut tx, tenant.tenant_id, &["2100", asset_code]).await?;
-        let payment_id = Uuid::new_v4();
-        journal::post(
+        let payment = match post_payment(
             &mut tx,
-            tenant.tenant_id,
-            Some(ctx.user_id),
-            &NewEntry {
-                idempotency_key: format!("payment:{payment_id}"),
-                currency: "KES".into(),
-                memo: format!("Payment received ({method})"),
-                lines: vec![
-                    NewLine {
-                        account_id: account(&accounts, asset_code)?,
-                        debit_minor: request.amount_minor,
-                        credit_minor: 0,
-                    },
-                    NewLine {
-                        account_id: account(&accounts, "2100")?,
-                        debit_minor: 0,
-                        credit_minor: request.amount_minor,
-                    },
-                ],
+            &NewPayment {
+                tenant_id: tenant.tenant_id,
+                customer_id,
+                amount_minor: request.amount_minor,
+                method: &method,
+                external_ref: external_ref.as_deref(),
+                idempotency_key: &key,
+                received_at: request.received_at,
+                recorded_by: Some(ctx.user_id),
             },
-            None,
         )
-        .await?;
-        let entry_id: Uuid = sqlx::query_scalar(
-            "SELECT id FROM isp.journal_entries WHERE tenant_id = $1 AND idempotency_key = $2",
-        )
-        .bind(tenant.tenant_id)
-        .bind(format!("payment:{payment_id}"))
-        .fetch_one(&mut *tx)
-        .await?;
-
-        // The database stamps the request fingerprint and refuses a future
-        // received_at or a closed customer.
-        let inserted = sqlx::query_as::<_, PaymentView>(&format!(
-            "INSERT INTO isp.payments (tenant_id, id, customer_id, amount_minor, method, \
-                 external_ref, idempotency_key, request_fingerprint, received_at, recorded_by, \
-                 journal_entry_id) \
-             VALUES ($1, $2, $3, $4, $5, $6, $7, decode(repeat('00', 32), 'hex'), \
-                 COALESCE($8::timestamptz, now()), $9, $10) \
-             RETURNING {PAYMENT_FIELDS}"
-        ))
-        .bind(tenant.tenant_id)
-        .bind(payment_id)
-        .bind(customer_id)
-        .bind(request.amount_minor)
-        .bind(&method)
-        .bind(&external_ref)
-        .bind(&key)
-        .bind(request.received_at)
-        .bind(ctx.user_id)
-        .bind(entry_id)
-        .fetch_one(&mut *tx)
-        .await;
-        let payment = match inserted {
+        .await
+        {
             Ok(payment) => payment,
-            Err(error) if is_unique_violation(&error) && attempt == 0 => {
+            Err(PostFailure::Duplicate) if attempt == 0 => {
                 drop(tx);
                 continue;
             }
-            Err(error) => return Err(payment_error(error)),
+            Err(PostFailure::Duplicate) => {
+                return Err(payment_error_conflict());
+            }
+            Err(PostFailure::Api(error)) => return Err(error),
         };
-
-        // The movement credits the wallet under the wallet row lock; the
-        // balance and revision are set by the database.
-        sqlx::query(
-            "INSERT INTO isp.wallet_movements (tenant_id, customer_id, kind, amount_minor, \
-                 balance_after_minor, wallet_revision, payment_id) \
-             VALUES ($1, $2, 'payment', $3, 0, 1, $4)",
-        )
-        .bind(tenant.tenant_id)
-        .bind(customer_id)
-        .bind(request.amount_minor)
-        .bind(payment_id)
-        .execute(&mut *tx)
-        .await?;
-        // Money in the wallet pays the oldest open invoices straight away.
-        settlement::settle_customer(&mut tx, tenant.tenant_id, customer_id, Some(ctx.user_id))
-            .await?;
+        let payment_id = payment.id;
         audit::record(
             &mut tx,
             &AuditEvent::new("payments.record", Outcome::Success)

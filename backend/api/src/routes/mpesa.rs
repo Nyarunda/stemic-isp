@@ -44,6 +44,7 @@ struct Row {
     enabled: bool,
     paybill_shortcode: Option<String>,
     till_number: Option<String>,
+    alert_phone: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -58,13 +59,15 @@ pub struct MpesaSettings {
     pub enabled: bool,
     pub paybill_shortcode: Option<String>,
     pub till_number: Option<String>,
+    /// Where the owner is texted about conflicts and failures.
+    pub alert_phone: Option<String>,
     /// Whether credentials are stored. Their values are never returned.
     pub credentials: CredentialsSet,
 }
 
 async fn load(conn: &mut sqlx::PgConnection, tenant_id: Uuid) -> ApiResult<(Row, CredentialsSet)> {
     let row = sqlx::query_as::<_, Row>(
-        "SELECT environment, enabled, paybill_shortcode, till_number \
+        "SELECT environment, enabled, paybill_shortcode, till_number, alert_phone \
            FROM isp.mpesa_settings WHERE tenant_id = $1",
     )
     .bind(tenant_id)
@@ -75,6 +78,7 @@ async fn load(conn: &mut sqlx::PgConnection, tenant_id: Uuid) -> ApiResult<(Row,
         enabled: false,
         paybill_shortcode: None,
         till_number: None,
+        alert_phone: None,
     });
     let names = secrets_store::list(&mut *conn, tenant_id).await?;
     let has = |environment: &str| names.iter().any(|s| s.name == secret_name(environment));
@@ -91,6 +95,7 @@ fn view(row: Row, credentials: CredentialsSet) -> MpesaSettings {
         enabled: row.enabled,
         paybill_shortcode: row.paybill_shortcode,
         till_number: row.till_number,
+        alert_phone: row.alert_phone,
         credentials,
     }
 }
@@ -113,6 +118,8 @@ pub struct PutSettings {
     pub enabled: bool,
     pub paybill_shortcode: Option<String>,
     pub till_number: Option<String>,
+    #[serde(default)]
+    pub alert_phone: Option<String>,
 }
 
 /// Replaces the settings. Switching it on needs a shortcode and stored
@@ -141,6 +148,19 @@ pub async fn put_settings(
     };
     let paybill = clean(&request.paybill_shortcode)?;
     let till = clean(&request.till_number)?;
+    let alert_phone = match request
+        .alert_phone
+        .as_deref()
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+    {
+        None => None,
+        Some(raw) => Some(
+            crate::auth::identifier::normalise_phone(raw)
+                .filter(|p| crate::sms::valid_phone(p))
+                .ok_or_else(|| bad("the alert phone must be a Kenyan mobile number"))?,
+        ),
+    };
     if request.enabled && paybill.is_none() && till.is_none() {
         return Err(bad("enter a Paybill or a Till number before switching on"));
     }
@@ -173,10 +193,11 @@ pub async fn put_settings(
     }
     sqlx::query(
         "INSERT INTO isp.mpesa_settings (tenant_id, environment, enabled, paybill_shortcode, \
-             till_number, updated_by) VALUES ($1, $2, $3, $4, $5, $6) \
+             till_number, updated_by, alert_phone) VALUES ($1, $2, $3, $4, $5, $6, $7) \
          ON CONFLICT (tenant_id) DO UPDATE SET environment = EXCLUDED.environment, \
              enabled = EXCLUDED.enabled, paybill_shortcode = EXCLUDED.paybill_shortcode, \
              till_number = EXCLUDED.till_number, updated_by = EXCLUDED.updated_by, \
+             alert_phone = EXCLUDED.alert_phone, \
              updated_at = now()",
     )
     .bind(tenant.tenant_id)
@@ -185,6 +206,7 @@ pub async fn put_settings(
     .bind(&paybill)
     .bind(&till)
     .bind(ctx.user_id)
+    .bind(&alert_phone)
     .execute(&mut *tx)
     .await?;
     audit::record(
@@ -196,6 +218,7 @@ pub async fn put_settings(
             .details(json!({
                 "environment": request.environment, "enabled": request.enabled,
                 "paybill": paybill.is_some(), "till": till.is_some(),
+                "alert_phone": alert_phone.is_some(),
                 "was_enabled": current.enabled, "was_environment": current.environment
             })),
     )

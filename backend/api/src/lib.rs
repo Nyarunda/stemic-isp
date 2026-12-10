@@ -13,6 +13,7 @@ pub mod error;
 pub mod invitation_mail;
 pub mod journal;
 pub mod middleware;
+pub mod mpesa_receipts;
 pub mod outbox;
 pub mod router_manager;
 pub mod routes;
@@ -27,9 +28,9 @@ use axum::{middleware as axum_middleware, Extension, Router};
 
 use crate::routes::{
     auth as auth_routes, billing, billing_settings, customers, health, invitations,
-    journal as journal_routes, mpesa, phone, plans, platform, platform_staff, platform_support,
-    portal, refunds, reports, reversal, routers, settlement, sms as sms_routes, subscriptions,
-    tenant, voucher_voids, vouchers, wireguard,
+    journal as journal_routes, mpesa, mpesa_receipts as mpesa_receipt_routes, phone, plans,
+    platform, platform_staff, platform_support, portal, refunds, reports, reversal, routers,
+    settlement, sms as sms_routes, subscriptions, tenant, voucher_voids, vouchers, wireguard,
 };
 use crate::state::AppState;
 
@@ -175,6 +176,43 @@ pub fn app(state: AppState) -> Router {
         .route(
             "/mpesa/credentials/{environment}",
             put(mpesa::put_credentials),
+        )
+        .route("/mpesa/receipts", get(mpesa_receipt_routes::list_receipts))
+        .route(
+            "/mpesa/receipts/{id}",
+            get(mpesa_receipt_routes::get_receipt),
+        )
+        .route(
+            "/mpesa/receipts/{id}/verify",
+            post(mpesa_receipt_routes::verify_receipt),
+        )
+        .route(
+            "/mpesa/receipts/{id}/assign",
+            post(mpesa_receipt_routes::assign_receipt),
+        )
+        .route(
+            "/mpesa/receipts/{id}/hold",
+            post(mpesa_receipt_routes::hold_receipt),
+        )
+        .route(
+            "/mpesa/receipts/{id}/release",
+            post(mpesa_receipt_routes::release_receipt),
+        )
+        .route(
+            "/mpesa/receipts/{id}/dismiss",
+            post(mpesa_receipt_routes::dismiss_receipt),
+        )
+        .route(
+            "/mpesa/reconciliation",
+            get(mpesa_receipt_routes::get_reconciliation),
+        )
+        .route(
+            "/mpesa/conflicts",
+            get(mpesa_receipt_routes::list_conflicts),
+        )
+        .route(
+            "/mpesa/conflicts/{id}/resolve",
+            post(mpesa_receipt_routes::resolve_conflict),
         )
         .route("/sms/provider", put(sms_routes::put_provider))
         .route("/sms/test", post(sms_routes::send_test))
