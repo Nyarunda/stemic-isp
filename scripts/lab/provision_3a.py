@@ -442,6 +442,7 @@ def approval_candidate(a, identities, user, links, peers):
     if a.get("offload_preparation_authorized") is True:
         import offload_preflight_3a as offload
         candidate["inventory_tools"] = offload.verify_bootstrap_fields(a)
+        candidate["reviewed_inventory_binary_sha256"] = dict(a["reviewed_inventory_binary_sha256"])
     candidate.update(probe_role_reviewed=False, probe_topology_reviewed=False,
                      evidence_readback_authorized=False,
                      external_owner_reviewed=False, scoped_actuator_reviewed=False,
@@ -451,7 +452,7 @@ def approval_candidate(a, identities, user, links, peers):
                      network_readback_reviewed=False, inventory_collector_reviewed=False,
                      witness_acquisition_reviewed=False, inventory_stream_reviewed=False,
                      inventory_tools_reviewed=False, inventory_offloads_reviewed=False,
-                     offload_preparation_reviewed=False)
+                     offload_preparation_reviewed=False, inventory_binary_provenance_reviewed=False)
     return candidate
 
 
