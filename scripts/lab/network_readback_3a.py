@@ -290,7 +290,8 @@ def review_live_dependencies(owner, monitor, supervisor, reader, boot, generatio
             and isinstance(supervisor, systemd.owned.runtime.SupervisorPipe)
             and isinstance(reader, stream.BoundReader), "prelink_binding_missing")
     try:
-        require(not owner.latched and monitor.ready and not monitor.failed,
+        require(monitor.a.get("network_readback_reviewed") is True
+                and not owner.latched and monitor.ready and not monitor.failed,
                 "owner_not_ready")
         monitor.check(force=True)
         require(supervisor.poll_once() == "observing_not_permission",
