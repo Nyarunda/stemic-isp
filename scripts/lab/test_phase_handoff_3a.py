@@ -12,7 +12,7 @@ KEYS = {"owner": b"A" * 32, "observer": b"B" * 32}
 BOOT = "fixture-boot"
 APPROVAL = "a" * 64
 NONCE = "b" * 32
-DOMAIN = b"stemic-3a-handoff-v1\\x00"
+DOMAIN = b"stemic-3a-handoff-v1\x00"
 
 
 def sign(frame, key=None):
@@ -107,3 +107,12 @@ class HandoffTests(unittest.TestCase):
                 model.admit()
         with self.assertRaisesRegex(lab.Blocked, "handoff_latched"):
             self.ledger.accept(frame, sign(frame))
+
+    def test_domain_separator_is_nul(self):
+        self.assertEqual(DOMAIN[-1:], bytes([0]))
+        self.assertEqual(DOMAIN[:-1], b"stemic-3a-handoff-v1")
+        frame = self.frame()
+        legacy_tag = hmac.digest(KEYS["owner"],
+                                 b"stemic-3a-handoff-v1" + bytes([92]) + b"x00"
+                                 + model.canonical(frame), "sha256")
+        self.reject(frame, legacy_tag, "handoff_authentication_failed")
