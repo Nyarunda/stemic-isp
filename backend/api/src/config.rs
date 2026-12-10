@@ -116,8 +116,9 @@ impl Config {
         let loopback_bind = bind
             .parse::<std::net::SocketAddr>()
             .is_ok_and(|address| address.ip().is_loopback());
-        let portal_mock_payments = parse_mock_flag(env::var("PORTAL_MOCK_PAYMENTS").ok().as_deref())
-            .ok_or(ConfigError::Invalid("PORTAL_MOCK_PAYMENTS"))?;
+        let portal_mock_payments =
+            parse_mock_flag(env::var("PORTAL_MOCK_PAYMENTS").ok().as_deref())
+                .ok_or(ConfigError::Invalid("PORTAL_MOCK_PAYMENTS"))?;
         if !mock_payments_allowed(portal_mock_payments, cookie_secure, loopback_bind) {
             return Err(ConfigError::Invalid("PORTAL_MOCK_PAYMENTS"));
         }
@@ -175,7 +176,9 @@ mod tests {
         assert_eq!(parse_mock_flag(Some("false")), Some(false));
         assert_eq!(parse_mock_flag(Some("true")), Some(true));
         // Invalid or ambiguous values fail closed (startup refused).
-        for bad in ["", "TRUE", "True", "1", "0", "yes", "no", " true", "true ", "on"] {
+        for bad in [
+            "", "TRUE", "True", "1", "0", "yes", "no", " true", "true ", "on",
+        ] {
             assert_eq!(parse_mock_flag(Some(bad)), None, "{bad:?}");
         }
     }
