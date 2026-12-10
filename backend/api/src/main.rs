@@ -111,6 +111,16 @@ async fn main() -> Result<(), Box<dyn Error>> {
             if let Err(error) = isp_api::mpesa_receipts::run_once(&receipt_state).await {
                 tracing::warn!(%error, "M-Pesa receipt pass failed");
             }
+            // Asks Safaricom about pending receipts; does nothing in a build
+            // without a wired transport.
+            if let Err(error) = isp_api::mpesa_status::request_statuses(
+                &receipt_state.pool,
+                &isp_api::mpesa_status::NotWired,
+            )
+            .await
+            {
+                tracing::warn!(%error, "M-Pesa status pass failed");
+            }
         }
     });
     tracing::info!(address = %bind, "listening");

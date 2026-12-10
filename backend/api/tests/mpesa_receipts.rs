@@ -11,6 +11,9 @@ use common::{unique, TestApp, PASSWORD};
 use http_body_util::BodyExt;
 use isp_api::db::{self, Scope};
 use isp_api::mpesa_receipts::{self, Ingested, NewReceipt, StatusOutcome, StatusResult};
+use isp_api::mpesa_status::{
+    self, BoxFuture, DarajaTransport, NotWired, StatusRequest, TransportError,
+};
 use serde_json::{json, Value};
 use time::{Duration, OffsetDateTime};
 use tower::ServiceExt;
@@ -1822,4 +1825,230 @@ async fn the_callback_intake_is_gated_stored_and_never_credits() {
         .await,
         0
     );
+}
+
+/// A stand-in for Safaricom's side: it records what would be sent.
+struct Recorder {
+    sent: std::sync::Mutex<Vec<StatusRequest>>,
+    refuse: std::sync::atomic::AtomicBool,
+}
+
+impl DarajaTransport for Recorder {
+    fn is_wired(&self) -> bool {
+        true
+    }
+    fn send_status_request<'a>(
+        &'a self,
+        request: &'a StatusRequest,
+    ) -> BoxFuture<'a, Result<(), TransportError>> {
+        Box::pin(async move {
+            if self.refuse.load(std::sync::atomic::Ordering::SeqCst) {
+                return Err(TransportError::Failed("refused".into()));
+            }
+            self.sent.lock().unwrap().push(request.clone());
+            Ok(())
+        })
+    }
+}
+
+/// The newest question about a receipt: its id and state.
+async fn question(app: &TestApp, tenant: Uuid, receipt: Uuid) -> Option<(Uuid, String)> {
+    let mut tx = db::begin_scoped(&app.app_pool, &worker(tenant))
+        .await
+        .unwrap();
+    let row = sqlx::query_as(
+        "SELECT id, state FROM isp.mpesa_status_requests WHERE receipt_id = $1 \
+          ORDER BY created_at DESC, id DESC LIMIT 1",
+    )
+    .bind(receipt)
+    .fetch_optional(&mut *tx)
+    .await
+    .unwrap();
+    tx.rollback().await.unwrap();
+    row
+}
+
+/// Runs the worker until it has dealt with this receipt (other tests' receipts
+/// share the database and may be asked about first).
+async fn ask(
+    app: &TestApp,
+    transport: &dyn DarajaTransport,
+    tenant: Uuid,
+    receipt: Uuid,
+) -> (Uuid, String) {
+    for _ in 0..60 {
+        mpesa_status::request_statuses(&app.state.pool, transport)
+            .await
+            .unwrap();
+        if let Some(found) = question(app, tenant, receipt).await {
+            return found;
+        }
+    }
+    panic!("the receipt was never asked about");
+}
+
+fn answer(receipt_no: &str, amount_minor: i64, shortcode: &str) -> String {
+    json!({"Result": {"ResultCode": 0, "ResultParameters": {"ResultParameter": [
+        {"Key": "ReceiptNo", "Value": receipt_no},
+        {"Key": "Amount", "Value": format!("{}.{:02}", amount_minor / 100, amount_minor % 100)},
+        {"Key": "ShortCode", "Value": shortcode},
+    ]}}})
+    .to_string()
+}
+
+async fn verification_of(app: &TestApp, tenant: Uuid, receipt: Uuid) -> String {
+    let mut tx = db::begin_scoped(&app.app_pool, &worker(tenant))
+        .await
+        .unwrap();
+    let state: String =
+        sqlx::query_scalar("SELECT verification FROM isp.mpesa_receipts WHERE id = $1")
+            .bind(receipt)
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap();
+    tx.rollback().await.unwrap();
+    state
+}
+
+#[tokio::test]
+async fn a_status_question_is_asked_once_and_only_a_gated_complete_answer_verifies() {
+    let Some(app) = common::setup().await else {
+        return;
+    };
+    let isp = isp(&app, true).await;
+    const SAFARICOM: &str = "198.51.100.7";
+    const STRANGER: &str = "203.0.113.9";
+    let production_path = new_token(&app, &isp.owner, "production").await;
+    let sandbox_path = new_token(&app, &isp.owner, "sandbox").await;
+    let put = app
+        .call(
+            Method::PUT,
+            "/api/mpesa/callbacks/allowed-ips",
+            Some(&isp.owner),
+            Some(json!({"ips": ["198.51.100.0/24"]})),
+        )
+        .await;
+    assert_eq!(put.status, StatusCode::NO_CONTENT);
+    let base = production_path
+        .trim_end_matches("/confirmation")
+        .to_string();
+    let sandbox_base = sandbox_path.trim_end_matches("/confirmation").to_string();
+
+    let good = store(&app, &isp, "production", PAYBILL, 250_000, Some("1")).await;
+    let wrong_amount = store(&app, &isp, "production", PAYBILL, 300_000, Some("2")).await;
+    let refused = store(&app, &isp, "production", PAYBILL, 400_000, Some("3")).await;
+
+    // A build without a wired transport asks nothing.
+    let none = mpesa_status::request_statuses(&app.state.pool, &NotWired)
+        .await
+        .unwrap();
+    assert_eq!(none, mpesa_status::Report::default());
+    assert!(question(&app, isp.tenant, good.id).await.is_none());
+
+    // With a transport, each receipt is asked about once, then left alone.
+    let transport = Recorder {
+        sent: Default::default(),
+        refuse: Default::default(),
+    };
+    let (good_q, state) = ask(&app, &transport, isp.tenant, good.id).await;
+    assert_eq!(state, "sent");
+    let (wrong_q, _) = ask(&app, &transport, isp.tenant, wrong_amount.id).await;
+    let (refused_q, _) = ask(&app, &transport, isp.tenant, refused.id).await;
+    for _ in 0..3 {
+        mpesa_status::request_statuses(&app.state.pool, &transport)
+            .await
+            .unwrap();
+    }
+    let mine = |receipt_no: &str| {
+        transport
+            .sent
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|r| r.tenant_id == isp.tenant && r.receipt_no == receipt_no)
+            .count()
+    };
+    assert_eq!(mine(&good.trans_id), 1);
+    assert_eq!(mine(&wrong_amount.trans_id), 1);
+
+    // The answer is refused unless it comes with the token, from the allowed
+    // address, for a real open question, and in the right environment.
+    let body = answer(&good.trans_id, 250_000, PAYBILL);
+    let at = |base: &str, id: Uuid| format!("{base}/status/{id}");
+    let (code, _) = callback(&app, &at(&base, good_q), STRANGER, body.clone()).await;
+    assert_eq!(code, StatusCode::FORBIDDEN);
+    let token = base.split('/').nth(5).unwrap().to_string();
+    let (code, _) = callback(
+        &app,
+        &at(&base.replace(&token, &"0".repeat(64)), good_q),
+        SAFARICOM,
+        body.clone(),
+    )
+    .await;
+    assert_eq!(code, StatusCode::NOT_FOUND);
+    let (code, _) = callback(&app, &at(&base, Uuid::new_v4()), SAFARICOM, body.clone()).await;
+    assert_eq!(code, StatusCode::NOT_FOUND);
+    let (code, _) = callback(&app, &at(&sandbox_base, good_q), STRANGER, body.clone()).await;
+    assert_eq!(
+        code,
+        StatusCode::FORBIDDEN,
+        "a sandbox token cannot answer a production question"
+    );
+    let (code, _) = callback(&app, &at(&base, good_q), SAFARICOM, "{}".into()).await;
+    assert_eq!(code, StatusCode::BAD_REQUEST);
+    let partial = json!({"Result": {"ResultCode": 0}}).to_string();
+    let (code, _) = callback(&app, &at(&base, good_q), SAFARICOM, partial).await;
+    assert_eq!(code, StatusCode::BAD_REQUEST);
+    assert_eq!(verification_of(&app, isp.tenant, good.id).await, "pending");
+
+    // The complete, agreeing answer verifies the receipt, once.
+    let (code, ack) = callback(&app, &at(&base, good_q), SAFARICOM, body.clone()).await;
+    assert_eq!(code, StatusCode::OK, "{ack:?}");
+    assert_eq!(verification_of(&app, isp.tenant, good.id).await, "verified");
+    assert_eq!(
+        question(&app, isp.tenant, good.id).await.unwrap().1,
+        "answered"
+    );
+    let (code, _) = callback(&app, &at(&base, good_q), SAFARICOM, body).await;
+    assert_eq!(
+        code,
+        StatusCode::NOT_FOUND,
+        "an answered question cannot be answered again"
+    );
+
+    // An answer that disagrees on any fact fails the receipt instead.
+    let (code, _) = callback(
+        &app,
+        &at(&base, wrong_q),
+        SAFARICOM,
+        answer(&wrong_amount.trans_id, 1, PAYBILL),
+    )
+    .await;
+    assert_eq!(code, StatusCode::OK);
+    assert_eq!(
+        verification_of(&app, isp.tenant, wrong_amount.id).await,
+        "failed"
+    );
+    // So does Safaricom saying it does not know the transaction.
+    let declined = json!({"Result": {"ResultCode": 2001}}).to_string();
+    let (code, _) = callback(&app, &at(&base, refused_q), SAFARICOM, declined).await;
+    assert_eq!(code, StatusCode::OK);
+    assert_eq!(
+        verification_of(&app, isp.tenant, refused.id).await,
+        "failed"
+    );
+
+    // A transport that cannot send leaves a failed question and a pending receipt.
+    let unlucky = store(&app, &isp, "production", PAYBILL, 500_000, Some("4")).await;
+    transport
+        .refuse
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let (_, state) = ask(&app, &transport, isp.tenant, unlucky.id).await;
+    assert_eq!(state, "failed");
+    assert_eq!(
+        verification_of(&app, isp.tenant, unlucky.id).await,
+        "pending"
+    );
+    // Nothing was credited by any of this.
+    assert_eq!(payments(&app, isp.tenant).await, 0);
 }

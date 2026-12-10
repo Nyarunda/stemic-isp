@@ -15,6 +15,7 @@ pub mod journal;
 pub mod middleware;
 pub mod mpesa_c2b;
 pub mod mpesa_receipts;
+pub mod mpesa_status;
 pub mod outbox;
 pub mod router_manager;
 pub mod routes;
@@ -320,11 +321,17 @@ pub fn app(state: AppState) -> Router {
     // Safaricom's servers post here. They send no browser Origin, so this
     // route sits outside the same-origin check; the token and address checks
     // in the handler protect it instead.
-    let callbacks = Router::new().route(
-        "/api/public/pay-callbacks/{tenant_id}/{token}/confirmation",
-        post(mpesa_callbacks::confirmation)
-            .layer(DefaultBodyLimit::max(crate::mpesa_c2b::MAX_BODY_BYTES)),
-    );
+    let callbacks = Router::new()
+        .route(
+            "/api/public/pay-callbacks/{tenant_id}/{token}/confirmation",
+            post(mpesa_callbacks::confirmation)
+                .layer(DefaultBodyLimit::max(crate::mpesa_c2b::MAX_BODY_BYTES)),
+        )
+        .route(
+            "/api/public/pay-callbacks/{tenant_id}/{token}/status/{request_id}",
+            post(mpesa_callbacks::status_result)
+                .layer(DefaultBodyLimit::max(crate::mpesa_c2b::MAX_BODY_BYTES)),
+        );
 
     Router::new()
         .route("/health/live", get(health::live))

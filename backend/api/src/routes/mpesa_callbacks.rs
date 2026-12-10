@@ -29,6 +29,7 @@ use crate::db::{self, Scope};
 use crate::error::{ApiError, ApiResult};
 use crate::mpesa_c2b::{self as c2b, contract};
 use crate::mpesa_receipts::{self as receipts, Ingested};
+use crate::mpesa_status as status;
 use crate::secrets_store;
 use crate::state::AppState;
 
@@ -284,23 +285,27 @@ async fn reject(
     let _ = tx.commit().await;
 }
 
-pub async fn confirmation(
-    State(state): State<AppState>,
-    meta: ClientMeta,
-    Path((tenant_id, token)): Path<(Uuid, String)>,
-    body: Bytes,
-) -> ApiResult<Json<Value>> {
-    // Anything that fails below counts against the sender's address.
-    let fail = |error: ApiError| -> ApiError {
-        match state.callback_limit.check(meta.ip.as_deref()) {
-            Ok(()) => error,
-            Err(limited) => limited,
-        }
-    };
-    if !c2b::token_shaped(&token) || body.len() > c2b::MAX_BODY_BYTES {
-        return Err(fail(ApiError::NotFound));
+/// Counts a refused attempt against the sender's address.
+fn counted(state: &AppState, meta: &ClientMeta, error: ApiError) -> ApiError {
+    match state.callback_limit.check(meta.ip.as_deref()) {
+        Ok(()) => error,
+        Err(limited) => limited,
     }
+}
 
+/// Decides whether a request from Safaricom's side may be acted on, and for
+/// which environment: the address must carry a valid token, and for production
+/// it must also come from the owner's allow-list. Used by every public callback.
+async fn admit(
+    state: &AppState,
+    meta: &ClientMeta,
+    tenant_id: Uuid,
+    token: &str,
+    body_len: usize,
+) -> ApiResult<&'static str> {
+    if !c2b::token_shaped(token) || body_len > c2b::MAX_BODY_BYTES {
+        return Err(counted(state, meta, ApiError::NotFound));
+    }
     let mut tx = db::begin_scoped(&state.pool, &worker(tenant_id)).await?;
     let keyring = &state.config.keyring;
     let sandbox = secrets_store::get(
@@ -317,15 +322,14 @@ pub async fn confirmation(
         &c2b::callback_secret_name("production"),
     )
     .await?;
-    let Some(environment) = environment_for(&token, sandbox.as_deref(), production.as_deref())
+    let Some(environment) = environment_for(token, sandbox.as_deref(), production.as_deref())
     else {
         tx.rollback().await?;
         // Unknown ISP, unset token and wrong token all look the same.
-        return Err(fail(ApiError::NotFound));
+        return Err(counted(state, meta, ApiError::NotFound));
     };
-
     if environment == "production" {
-        let allowed = load_allowed(&mut tx, &state, tenant_id).await?;
+        let allowed = load_allowed(&mut tx, state, tenant_id).await?;
         tx.rollback().await?;
         let permitted = !allowed.is_empty()
             && TrustedProxies::parse(&allowed.join(","))
@@ -342,12 +346,24 @@ pub async fn confirmation(
             } else {
                 "address_not_allowed"
             };
-            reject(&state, tenant_id, &meta, environment, reason).await;
-            return Err(fail(ApiError::Forbidden));
+            reject(state, tenant_id, meta, environment, reason).await;
+            return Err(counted(state, meta, ApiError::Forbidden));
         }
-        tx = db::begin_scoped(&state.pool, &worker(tenant_id)).await?;
+    } else {
+        tx.rollback().await?;
     }
+    Ok(environment)
+}
 
+pub async fn confirmation(
+    State(state): State<AppState>,
+    meta: ClientMeta,
+    Path((tenant_id, token)): Path<(Uuid, String)>,
+    body: Bytes,
+) -> ApiResult<Json<Value>> {
+    let environment = admit(&state, &meta, tenant_id, &token, body.len()).await?;
+    let fail = |error: ApiError| counted(&state, &meta, error);
+    let mut tx = db::begin_scoped(&state.pool, &worker(tenant_id)).await?;
     let parsed = match contract::parse_confirmation(&body) {
         Ok(parsed) => parsed,
         Err(error) => {
@@ -383,6 +399,93 @@ pub async fn confirmation(
     tx.commit().await?;
     // A duplicate or a conflict is still answered as received: the first copy
     // stands, and a refusal would only make the sender repeat itself.
+    Ok(Json(contract::acknowledgement()))
+}
+
+/// Safaricom's answer to a Transaction Status question. The address carries the
+/// id of the question, so the answer is tied to one receipt by us, not by
+/// anything Safaricom echoes. It can verify a receipt only if it establishes all
+/// five facts (see `mpesa_receipts::apply_status_result`).
+pub async fn status_result(
+    State(state): State<AppState>,
+    meta: ClientMeta,
+    Path((tenant_id, token, request_id)): Path<(Uuid, String, Uuid)>,
+    body: Bytes,
+) -> ApiResult<Json<Value>> {
+    let environment = admit(&state, &meta, tenant_id, &token, body.len()).await?;
+    let fail = |error: ApiError| counted(&state, &meta, error);
+    let parsed = match status::contract::parse_result(&body) {
+        Ok(parsed) => parsed,
+        Err(error) => {
+            reject(&state, tenant_id, &meta, environment, &error.code()).await;
+            return Err(fail(bad("unreadable status result")));
+        }
+    };
+    let mut tx = db::begin_scoped(&state.pool, &worker(tenant_id)).await?;
+    // One answer per question, and only for a question we asked recently.
+    let open: Option<(Uuid, String)> = sqlx::query_as(
+        "SELECT r.id, r.environment FROM isp.mpesa_status_requests q \
+           JOIN isp.mpesa_receipts r ON r.id = q.receipt_id \
+          WHERE q.id = $1 AND q.tenant_id = $2 AND q.state = 'sent' \
+            AND q.created_at > now() - interval '24 hours' \
+          FOR UPDATE OF q",
+    )
+    .bind(request_id)
+    .bind(tenant_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some((receipt_id, receipt_environment)) = open else {
+        tx.rollback().await?;
+        reject(&state, tenant_id, &meta, environment, "unknown_request").await;
+        return Err(fail(ApiError::NotFound));
+    };
+    if receipt_environment != environment {
+        tx.rollback().await?;
+        reject(
+            &state,
+            tenant_id,
+            &meta,
+            environment,
+            "environment_mismatch",
+        )
+        .await;
+        return Err(fail(ApiError::Forbidden));
+    }
+    let result = receipts::StatusResult {
+        tenant_id,
+        environment: environment.to_string(),
+        receipt_no: parsed.receipt_no,
+        amount_minor: parsed.amount_minor,
+        shortcode: parsed.shortcode,
+        success: parsed.success,
+    };
+    let verdict = match receipts::apply_status_result(&mut tx, tenant_id, receipt_id, &result).await
+    {
+        Ok(receipts::StatusOutcome::Verified) => "verified",
+        Ok(receipts::StatusOutcome::Failed) => "failed",
+        Ok(receipts::StatusOutcome::AlreadyVerified) => "already_verified",
+        // The receipt moved on (for example a person dealt with it): the
+        // answer is no longer needed, so it is acknowledged and set aside.
+        Err(ApiError::Conflict(_)) => "set_aside",
+        Err(other) => return Err(other),
+    };
+    sqlx::query(
+        "UPDATE isp.mpesa_status_requests SET state = 'answered', answered_at = now() \
+          WHERE id = $1",
+    )
+    .bind(request_id)
+    .execute(&mut *tx)
+    .await?;
+    audit::record(
+        &mut tx,
+        &AuditEvent::new("mpesa.status.answered", Outcome::Success)
+            .tenant(tenant_id)
+            .target("mpesa_receipt", receipt_id)
+            .ip(meta.ip.as_deref())
+            .details(json!({ "environment": environment, "verdict": verdict })),
+    )
+    .await?;
+    tx.commit().await?;
     Ok(Json(contract::acknowledgement()))
 }
 
