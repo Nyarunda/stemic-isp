@@ -144,6 +144,7 @@ class OwnedInventory:
 
     def poll_once(self, owner):
         gate()
+        require(isinstance(owner, owned.ext.Owner), "wrong_inventory_containment_owner")
         if owner.latched:
             return "containment_required"
         try:
@@ -200,6 +201,7 @@ class OwnedInventory:
         verified closure or completion of the entire transition, stale
         evidence must contain. No transition implementation here.
         """
+        gate()
         result = self.status(owner, now)
         if result != "independent_down_inventory_candidate_not_authority":
             if not owner.latched:
