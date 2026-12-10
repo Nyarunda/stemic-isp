@@ -32,6 +32,7 @@ pub enum Kind {
     InvoiceDue,
     InvoiceOverdue,
     SubscriptionExpiry,
+    MpesaAlert,
 }
 
 impl Kind {
@@ -43,6 +44,7 @@ impl Kind {
             Kind::InvoiceDue => "invoice_due",
             Kind::InvoiceOverdue => "invoice_overdue",
             Kind::SubscriptionExpiry => "subscription_expiry",
+            Kind::MpesaAlert => "mpesa_alert",
         }
     }
 
@@ -54,6 +56,7 @@ impl Kind {
             "invoice_due" => Kind::InvoiceDue,
             "invoice_overdue" => Kind::InvoiceOverdue,
             "subscription_expiry" => Kind::SubscriptionExpiry,
+            "mpesa_alert" => Kind::MpesaAlert,
             _ => return None,
         })
     }
@@ -96,7 +99,8 @@ impl Row {
             && match kind {
                 Kind::PaymentReceipt => self.receipts_enabled,
                 Kind::HotspotPass => self.passes_enabled,
-                Kind::Test => true,
+                // An operational alert to the owner, not a customer message.
+                Kind::Test | Kind::MpesaAlert => true,
                 Kind::InvoiceDue => self.invoice_due_enabled,
                 Kind::InvoiceOverdue => self.invoice_overdue_enabled,
                 Kind::SubscriptionExpiry => self.expiry_enabled,
@@ -477,7 +481,7 @@ async fn send_one(state: &AppState, notice: &Due, now: OffsetDateTime) -> Step {
                 return Step::Skip("not_needed");
             }
         }
-        if kind != Kind::Test {
+        if kind != Kind::Test && kind != Kind::MpesaAlert {
             let opted_out: bool = sqlx::query_scalar(
                 "SELECT EXISTS(SELECT 1 FROM isp.sms_opt_outs WHERE tenant_id = $1 AND phone = $2)",
             )

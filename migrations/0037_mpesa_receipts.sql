@@ -14,6 +14,17 @@ INSERT INTO isp.permissions (key, description) VALUES
 INSERT INTO isp.role_permissions (role_key, permission_key) VALUES ('owner', 'payments.verify');
 
 ------------------------------------------------------------------------------
+-- Owner alerts by SMS: where to send them (owner decision D5), and a notice kind.
+------------------------------------------------------------------------------
+ALTER TABLE isp.mpesa_settings
+    ADD COLUMN alert_phone text CHECK (alert_phone IS NULL OR alert_phone ~ '^\+254[17][0-9]{8}$');
+GRANT UPDATE (alert_phone) ON isp.mpesa_settings TO isp_app;
+ALTER TABLE isp.sms_notices DROP CONSTRAINT sms_notices_kind_check;
+ALTER TABLE isp.sms_notices ADD CONSTRAINT sms_notices_kind_check CHECK (kind IN (
+    'payment_receipt', 'hotspot_pass', 'test',
+    'invoice_due', 'invoice_overdue', 'subscription_expiry', 'mpesa_alert'));
+
+------------------------------------------------------------------------------
 -- Receipts
 ------------------------------------------------------------------------------
 CREATE TABLE isp.mpesa_receipts (

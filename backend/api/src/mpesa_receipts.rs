@@ -108,6 +108,28 @@ pub async fn raise_alert(
     .bind(reference)
     .fetch_one(&mut *conn)
     .await?;
+    // Text the owner, at most once an hour per kind and reference: the notice
+    // key carries the hour, and the notice table's unique key drops repeats.
+    let wording = match kind {
+        AlertKind::ReceiptConflict => "has a conflicting copy",
+        AlertKind::VerificationFailed => "failed verification",
+        AlertKind::RetriesExhausted => "could not be allocated",
+        AlertKind::ReceiptStuck => "is still unverified",
+    };
+    sqlx::query(
+        "INSERT INTO isp.sms_notices (tenant_id, kind, event_ref, phone, body) \
+         SELECT $1::uuid, 'mpesa_alert', $2::text || ':' || $3::text || ':' || floor(extract(epoch from now()) / 3600)::bigint::text, \
+                s.alert_phone, 'Stemic: M-Pesa receipt ' || $3::text || ' ' || $4::text || '. Open Payments to review.' \
+           FROM isp.mpesa_settings s \
+          WHERE s.tenant_id = $1 AND s.alert_phone IS NOT NULL \
+         ON CONFLICT (tenant_id, kind, event_ref) DO NOTHING",
+    )
+    .bind(tenant_id)
+    .bind(kind.key())
+    .bind(reference)
+    .bind(wording)
+    .execute(&mut *conn)
+    .await?;
     if fresh {
         audit::record(
             conn,

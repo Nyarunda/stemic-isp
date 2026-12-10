@@ -1384,3 +1384,55 @@ async fn reconciliation_totals_agree_with_the_journal() {
         .await;
     assert_eq!(bad.status, StatusCode::BAD_REQUEST);
 }
+
+#[tokio::test]
+async fn the_owner_is_texted_once_an_hour_about_a_conflict() {
+    let Some(app) = common::setup().await else {
+        return;
+    };
+    let isp = isp(&app, true).await;
+    let settings = |phone: &str| {
+        json!({"environment": "production", "enabled": true, "paybill_shortcode": PAYBILL,
+               "till_number": TILL, "alert_phone": phone})
+    };
+    let bad = app
+        .call(
+            Method::PUT,
+            "/api/mpesa/settings",
+            Some(&isp.owner),
+            Some(settings("12345")),
+        )
+        .await;
+    assert_eq!(bad.status, StatusCode::BAD_REQUEST, "{:?}", bad.body);
+    let set = app
+        .call(
+            Method::PUT,
+            "/api/mpesa/settings",
+            Some(&isp.owner),
+            Some(settings("0712345678")),
+        )
+        .await;
+    assert_eq!(set.status, StatusCode::OK, "{:?}", set.body);
+    assert_eq!(set.body["alert_phone"], "+254712345678");
+
+    let original = new_receipt("production", PAYBILL, 10_000, Some("1234567"));
+    ingest(&app, isp.tenant, &original).await;
+    let mut other = original.clone();
+    other.amount_minor = 20_000;
+    other.payload_sha256[0] ^= 0xff;
+    ingest(&app, isp.tenant, &other).await;
+    let mut again = other.clone();
+    again.payload_sha256[1] ^= 0xff;
+    ingest(&app, isp.tenant, &again).await;
+    assert_eq!(
+        count(
+            &app,
+            isp.tenant,
+            "SELECT count(*) FROM isp.sms_notices WHERE tenant_id = $1 AND kind = 'mpesa_alert' \
+               AND phone = '+254712345678'"
+        )
+        .await,
+        1,
+        "one text per kind and reference per hour"
+    );
+}
