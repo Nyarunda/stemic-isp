@@ -15,10 +15,10 @@ proposed further down, which is kept as the original proposal only:
   (deduplicated), permission `payments.verify` (owner only), `alert_phone` on
   `mpesa_settings`, and the `mpesa_alert` SMS kind (one text per kind and
   receipt per hour).
-- **Not built (0037B), blocked on the official Daraja contracts:** the
-  `mpesa_callback_tokens` table (so the migration omits it), the confirmation
-  parser, Register URL, Transaction Status client and result callback, the
-  production IP allow-list and production activation. The status path takes an
+- **Not built (0037B part 2):** Register URL, the Transaction Status client and
+  result callback, and production activation. There is no
+  `mpesa_callback_tokens` table: callback tokens live in the sealed secrets
+  store (see below). The status path takes an
   already parsed result, and tests use synthetic fixtures.
 - **Rule changes made while building:** a person who has *ever* set the ISP's
   M-Pesa credentials cannot verify by hand (stricter than "last"); a receipt
@@ -26,6 +26,30 @@ proposed further down, which is kept as the original proposal only:
   `integration_disabled`; a Till receipt is never matched automatically;
   matching a receipt also needs M-Pesa on for production, credentials stored
   and the receipt's shortcode to be the ISP's own.
+- **Callback intake (0037B part 1, no migration):** a public route
+  `POST /api/public/pay-callbacks/{tenant}/{token}/confirmation`, outside the
+  same-origin check because Safaricom's servers send no Origin. The token is 32
+  random bytes, one per environment, stored sealed as `mpesa.callback.<env>`,
+  shown once when the owner creates it (`POST /mpesa/callbacks/{env}/token`),
+  and compared in constant time. Production also needs the source address to be
+  in the allow-list the owner types in (`PUT /mpesa/callbacks/allowed-ips`,
+  stored sealed as `mpesa.callback_ips`; nothing is built in; empty list means
+  production is refused; ranges wider than /16 or /48 are refused). Sandbox
+  needs only the token and its receipts are practice only. A stored
+  confirmation is a `pending` claim: no payment, no journal entry. The payer's
+  phone number is not kept. Wrong tokens, unknown ISPs and unset tokens all
+  answer 404; failures count against the sender's address; tokens and payloads
+  are never logged or audited (only a reason code).
+- **What the owner must check against Safaricom's official text** (all in
+  `backend/api/src/mpesa_c2b.rs`, module `contract`, marked UNVERIFIED): the
+  confirmation field names; the amount format; the `TransTime` format and its
+  UTC+3 assumption (informational only, never used for matching); the
+  acknowledgement body; and whether Safaricom retries on a non-2xx answer. Fix
+  only that module and its unit tests if anything differs.
+- **Still to build (0037B part 2):** Register URL, the Transaction Status
+  request and its result callback (which is what moves a receipt from
+  `pending` to `verified`), and production activation. Until then production
+  receipts stay pending and need a person with `payments.verify` and evidence.
 - **Staff screen:** `/mpesa` in the app (receipts, filters, verification
   evidence, conflicts, reconciliation, manual assignment, history).
 

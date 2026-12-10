@@ -13,6 +13,7 @@ pub mod error;
 pub mod invitation_mail;
 pub mod journal;
 pub mod middleware;
+pub mod mpesa_c2b;
 pub mod mpesa_receipts;
 pub mod outbox;
 pub mod router_manager;
@@ -23,14 +24,16 @@ pub mod sms_notices;
 pub mod state;
 pub mod voucher_expiry;
 
+use axum::extract::DefaultBodyLimit;
 use axum::routing::{get, patch, post, put};
 use axum::{middleware as axum_middleware, Extension, Router};
 
 use crate::routes::{
     auth as auth_routes, billing, billing_settings, customers, health, invitations,
-    journal as journal_routes, mpesa, mpesa_receipts as mpesa_receipt_routes, phone, plans,
-    platform, platform_staff, platform_support, portal, refunds, reports, reversal, routers,
-    settlement, sms as sms_routes, subscriptions, tenant, voucher_voids, vouchers, wireguard,
+    journal as journal_routes, mpesa, mpesa_callbacks, mpesa_receipts as mpesa_receipt_routes,
+    phone, plans, platform, platform_staff, platform_support, portal, refunds, reports, reversal,
+    routers, settlement, sms as sms_routes, subscriptions, tenant, voucher_voids, vouchers,
+    wireguard,
 };
 use crate::state::AppState;
 
@@ -177,6 +180,15 @@ pub fn app(state: AppState) -> Router {
             "/mpesa/credentials/{environment}",
             put(mpesa::put_credentials),
         )
+        .route("/mpesa/callbacks", get(mpesa_callbacks::get_status))
+        .route(
+            "/mpesa/callbacks/allowed-ips",
+            put(mpesa_callbacks::put_allowed_ips),
+        )
+        .route(
+            "/mpesa/callbacks/{environment}/token",
+            post(mpesa_callbacks::rotate_token),
+        )
         .route("/mpesa/receipts", get(mpesa_receipt_routes::list_receipts))
         .route(
             "/mpesa/receipts/{id}",
@@ -305,9 +317,19 @@ pub fn app(state: AppState) -> Router {
             middleware::require_same_origin,
         ));
 
+    // Safaricom's servers post here. They send no browser Origin, so this
+    // route sits outside the same-origin check; the token and address checks
+    // in the handler protect it instead.
+    let callbacks = Router::new().route(
+        "/api/public/pay-callbacks/{tenant_id}/{token}/confirmation",
+        post(mpesa_callbacks::confirmation)
+            .layer(DefaultBodyLimit::max(crate::mpesa_c2b::MAX_BODY_BYTES)),
+    );
+
     Router::new()
         .route("/health/live", get(health::live))
         .route("/health/ready", get(health::ready))
+        .merge(callbacks)
         .nest("/api", api)
         .layer(axum_middleware::from_fn(middleware::security_headers))
         .layer(Extension(state.config.trusted_proxies.clone()))
