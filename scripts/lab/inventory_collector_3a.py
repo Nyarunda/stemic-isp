@@ -290,6 +290,84 @@ def validate_frame(a, pin, frame, child_started, now):
     return data["network"]
 
 
+def receive_owned(a, children, pin):
+    """Acquire one exact owned collector frame from its private child pipe.
+
+    The caller is the trusted owner, not a caller-supplied PID/FD.
+    Retain uncertain child/operation records for containment and reaping.
+    No standalone owner-loop integration or permission is implied.
+    """
+    gate()
+    owned = systemd.owned
+    require(isinstance(children, owned.OwnedChildren) and children.approval == a,
+            "wrong_inventory_owner")
+    children.check_owner()
+    require(pin in net.LINK_NAMES, "invalid_inventory_pin")
+    role = "inventory:" + pin
+    token = children.accounting.begin("inventory_collect")
+    try:
+        children.start(role)
+        record = children.accounting.children[role]
+        deadline = record["started_ns"] + COLLECT_NS
+        raw = bytearray()
+        while True:
+            remaining = deadline - time.monotonic_ns()
+            require(remaining > 0 and
+                    select.select([record["pipe"]], [], [], remaining / 1e9)[0],
+                    "owned_inventory_timeout")
+            chunk = os.read(record["pipe"], min(8192, MAX_FRAME_BYTES + 1 - len(raw)))
+            if not chunk:
+                break
+            raw.extend(chunk)
+            require(len(raw) <= MAX_FRAME_BYTES, "owned_inventory_overflow")
+        remaining = deadline - time.monotonic_ns()
+        require(remaining > 0 and
+                select.select([record["pidfd"]], [], [], remaining / 1e9)[0],
+                "owned_inventory_exit_timeout")
+        pid, status = os.waitpid(record["pid"], os.WNOHANG)
+        require(pid == record["pid"], "owned_inventory_reap_uncertain")
+        record["reaped"] = True
+        require(os.WIFEXITED(status) and os.WEXITSTATUS(status) == 0
+                and raw.endswith(b"\n") and raw.count(b"\n") == 1,
+                "owned_inventory_child_failed")
+        frame = lab.parse_json(bytes(raw))
+        validate_frame(a, pin, frame, record["started_ns"], time.monotonic_ns())
+        for key in ("pipe", "pidfd"):
+            os.close(record[key])
+            record[key] = None
+        del children.accounting.children[role]
+        children.accounting.finish(token, True)
+        return frame
+    except BaseException:
+        children.accounting.finish(token, False)
+        raise
+
+
+def collect_owned_batch(a, owner, children):
+    """Gated independent acquisition, never a link-up authority.
+
+    Not yet wired into the owner loop. A complete batch must fit the
+    existing freshness bound; sequential collection may fail safely.
+    Repeated roles cannot be admitted in this lifecycle.
+    """
+    gate()
+    require(isinstance(owner, systemd.ext.Owner) and not owner.latched,
+            "inventory_owner_not_ready")
+    try:
+        frames = {pin: receive_owned(a, children, pin) for pin in net.LINK_NAMES}
+        now = time.monotonic_ns()
+        require(all(0 <= now - frame["started_ns"] < net.MAX_READINESS_AGE_NS
+                    for frame in frames.values()), "inventory_batch_stale")
+        summary = readback.validate_down_inventory(
+            a, {pin: frame["data"]["network"] for pin, frame in frames.items()})
+        return {"result": "independent_down_inventory_candidate_not_authority",
+                "oldest_started_ns": min(frame["started_ns"] for frame in frames.values()),
+                "finished_ns": now, "summary": summary}
+    except Exception:
+        owner.contain("uncertain")
+        return {"result": "containment_required"}
+
+
 def main():
     gate()
     require(len(sys.argv) == 2, "invalid_inventory_arguments")
