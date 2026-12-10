@@ -87,6 +87,9 @@ def observe_binary_digests():
 
 
 def observe_versions(a):
+    gate()
+    require(a.get("inventory_binary_provenance_reviewed") is True,
+            "binary_provenance_not_reviewed")
     import provision_3a as provision
     seed = tool_seed(a)
     versions = {}
@@ -109,6 +112,7 @@ def verify_bootstrap_fields(a):
     seed = tool_seed(a)["inventory_tools"]
     manifest = collector.validate_tool_manifest(a)
     require(a.get("inventory_tools_reviewed") is True
+            and a.get("inventory_binary_provenance_reviewed") is True
             and a.get("inventory_tool_preflight_authorized") is True
             and all(manifest[path]["sha256"] == seed[path]["sha256"] for path in seed),
             "tool_fields_not_independently_reviewed")
