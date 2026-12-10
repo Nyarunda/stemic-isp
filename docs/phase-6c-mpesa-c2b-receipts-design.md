@@ -182,7 +182,7 @@ never edits a receipt's identity fields.
 
 | Method | Path | Purpose |
 |---|---|---|
-| GET | `/mpesa/receipts?state=&after=&limit=` | Queue and history, newest first, cursor paging |
+| GET | `/mpesa/receipts?state=&search=&limit=&offset=` | Queue and history, newest first (created time, then id). Returns `{items, total, limit, offset}`. Filter and search run on the server before paging; limit 1 to 100 (default 50); search matches receipt number, account typed, shortcode or amount |
 | GET | `/mpesa/receipts/{id}` | One receipt with its audit trail |
 | POST | `/mpesa/receipts/{id}/assign` | Staff assigns a verified unmatched receipt to a customer |
 | POST | `/mpesa/receipts/{id}/verify` | Staff verification with reason and evidence |
