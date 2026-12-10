@@ -98,6 +98,21 @@ async fn main() -> Result<(), Box<dyn Error>> {
             }
         }
     });
+    // M-Pesa receipts: verified production receipts are matched and allocated,
+    // failures back off and park for staff. A bounded pass every thirty seconds;
+    // does nothing while no receipt exists.
+    let receipt_state = state.clone();
+    let receipt_worker = tokio::spawn(async move {
+        let period = Duration::from_secs(30);
+        let mut tick = tokio::time::interval_at(tokio::time::Instant::now() + period, period);
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        loop {
+            tick.tick().await;
+            if let Err(error) = isp_api::mpesa_receipts::run_once(&receipt_state).await {
+                tracing::warn!(%error, "M-Pesa receipt pass failed");
+            }
+        }
+    });
     tracing::info!(address = %bind, "listening");
     axum::serve(
         listener,
@@ -113,6 +128,8 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let _ = voucher_worker.await;
     sms_worker.abort();
     let _ = sms_worker.await;
+    receipt_worker.abort();
+    let _ = receipt_worker.await;
     pool.close().await;
     Ok(())
 }

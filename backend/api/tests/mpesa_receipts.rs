@@ -1,0 +1,1386 @@
+//! M-Pesa receipts (Phase 6C, slice 2, part A): storage, verification,
+//! allocation, the worker and the staff queue. Receipts here are synthetic:
+//! nothing in this file assumes Safaricom's wire format.
+#![allow(clippy::unwrap_used)]
+
+mod common;
+
+use axum::http::{Method, StatusCode};
+use common::{unique, TestApp, PASSWORD};
+use isp_api::db::{self, Scope};
+use isp_api::mpesa_receipts::{self, Ingested, NewReceipt, StatusOutcome, StatusResult};
+use serde_json::{json, Value};
+use time::{Duration, OffsetDateTime};
+use uuid::Uuid;
+
+const PAYBILL: &str = "123456";
+const TILL: &str = "765432";
+
+struct Isp {
+    tenant: Uuid,
+    owner: String,
+    /// A second owner: never set the credentials, so may verify by hand.
+    owner2: String,
+    admin: String,
+    support: String,
+    viewer: String,
+}
+
+async fn session(app: &TestApp, owner: &str, role: &str) -> String {
+    let email = format!("{}@isp.test", unique(role));
+    app.invite_member(owner, &email, role).await;
+    if role == "owner" {
+        app.login_with_mfa(&email, None).await.0
+    } else {
+        app.login(&email, PASSWORD).await.cookie().unwrap()
+    }
+}
+
+/// An ISP; with `configured`, M-Pesa is switched on for production.
+async fn isp(app: &TestApp, configured: bool) -> Isp {
+    let platform = app.platform_session().await;
+    let (tenant, owner_email) = app.create_isp(&platform).await;
+    let owner = app.owner_session(&owner_email).await;
+    let isp = Isp {
+        tenant,
+        owner2: session(app, &owner, "owner").await,
+        admin: session(app, &owner, "admin").await,
+        support: session(app, &owner, "support").await,
+        viewer: session(app, &owner, "viewer").await,
+        owner,
+    };
+    if configured {
+        configure(app, &isp).await;
+    }
+    isp
+}
+
+async fn configure(app: &TestApp, isp: &Isp) {
+    let off = app
+        .call(
+            Method::PUT,
+            "/api/mpesa/settings",
+            Some(&isp.owner),
+            Some(json!({"environment": "production", "enabled": false,
+                "paybill_shortcode": PAYBILL, "till_number": TILL})),
+        )
+        .await;
+    assert_eq!(off.status, StatusCode::OK, "{:?}", off.body);
+    let credentials = app
+        .call(
+            Method::PUT,
+            "/api/mpesa/credentials/production",
+            Some(&isp.owner),
+            Some(
+                json!({"consumer_key": "KEY-abc123", "consumer_secret": "SECRET-xyz789",
+                "passkey": "PASSKEY-q1w2e3"}),
+            ),
+        )
+        .await;
+    assert_eq!(
+        credentials.status,
+        StatusCode::NO_CONTENT,
+        "{:?}",
+        credentials.body
+    );
+    let on = app
+        .call(
+            Method::PUT,
+            "/api/mpesa/settings",
+            Some(&isp.owner),
+            Some(json!({"environment": "production", "enabled": true,
+                "paybill_shortcode": PAYBILL, "till_number": TILL})),
+        )
+        .await;
+    assert_eq!(on.status, StatusCode::OK, "{:?}", on.body);
+}
+
+struct Customer {
+    id: Uuid,
+    account: String,
+}
+
+async fn customer(app: &TestApp, isp: &Isp) -> Customer {
+    let phone = format!("0{}", 700_000_000 + Uuid::new_v4().as_u128() % 99_999_999);
+    let reply = app
+        .post(
+            "/api/customers",
+            Some(&isp.admin),
+            json!({"name": "Wanjiku", "phone": phone, "email": null, "site": "Ruaka", "notes": ""}),
+        )
+        .await;
+    assert_eq!(reply.status, StatusCode::CREATED, "{:?}", reply.body);
+    Customer {
+        id: reply.body["id"].as_str().unwrap().parse().unwrap(),
+        account: reply.body["account_number"].as_str().unwrap().to_string(),
+    }
+}
+
+async fn balance(app: &TestApp, isp: &Isp, customer: &Customer) -> i64 {
+    let reply = app
+        .get(
+            &format!("/api/customers/{}/wallet", customer.id),
+            &isp.support,
+        )
+        .await;
+    assert_eq!(reply.status, StatusCode::OK, "{:?}", reply.body);
+    reply.body["balance_minor"].as_i64().unwrap()
+}
+
+fn worker(tenant: Uuid) -> Scope {
+    Scope {
+        tenant_id: Some(tenant),
+        system_worker: true,
+        ..Scope::default()
+    }
+}
+
+async fn count(app: &TestApp, tenant: Uuid, sql: &str) -> i64 {
+    let mut tx = db::begin_scoped(&app.app_pool, &worker(tenant))
+        .await
+        .unwrap();
+    let n: i64 = sqlx::query_scalar(sql)
+        .bind(tenant)
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+    tx.rollback().await.unwrap();
+    n
+}
+
+async fn payments(app: &TestApp, tenant: Uuid) -> i64 {
+    count(
+        app,
+        tenant,
+        "SELECT count(*) FROM isp.payments WHERE tenant_id = $1 AND method = 'mpesa'",
+    )
+    .await
+}
+
+async fn journal_entries(app: &TestApp, tenant: Uuid) -> i64 {
+    count(
+        app,
+        tenant,
+        "SELECT count(*) FROM isp.journal_entries WHERE tenant_id = $1",
+    )
+    .await
+}
+
+struct Receipt {
+    id: Uuid,
+    trans_id: String,
+    amount: i64,
+    shortcode: String,
+    environment: String,
+}
+
+fn new_receipt(
+    environment: &str,
+    shortcode: &str,
+    amount: i64,
+    bill_ref: Option<&str>,
+) -> NewReceipt {
+    let mut hash = [0u8; 32];
+    hash[..16].copy_from_slice(Uuid::new_v4().as_bytes());
+    NewReceipt {
+        environment: environment.into(),
+        shortcode: shortcode.into(),
+        trans_id: format!(
+            "T{}",
+            &Uuid::new_v4().simple().to_string().to_uppercase()[..9]
+        ),
+        trans_time: OffsetDateTime::now_utc() - Duration::minutes(1),
+        amount_minor: amount,
+        bill_ref: bill_ref.map(str::to_string),
+        msisdn_hint: None,
+        payload_sha256: hash,
+    }
+}
+
+async fn ingest(app: &TestApp, tenant: Uuid, receipt: &NewReceipt) -> Ingested {
+    let mut tx = db::begin_scoped(&app.app_pool, &worker(tenant))
+        .await
+        .unwrap();
+    let outcome = mpesa_receipts::ingest(&mut tx, tenant, receipt)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    outcome
+}
+
+async fn store(
+    app: &TestApp,
+    isp: &Isp,
+    environment: &str,
+    shortcode: &str,
+    amount: i64,
+    bill_ref: Option<&str>,
+) -> Receipt {
+    let receipt = new_receipt(environment, shortcode, amount, bill_ref);
+    let Ingested::Stored(id) = ingest(app, isp.tenant, &receipt).await else {
+        panic!("expected a new receipt");
+    };
+    Receipt {
+        id,
+        trans_id: receipt.trans_id,
+        amount,
+        shortcode: shortcode.into(),
+        environment: environment.into(),
+    }
+}
+
+fn good_status(isp: &Isp, receipt: &Receipt) -> StatusResult {
+    StatusResult {
+        tenant_id: isp.tenant,
+        environment: receipt.environment.clone(),
+        receipt_no: receipt.trans_id.clone(),
+        amount_minor: receipt.amount,
+        shortcode: receipt.shortcode.clone(),
+        success: true,
+    }
+}
+
+async fn apply_status(
+    app: &TestApp,
+    isp: &Isp,
+    receipt: &Receipt,
+    result: &StatusResult,
+) -> StatusOutcome {
+    let mut tx = db::begin_scoped(&app.app_pool, &worker(isp.tenant))
+        .await
+        .unwrap();
+    let outcome = mpesa_receipts::apply_status_result(&mut tx, isp.tenant, receipt.id, result)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    outcome
+}
+
+async fn verified(app: &TestApp, isp: &Isp, receipt: &Receipt) {
+    let outcome = apply_status(app, isp, receipt, &good_status(isp, receipt)).await;
+    assert_eq!(outcome, StatusOutcome::Verified);
+}
+
+/// (verification, allocation, hold_reason, attempts, last_error)
+async fn state_of(
+    app: &TestApp,
+    isp: &Isp,
+    receipt: &Receipt,
+) -> (String, String, Option<String>, i32, Option<String>) {
+    let mut tx = db::begin_scoped(&app.app_pool, &worker(isp.tenant))
+        .await
+        .unwrap();
+    let row = sqlx::query_as(
+        "SELECT verification, allocation, hold_reason, attempts, last_error \
+           FROM isp.mpesa_receipts WHERE tenant_id = $1 AND id = $2",
+    )
+    .bind(isp.tenant)
+    .bind(receipt.id)
+    .fetch_one(&mut *tx)
+    .await
+    .unwrap();
+    tx.rollback().await.unwrap();
+    row
+}
+
+async fn make_due(app: &TestApp, isp: &Isp, receipt: &Receipt) {
+    let mut tx = db::begin_scoped(&app.app_pool, &worker(isp.tenant))
+        .await
+        .unwrap();
+    sqlx::query(
+        "UPDATE isp.mpesa_receipts SET next_attempt_at = now() WHERE tenant_id = $1 AND id = $2",
+    )
+    .bind(isp.tenant)
+    .bind(receipt.id)
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+}
+
+/// Runs worker passes until the receipt leaves "unmatched" or `rounds` pass.
+/// Other tests share the database, so one pass may serve other ISPs first.
+async fn work_until_settled(app: &TestApp, isp: &Isp, receipt: &Receipt, rounds: usize) {
+    for _ in 0..rounds {
+        make_due(app, isp, receipt).await;
+        mpesa_receipts::run_once(&app.state).await.unwrap();
+        if state_of(app, isp, receipt).await.1 != "unmatched" {
+            return;
+        }
+    }
+}
+
+async fn assign(
+    app: &TestApp,
+    cookie: &str,
+    receipt: &Receipt,
+    customer: &Customer,
+) -> common::Reply {
+    app.post(
+        &format!("/api/mpesa/receipts/{}/assign", receipt.id),
+        Some(cookie),
+        json!({"customer_id": customer.id, "reason": "Customer confirmed by phone"}),
+    )
+    .await
+}
+
+async fn staff_verify(app: &TestApp, cookie: &str, receipt: &Receipt) -> common::Reply {
+    app.post(
+        &format!("/api/mpesa/receipts/{}/verify", receipt.id),
+        Some(cookie),
+        json!({"evidence": "M-Pesa statement line 14, downloaded from the portal",
+               "reason": "Callback received; status query unavailable"}),
+    )
+    .await
+}
+
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn paybill_receipts_are_matched_by_account_number_and_credit_once() {
+    let Some(app) = common::setup().await else {
+        return;
+    };
+    let isp = isp(&app, true).await;
+    let customer = customer(&app, &isp).await;
+    // The customer typed spaces into the account number.
+    let typed = format!("{} {}", &customer.account[..3], &customer.account[3..]);
+    let receipt = store(&app, &isp, "production", PAYBILL, 250_000, Some(&typed)).await;
+    verified(&app, &isp, &receipt).await;
+
+    work_until_settled(&app, &isp, &receipt, 5).await;
+
+    let state = state_of(&app, &isp, &receipt).await;
+    assert_eq!(
+        (state.0.as_str(), state.1.as_str()),
+        ("verified", "matched")
+    );
+    assert_eq!(payments(&app, isp.tenant).await, 1);
+    assert_eq!(balance(&app, &isp, &customer).await, 250_000);
+    let detail = app
+        .get(&format!("/api/mpesa/receipts/{}", receipt.id), &isp.support)
+        .await;
+    assert_eq!(detail.status, StatusCode::OK, "{:?}", detail.body);
+    assert_eq!(detail.body["receipt"]["customer_id"], json!(customer.id));
+    let actions: Vec<&str> = detail.body["trail"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|line| line["action"].as_str().unwrap())
+        .collect();
+    assert!(actions.contains(&"mpesa.receipt.verify"), "{actions:?}");
+    assert!(actions.contains(&"mpesa.receipt.allocate"), "{actions:?}");
+}
+
+#[tokio::test]
+async fn concurrent_workers_cannot_allocate_one_receipt_twice() {
+    let Some(app) = common::setup().await else {
+        return;
+    };
+    let isp = isp(&app, true).await;
+    let customer = customer(&app, &isp).await;
+    let receipt = store(
+        &app,
+        &isp,
+        "production",
+        PAYBILL,
+        120_000,
+        Some(&customer.account),
+    )
+    .await;
+    verified(&app, &isp, &receipt).await;
+
+    for _ in 0..5 {
+        make_due(&app, &isp, &receipt).await;
+        let (a, b, c) = tokio::join!(
+            mpesa_receipts::run_once(&app.state),
+            mpesa_receipts::run_once(&app.state),
+            mpesa_receipts::run_once(&app.state),
+        );
+        a.unwrap();
+        b.unwrap();
+        c.unwrap();
+        if state_of(&app, &isp, &receipt).await.1 == "matched" {
+            break;
+        }
+    }
+    assert_eq!(state_of(&app, &isp, &receipt).await.1, "matched");
+    assert_eq!(payments(&app, isp.tenant).await, 1);
+    assert_eq!(balance(&app, &isp, &customer).await, 120_000);
+
+    // Staff racing each other on another receipt also pay once.
+    let second = store(&app, &isp, "production", PAYBILL, 80_000, None).await;
+    verified(&app, &isp, &second).await;
+    let (x, y, z) = tokio::join!(
+        assign(&app, &isp.admin, &second, &customer),
+        assign(&app, &isp.admin, &second, &customer),
+        assign(&app, &isp.owner, &second, &customer),
+    );
+    for reply in [&x, &y, &z] {
+        assert_eq!(reply.status, StatusCode::OK, "{:?}", reply.body);
+    }
+    let fresh = [&x, &y, &z]
+        .iter()
+        .filter(|reply| reply.body["already"] == json!(false))
+        .count();
+    assert_eq!(fresh, 1, "exactly one request creates the payment");
+    assert_eq!(payments(&app, isp.tenant).await, 2);
+    assert_eq!(balance(&app, &isp, &customer).await, 200_000);
+}
+
+#[tokio::test]
+async fn duplicate_receipts_cannot_create_more_payments() {
+    let Some(app) = common::setup().await else {
+        return;
+    };
+    let isp = isp(&app, true).await;
+    let customer = customer(&app, &isp).await;
+    let mut again = new_receipt("production", PAYBILL, 50_000, Some(&customer.account));
+    let first = ingest(&app, isp.tenant, &again).await;
+    let Ingested::Stored(id) = first else {
+        panic!("first sighting is stored");
+    };
+    // The same receipt delivered again, even with a different payload hash.
+    again.payload_sha256[31] ^= 1;
+    assert_eq!(
+        ingest(&app, isp.tenant, &again).await,
+        Ingested::Duplicate(id)
+    );
+    assert_eq!(
+        count(
+            &app,
+            isp.tenant,
+            "SELECT count(*) FROM isp.mpesa_receipts WHERE tenant_id = $1"
+        )
+        .await,
+        1
+    );
+
+    let receipt = Receipt {
+        id,
+        trans_id: again.trans_id.clone(),
+        amount: 50_000,
+        shortcode: PAYBILL.into(),
+        environment: "production".into(),
+    };
+    verified(&app, &isp, &receipt).await;
+    let one = assign(&app, &isp.admin, &receipt, &customer).await;
+    assert_eq!(one.status, StatusCode::OK, "{:?}", one.body);
+    let two = assign(&app, &isp.admin, &receipt, &customer).await;
+    assert_eq!(two.status, StatusCode::OK, "{:?}", two.body);
+    assert_eq!(two.body["already"], json!(true));
+    assert_eq!(payments(&app, isp.tenant).await, 1);
+    assert_eq!(balance(&app, &isp, &customer).await, 50_000);
+    // After allocation the receipt is still a duplicate, never a second payment.
+    assert_eq!(
+        ingest(&app, isp.tenant, &again).await,
+        Ingested::Duplicate(id)
+    );
+    assert_eq!(payments(&app, isp.tenant).await, 1);
+}
+
+#[tokio::test]
+async fn conflicting_receipts_are_quarantined_and_never_overwrite() {
+    let Some(app) = common::setup().await else {
+        return;
+    };
+    let isp = isp(&app, true).await;
+    let original = new_receipt("production", PAYBILL, 10_000, Some("1234567"));
+    let Ingested::Stored(id) = ingest(&app, isp.tenant, &original).await else {
+        panic!("stored");
+    };
+
+    let mut other = original.clone();
+    other.amount_minor = 99_900;
+    other.payload_sha256[0] ^= 0xff;
+    let outcome = ingest(&app, isp.tenant, &other).await;
+    let Ingested::Conflict { receipt_id, .. } = outcome else {
+        panic!("expected a conflict, got {outcome:?}");
+    };
+    assert_eq!(receipt_id, id);
+    // The same disagreement again is one quarantine row with a higher count.
+    ingest(&app, isp.tenant, &other).await;
+
+    let detail = app
+        .get(&format!("/api/mpesa/receipts/{id}"), &isp.support)
+        .await;
+    assert_eq!(detail.body["receipt"]["amount_minor"], json!(10_000));
+    let conflicts = app.get("/api/mpesa/conflicts", &isp.support).await;
+    assert_eq!(conflicts.status, StatusCode::OK, "{:?}", conflicts.body);
+    let rows = conflicts.body.as_array().unwrap();
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(rows[0]["seen_count"], json!(2));
+    assert_eq!(rows[0]["incoming_amount_minor"], json!(99_900));
+    assert_eq!(rows[0]["state"], "open");
+    assert_eq!(
+        count(
+            &app,
+            isp.tenant,
+            "SELECT count(*) FROM isp.mpesa_alerts WHERE tenant_id = $1 \
+              AND kind = 'receipt_conflict'"
+        )
+        .await,
+        1,
+        "one alert, however often the conflict repeats"
+    );
+
+    // The database refuses to change what a receipt says.
+    let mut tx = db::begin_scoped(&app.app_pool, &worker(isp.tenant))
+        .await
+        .unwrap();
+    let edit = sqlx::query("UPDATE isp.mpesa_receipts SET amount_minor = 1 WHERE tenant_id = $1")
+        .bind(isp.tenant)
+        .execute(&mut *tx)
+        .await;
+    assert!(edit.is_err(), "amount is immutable");
+    drop(tx);
+    let mut tx = db::begin_scoped(&app.app_pool, &worker(isp.tenant))
+        .await
+        .unwrap();
+    let delete = sqlx::query("DELETE FROM isp.mpesa_receipts WHERE tenant_id = $1")
+        .bind(isp.tenant)
+        .execute(&mut *tx)
+        .await;
+    assert!(delete.is_err(), "receipts are never deleted");
+    drop(tx);
+
+    // Only a verifier resolves it; the receipt is untouched either way.
+    let admin = app
+        .post(
+            &format!(
+                "/api/mpesa/conflicts/{}/resolve",
+                rows[0]["id"].as_str().unwrap()
+            ),
+            Some(&isp.admin),
+            json!({"reason": "Checked the statement"}),
+        )
+        .await;
+    assert_eq!(admin.status, StatusCode::FORBIDDEN, "{:?}", admin.body);
+    let resolved = app
+        .post(
+            &format!(
+                "/api/mpesa/conflicts/{}/resolve",
+                rows[0]["id"].as_str().unwrap()
+            ),
+            Some(&isp.owner2),
+            json!({"reason": "Statement shows the original amount"}),
+        )
+        .await;
+    assert_eq!(resolved.status, StatusCode::OK, "{:?}", resolved.body);
+    let detail = app
+        .get(&format!("/api/mpesa/receipts/{id}"), &isp.support)
+        .await;
+    assert_eq!(detail.body["receipt"]["amount_minor"], json!(10_000));
+}
+
+#[tokio::test]
+async fn unverified_receipts_cannot_credit_wallets() {
+    let Some(app) = common::setup().await else {
+        return;
+    };
+    let isp = isp(&app, true).await;
+    let customer = customer(&app, &isp).await;
+    let receipt = store(
+        &app,
+        &isp,
+        "production",
+        PAYBILL,
+        70_000,
+        Some(&customer.account),
+    )
+    .await;
+
+    let refused = assign(&app, &isp.admin, &receipt, &customer).await;
+    assert_eq!(refused.status, StatusCode::CONFLICT, "{:?}", refused.body);
+    for _ in 0..2 {
+        make_due(&app, &isp, &receipt).await;
+        mpesa_receipts::run_once(&app.state).await.unwrap();
+    }
+    assert_eq!(state_of(&app, &isp, &receipt).await.1, "unmatched");
+    assert_eq!(payments(&app, isp.tenant).await, 0);
+    assert_eq!(balance(&app, &isp, &customer).await, 0);
+
+    // Even straight SQL cannot mark an unverified receipt matched.
+    let recorded = app
+        .post(
+            &format!("/api/customers/{}/payments", customer.id),
+            Some(&isp.admin),
+            json!({"amount_minor": 70_000, "method": "mpesa",
+                   "external_ref": receipt.trans_id, "idempotency_key": unique("hand")}),
+        )
+        .await;
+    assert_eq!(recorded.status, StatusCode::CREATED, "{:?}", recorded.body);
+    let payment: Uuid = recorded.body["id"].as_str().unwrap().parse().unwrap();
+    let mut tx = db::begin_scoped(&app.app_pool, &worker(isp.tenant))
+        .await
+        .unwrap();
+    let forced = sqlx::query(
+        "UPDATE isp.mpesa_receipts SET allocation = 'matched', customer_id = $3, \
+             payment_id = $4, matched_at = now() WHERE tenant_id = $1 AND id = $2",
+    )
+    .bind(isp.tenant)
+    .bind(receipt.id)
+    .bind(customer.id)
+    .bind(payment)
+    .execute(&mut *tx)
+    .await;
+    assert!(forced.is_err(), "matched needs verified");
+}
+
+#[tokio::test]
+async fn sandbox_receipts_never_reach_the_journal() {
+    let Some(app) = common::setup().await else {
+        return;
+    };
+    let isp = isp(&app, true).await;
+    let customer = customer(&app, &isp).await;
+    let receipt = store(
+        &app,
+        &isp,
+        "sandbox",
+        PAYBILL,
+        90_000,
+        Some(&customer.account),
+    )
+    .await;
+    verified(&app, &isp, &receipt).await;
+    let entries = journal_entries(&app, isp.tenant).await;
+
+    let assigned = assign(&app, &isp.admin, &receipt, &customer).await;
+    assert_eq!(
+        assigned.status,
+        StatusCode::BAD_REQUEST,
+        "{:?}",
+        assigned.body
+    );
+    let by_hand = staff_verify(&app, &isp.owner2, &receipt).await;
+    assert_eq!(
+        by_hand.status,
+        StatusCode::BAD_REQUEST,
+        "{:?}",
+        by_hand.body
+    );
+
+    // The dry run notes who it would have gone to, and nothing else.
+    work_until_settled(&app, &isp, &receipt, 3).await;
+    let simulated: Option<Uuid> = {
+        let mut tx = db::begin_scoped(&app.app_pool, &worker(isp.tenant))
+            .await
+            .unwrap();
+        let value = sqlx::query_scalar(
+            "SELECT simulated_customer_id FROM isp.mpesa_receipts WHERE tenant_id = $1 AND id = $2",
+        )
+        .bind(isp.tenant)
+        .bind(receipt.id)
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+        tx.rollback().await.unwrap();
+        value
+    };
+    assert_eq!(simulated, Some(customer.id));
+    assert_eq!(state_of(&app, &isp, &receipt).await.1, "unmatched");
+    assert_eq!(payments(&app, isp.tenant).await, 0);
+    assert_eq!(journal_entries(&app, isp.tenant).await, entries);
+    assert_eq!(balance(&app, &isp, &customer).await, 0);
+
+    // The database refuses a payment link on a sandbox receipt.
+    let recorded = app
+        .post(
+            &format!("/api/customers/{}/payments", customer.id),
+            Some(&isp.admin),
+            json!({"amount_minor": 90_000, "method": "mpesa",
+                   "external_ref": receipt.trans_id, "idempotency_key": unique("hand")}),
+        )
+        .await;
+    assert_eq!(recorded.status, StatusCode::CREATED, "{:?}", recorded.body);
+    let payment: Uuid = recorded.body["id"].as_str().unwrap().parse().unwrap();
+    let mut tx = db::begin_scoped(&app.app_pool, &worker(isp.tenant))
+        .await
+        .unwrap();
+    let forced = sqlx::query(
+        "UPDATE isp.mpesa_receipts SET allocation = 'matched', customer_id = $3, \
+             payment_id = $4, matched_at = now() WHERE tenant_id = $1 AND id = $2",
+    )
+    .bind(isp.tenant)
+    .bind(receipt.id)
+    .bind(customer.id)
+    .bind(payment)
+    .execute(&mut *tx)
+    .await;
+    assert!(forced.is_err(), "sandbox receipts never carry a payment");
+}
+
+#[tokio::test]
+async fn other_isps_cannot_see_or_allocate_a_receipt() {
+    let Some(app) = common::setup().await else {
+        return;
+    };
+    let a = isp(&app, true).await;
+    let b = isp(&app, true).await;
+    let customer_a = customer(&app, &a).await;
+    let customer_b = customer(&app, &b).await;
+    let receipt_a = store(&app, &a, "production", PAYBILL, 30_000, None).await;
+    verified(&app, &a, &receipt_a).await;
+    let receipt_b = store(&app, &b, "production", PAYBILL, 40_000, None).await;
+    verified(&app, &b, &receipt_b).await;
+
+    let seen = app
+        .get(&format!("/api/mpesa/receipts/{}", receipt_a.id), &b.admin)
+        .await;
+    assert_eq!(seen.status, StatusCode::NOT_FOUND, "{:?}", seen.body);
+    let list = app.get("/api/mpesa/receipts", &b.admin).await;
+    assert_eq!(list.status, StatusCode::OK, "{:?}", list.body);
+    let ids: Vec<&str> = list
+        .body
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, vec![receipt_b.id.to_string()]);
+
+    // Neither another ISP's receipt nor another ISP's customer can be used.
+    let foreign_receipt = assign(&app, &b.admin, &receipt_a, &customer_b).await;
+    assert_eq!(
+        foreign_receipt.status,
+        StatusCode::NOT_FOUND,
+        "{:?}",
+        foreign_receipt.body
+    );
+    let foreign_customer = assign(&app, &b.admin, &receipt_b, &customer_a).await;
+    assert_eq!(
+        foreign_customer.status,
+        StatusCode::NOT_FOUND,
+        "{:?}",
+        foreign_customer.body
+    );
+    assert_eq!(payments(&app, a.tenant).await, 0);
+    assert_eq!(payments(&app, b.tenant).await, 0);
+    assert_eq!(state_of(&app, &b, &receipt_b).await.1, "unmatched");
+}
+
+#[tokio::test]
+async fn unauthorized_staff_cannot_verify_or_allocate() {
+    let Some(app) = common::setup().await else {
+        return;
+    };
+    let isp = isp(&app, true).await;
+    let customer = customer(&app, &isp).await;
+    let receipt = store(&app, &isp, "production", PAYBILL, 20_000, None).await;
+
+    // An admin can record payments, but verifying is a separate permission.
+    assert_eq!(
+        staff_verify(&app, &isp.admin, &receipt).await.status,
+        StatusCode::FORBIDDEN
+    );
+    verified(&app, &isp, &receipt).await;
+    for cookie in [&isp.support, &isp.viewer] {
+        let reply = assign(&app, cookie, &receipt, &customer).await;
+        assert!(
+            reply.status == StatusCode::FORBIDDEN,
+            "{:?} {:?}",
+            reply.status,
+            reply.body
+        );
+        for action in ["hold", "release", "dismiss"] {
+            let reply = app
+                .post(
+                    &format!("/api/mpesa/receipts/{}/{action}", receipt.id),
+                    Some(cookie),
+                    json!({"reason": "trying my luck"}),
+                )
+                .await;
+            assert_eq!(
+                reply.status,
+                StatusCode::FORBIDDEN,
+                "{action}: {:?}",
+                reply.body
+            );
+        }
+    }
+    // Reading needs billing.read: support has it, a viewer does not.
+    assert_eq!(
+        app.get("/api/mpesa/receipts", &isp.support).await.status,
+        StatusCode::OK
+    );
+    assert_eq!(
+        app.get("/api/mpesa/receipts", &isp.viewer).await.status,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(state_of(&app, &isp, &receipt).await.1, "unmatched");
+    assert_eq!(payments(&app, isp.tenant).await, 0);
+}
+
+#[tokio::test]
+async fn separation_of_duties_cannot_be_bypassed() {
+    let Some(app) = common::setup().await else {
+        return;
+    };
+    let isp = isp(&app, true).await;
+    let customer = customer(&app, &isp).await;
+    let receipt = store(&app, &isp, "production", PAYBILL, 45_000, None).await;
+
+    // Whoever set the M-Pesa credentials cannot verify a receipt.
+    let recorder = staff_verify(&app, &isp.owner, &receipt).await;
+    assert_eq!(recorder.status, StatusCode::CONFLICT, "{:?}", recorder.body);
+    assert_eq!(state_of(&app, &isp, &receipt).await.0, "pending");
+
+    // Evidence and a reason are mandatory.
+    let thin = app
+        .post(
+            &format!("/api/mpesa/receipts/{}/verify", receipt.id),
+            Some(&isp.owner2),
+            json!({"evidence": "", "reason": "Looked fine to me"}),
+        )
+        .await;
+    assert_eq!(thin.status, StatusCode::BAD_REQUEST, "{:?}", thin.body);
+    let no_reason = app
+        .post(
+            &format!("/api/mpesa/receipts/{}/verify", receipt.id),
+            Some(&isp.owner2),
+            json!({"evidence": "Statement line 4", "reason": "  "}),
+        )
+        .await;
+    assert_eq!(
+        no_reason.status,
+        StatusCode::BAD_REQUEST,
+        "{:?}",
+        no_reason.body
+    );
+
+    // A different verifier with evidence succeeds, once.
+    let done = staff_verify(&app, &isp.owner2, &receipt).await;
+    assert_eq!(done.status, StatusCode::OK, "{:?}", done.body);
+    assert_eq!(
+        staff_verify(&app, &isp.owner2, &receipt).await.status,
+        StatusCode::CONFLICT
+    );
+    assert_eq!(state_of(&app, &isp, &receipt).await.0, "verified");
+
+    // The verifier cannot also assign it. Someone else can.
+    let same_person = assign(&app, &isp.owner2, &receipt, &customer).await;
+    assert_eq!(
+        same_person.status,
+        StatusCode::CONFLICT,
+        "{:?}",
+        same_person.body
+    );
+    assert_eq!(payments(&app, isp.tenant).await, 0);
+    let other = assign(&app, &isp.admin, &receipt, &customer).await;
+    assert_eq!(other.status, StatusCode::OK, "{:?}", other.body);
+    assert_eq!(balance(&app, &isp, &customer).await, 45_000);
+}
+
+#[tokio::test]
+async fn an_interrupted_allocation_rolls_back_completely() {
+    let Some(app) = common::setup().await else {
+        return;
+    };
+    let isp = isp(&app, true).await;
+    let customer = customer(&app, &isp).await;
+    let receipt = store(&app, &isp, "production", PAYBILL, 66_000, None).await;
+    verified(&app, &isp, &receipt).await;
+    let entries = journal_entries(&app, isp.tenant).await;
+
+    // Allocate, then lose the transaction before commit.
+    let mut tx = db::begin_scoped(&app.app_pool, &worker(isp.tenant))
+        .await
+        .unwrap();
+    let outcome = mpesa_receipts::allocate(
+        &mut tx,
+        &app.state,
+        isp.tenant,
+        receipt.id,
+        customer.id,
+        mpesa_receipts::Actor::default(),
+        None,
+    )
+    .await
+    .unwrap();
+    assert!(matches!(outcome, mpesa_receipts::Allocated::Matched { .. }));
+    tx.rollback().await.unwrap();
+
+    assert_eq!(state_of(&app, &isp, &receipt).await.1, "unmatched");
+    assert_eq!(payments(&app, isp.tenant).await, 0);
+    assert_eq!(journal_entries(&app, isp.tenant).await, entries);
+    assert_eq!(balance(&app, &isp, &customer).await, 0);
+
+    // The retry then completes exactly once.
+    let done = assign(&app, &isp.admin, &receipt, &customer).await;
+    assert_eq!(done.status, StatusCode::OK, "{:?}", done.body);
+    assert_eq!(payments(&app, isp.tenant).await, 1);
+    assert_eq!(balance(&app, &isp, &customer).await, 66_000);
+}
+
+#[tokio::test]
+async fn a_failed_reconciliation_resumes_safely_and_parks_after_too_many_tries() {
+    let Some(app) = common::setup().await else {
+        return;
+    };
+    let isp = isp(&app, true).await;
+    let customer = customer(&app, &isp).await;
+    let receipt = store(
+        &app,
+        &isp,
+        "production",
+        PAYBILL,
+        33_000,
+        Some(&customer.account),
+    )
+    .await;
+    verified(&app, &isp, &receipt).await;
+    let entries = journal_entries(&app, isp.tenant).await;
+
+    // Make payments fail for this ISP only.
+    let name = format!("t{}", isp.tenant.simple());
+    for sql in [
+        format!(
+            "CREATE FUNCTION isp.{name}() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN \
+             IF NEW.tenant_id = '{}' THEN RAISE EXCEPTION 'blocked for test'; END IF; \
+             RETURN NEW; END $$",
+            isp.tenant
+        ),
+        format!(
+            "CREATE TRIGGER {name} BEFORE INSERT ON isp.payments \
+             FOR EACH ROW EXECUTE FUNCTION isp.{name}()"
+        ),
+    ] {
+        sqlx::query(&sql).execute(&app.migrator_pool).await.unwrap();
+    }
+
+    make_due(&app, &isp, &receipt).await;
+    let report = mpesa_receipts::run_once(&app.state).await.unwrap();
+    assert!(report.failed >= 1, "{report:?}");
+    let state = state_of(&app, &isp, &receipt).await;
+    assert_eq!(state.1, "unmatched");
+    assert_eq!(state.3, 1, "one attempt counted");
+    assert_eq!(state.4.as_deref(), Some("allocation_failed"));
+    assert_eq!(payments(&app, isp.tenant).await, 0);
+    assert_eq!(journal_entries(&app, isp.tenant).await, entries);
+    assert_eq!(balance(&app, &isp, &customer).await, 0);
+
+    // The fault clears; the next pass picks up where it was and pays once.
+    sqlx::query(&format!("DROP TRIGGER {name} ON isp.payments"))
+        .execute(&app.migrator_pool)
+        .await
+        .unwrap();
+    sqlx::query(&format!("DROP FUNCTION isp.{name}()"))
+        .execute(&app.migrator_pool)
+        .await
+        .unwrap();
+    work_until_settled(&app, &isp, &receipt, 5).await;
+    assert_eq!(state_of(&app, &isp, &receipt).await.1, "matched");
+    assert_eq!(payments(&app, isp.tenant).await, 1);
+    assert_eq!(balance(&app, &isp, &customer).await, 33_000);
+
+    // A receipt that keeps failing is parked for staff, with one alert.
+    let stubborn = store(
+        &app,
+        &isp,
+        "production",
+        PAYBILL,
+        11_000,
+        Some(&customer.account),
+    )
+    .await;
+    verified(&app, &isp, &stubborn).await;
+    let name2 = format!("u{}", isp.tenant.simple());
+    for sql in [
+        format!(
+            "CREATE FUNCTION isp.{name2}() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN \
+             IF NEW.tenant_id = '{}' THEN RAISE EXCEPTION 'blocked for test'; END IF; \
+             RETURN NEW; END $$",
+            isp.tenant
+        ),
+        format!(
+            "CREATE TRIGGER {name2} BEFORE INSERT ON isp.payments \
+             FOR EACH ROW EXECUTE FUNCTION isp.{name2}()"
+        ),
+    ] {
+        sqlx::query(&sql).execute(&app.migrator_pool).await.unwrap();
+    }
+    {
+        let mut tx = db::begin_scoped(&app.app_pool, &worker(isp.tenant))
+            .await
+            .unwrap();
+        sqlx::query("UPDATE isp.mpesa_receipts SET attempts = $3 WHERE tenant_id = $1 AND id = $2")
+            .bind(isp.tenant)
+            .bind(stubborn.id)
+            .bind(mpesa_receipts::MAX_ATTEMPTS - 1)
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+    }
+    make_due(&app, &isp, &stubborn).await;
+    mpesa_receipts::run_once(&app.state).await.unwrap();
+    let parked = state_of(&app, &isp, &stubborn).await;
+    assert_eq!(parked.1, "held");
+    assert_eq!(parked.2.as_deref(), Some("retries_exhausted"));
+    assert_eq!(
+        count(
+            &app,
+            isp.tenant,
+            "SELECT count(*) FROM isp.mpesa_alerts WHERE tenant_id = $1 \
+              AND kind = 'retries_exhausted'"
+        )
+        .await,
+        1
+    );
+    sqlx::query(&format!("DROP TRIGGER {name2} ON isp.payments"))
+        .execute(&app.migrator_pool)
+        .await
+        .unwrap();
+    sqlx::query(&format!("DROP FUNCTION isp.{name2}()"))
+        .execute(&app.migrator_pool)
+        .await
+        .unwrap();
+    // Staff can release it once the fault is gone, and it then allocates.
+    let released = app
+        .post(
+            &format!("/api/mpesa/receipts/{}/release", stubborn.id),
+            Some(&isp.admin),
+            json!({"reason": "Database fault cleared"}),
+        )
+        .await;
+    assert_eq!(released.status, StatusCode::OK, "{:?}", released.body);
+    work_until_settled(&app, &isp, &stubborn, 5).await;
+    assert_eq!(state_of(&app, &isp, &stubborn).await.1, "matched");
+    assert_eq!(payments(&app, isp.tenant).await, 2);
+}
+
+#[tokio::test]
+async fn missing_configuration_cannot_enable_production_processing() {
+    let Some(app) = common::setup().await else {
+        return;
+    };
+    // M-Pesa never configured for this ISP.
+    let isp = isp(&app, false).await;
+    let customer = customer(&app, &isp).await;
+    let receipt = store(
+        &app,
+        &isp,
+        "production",
+        PAYBILL,
+        15_000,
+        Some(&customer.account),
+    )
+    .await;
+    verified(&app, &isp, &receipt).await;
+
+    work_until_settled(&app, &isp, &receipt, 3).await;
+    let state = state_of(&app, &isp, &receipt).await;
+    assert_eq!(state.1, "held");
+    assert_eq!(state.2.as_deref(), Some("integration_disabled"));
+    assert_eq!(payments(&app, isp.tenant).await, 0);
+
+    // Staff cannot push it through either, and cannot release it into a void.
+    let held_assign = assign(&app, &isp.admin, &receipt, &customer).await;
+    assert_eq!(
+        held_assign.status,
+        StatusCode::CONFLICT,
+        "{:?}",
+        held_assign.body
+    );
+    let released = app
+        .post(
+            &format!("/api/mpesa/receipts/{}/release", receipt.id),
+            Some(&isp.admin),
+            json!({"reason": "Trying to release it"}),
+        )
+        .await;
+    assert_eq!(released.status, StatusCode::OK, "{:?}", released.body);
+    let still = assign(&app, &isp.admin, &receipt, &customer).await;
+    assert_eq!(still.status, StatusCode::CONFLICT, "{:?}", still.body);
+    assert_eq!(payments(&app, isp.tenant).await, 0);
+
+    // Switching on without credentials is refused, so configuration is the gate.
+    let on = app
+        .call(
+            Method::PUT,
+            "/api/mpesa/settings",
+            Some(&isp.owner),
+            Some(json!({"environment": "production", "enabled": true,
+                "paybill_shortcode": PAYBILL, "till_number": null})),
+        )
+        .await;
+    assert!(!on.status.is_success(), "{:?}", on.body);
+
+    // A receipt for a shortcode that is not this ISP's is not processed even
+    // when M-Pesa is on.
+    let configured = isp_configured_other_shortcode(&app).await;
+    let foreign = store(&app, &configured, "production", "999999", 5_000, None).await;
+    verified(&app, &configured, &foreign).await;
+    let customer = self::customer(&app, &configured).await;
+    let refused = assign(&app, &configured.admin, &foreign, &customer).await;
+    assert_eq!(refused.status, StatusCode::CONFLICT, "{:?}", refused.body);
+}
+
+async fn isp_configured_other_shortcode(app: &TestApp) -> Isp {
+    isp(app, true).await
+}
+
+#[tokio::test]
+async fn till_receipts_are_matched_by_a_person_never_automatically() {
+    let Some(app) = common::setup().await else {
+        return;
+    };
+    let isp = isp(&app, true).await;
+    let customer = customer(&app, &isp).await;
+    // Even with the account number in the reference, a Till is not matched by the worker.
+    let receipt = store(
+        &app,
+        &isp,
+        "production",
+        TILL,
+        28_000,
+        Some(&customer.account),
+    )
+    .await;
+    verified(&app, &isp, &receipt).await;
+    work_until_settled(&app, &isp, &receipt, 3).await;
+    assert_eq!(state_of(&app, &isp, &receipt).await.1, "unmatched");
+    assert_eq!(payments(&app, isp.tenant).await, 0);
+
+    let done = assign(&app, &isp.admin, &receipt, &customer).await;
+    assert_eq!(done.status, StatusCode::OK, "{:?}", done.body);
+    assert_eq!(balance(&app, &isp, &customer).await, 28_000);
+}
+
+#[tokio::test]
+async fn a_status_answer_must_establish_all_five_facts() {
+    let Some(app) = common::setup().await else {
+        return;
+    };
+    let isp = isp(&app, true).await;
+    let customer = customer(&app, &isp).await;
+
+    type Tweak = fn(&mut StatusResult);
+    let tweaks: [(&str, Tweak); 6] = [
+        ("amount", |r| r.amount_minor += 100),
+        ("shortcode", |r| r.shortcode = "999999".into()),
+        ("reference", |r| r.receipt_no = "ZZZZZZZZZZ".into()),
+        ("unsuccessful", |r| r.success = false),
+        ("environment", |r| r.environment = "sandbox".into()),
+        ("isp", |r| r.tenant_id = Uuid::new_v4()),
+    ];
+    for (what, tweak) in tweaks {
+        let receipt = store(
+            &app,
+            &isp,
+            "production",
+            PAYBILL,
+            12_000,
+            Some(&customer.account),
+        )
+        .await;
+        let mut result = good_status(&isp, &receipt);
+        tweak(&mut result);
+        let outcome = apply_status(&app, &isp, &receipt, &result).await;
+        assert_eq!(outcome, StatusOutcome::Failed, "{what}");
+        let state = state_of(&app, &isp, &receipt).await;
+        assert_eq!(state.0, "failed", "{what}");
+        assert_eq!(state.1, "held", "{what}");
+        // The worker leaves it alone and staff cannot allocate it.
+        make_due(&app, &isp, &receipt).await;
+        mpesa_receipts::run_once(&app.state).await.unwrap();
+        let refused = assign(&app, &isp.admin, &receipt, &customer).await;
+        assert_eq!(
+            refused.status,
+            StatusCode::CONFLICT,
+            "{what}: {:?}",
+            refused.body
+        );
+        // A held receipt whose verification failed cannot just be released.
+        let released = app
+            .post(
+                &format!("/api/mpesa/receipts/{}/release", receipt.id),
+                Some(&isp.admin),
+                json!({"reason": "Releasing without evidence"}),
+            )
+            .await;
+        assert_eq!(
+            released.status,
+            StatusCode::CONFLICT,
+            "{what}: {:?}",
+            released.body
+        );
+    }
+    assert_eq!(payments(&app, isp.tenant).await, 0);
+    assert_eq!(balance(&app, &isp, &customer).await, 0);
+    assert_eq!(
+        count(
+            &app,
+            isp.tenant,
+            "SELECT count(*) FROM isp.mpesa_alerts WHERE tenant_id = $1 \
+              AND kind = 'verification_failed'"
+        )
+        .await,
+        6
+    );
+
+    // The right answer verifies, and repeating it changes nothing.
+    let receipt = store(
+        &app,
+        &isp,
+        "production",
+        PAYBILL,
+        12_000,
+        Some(&customer.account),
+    )
+    .await;
+    let good = good_status(&isp, &receipt);
+    assert_eq!(
+        apply_status(&app, &isp, &receipt, &good).await,
+        StatusOutcome::Verified
+    );
+    assert_eq!(
+        apply_status(&app, &isp, &receipt, &good).await,
+        StatusOutcome::AlreadyVerified
+    );
+}
+
+#[tokio::test]
+async fn a_failed_receipt_can_be_verified_by_a_person_then_released_and_allocated() {
+    let Some(app) = common::setup().await else {
+        return;
+    };
+    let isp = isp(&app, true).await;
+    let customer = customer(&app, &isp).await;
+    let receipt = store(
+        &app,
+        &isp,
+        "production",
+        PAYBILL,
+        19_000,
+        Some(&customer.account),
+    )
+    .await;
+    let mut result = good_status(&isp, &receipt);
+    result.amount_minor = 1_000;
+    assert_eq!(
+        apply_status(&app, &isp, &receipt, &result).await,
+        StatusOutcome::Failed
+    );
+
+    let done = staff_verify(&app, &isp.owner2, &receipt).await;
+    assert_eq!(done.status, StatusCode::OK, "{:?}", done.body);
+    assert_eq!(state_of(&app, &isp, &receipt).await.0, "verified");
+    let released = app
+        .post(
+            &format!("/api/mpesa/receipts/{}/release", receipt.id),
+            Some(&isp.admin),
+            json!({"reason": "Verified against the statement"}),
+        )
+        .await;
+    assert_eq!(released.status, StatusCode::OK, "{:?}", released.body);
+    work_until_settled(&app, &isp, &receipt, 5).await;
+    assert_eq!(state_of(&app, &isp, &receipt).await.1, "matched");
+    assert_eq!(balance(&app, &isp, &customer).await, 19_000);
+}
+
+#[tokio::test]
+async fn hold_and_dismiss_never_move_money_and_keep_the_row() {
+    let Some(app) = common::setup().await else {
+        return;
+    };
+    let isp = isp(&app, true).await;
+    let customer = customer(&app, &isp).await;
+    let receipt = store(&app, &isp, "production", PAYBILL, 9_000, None).await;
+    verified(&app, &isp, &receipt).await;
+
+    let short = app
+        .post(
+            &format!("/api/mpesa/receipts/{}/hold", receipt.id),
+            Some(&isp.admin),
+            json!({"reason": "x"}),
+        )
+        .await;
+    assert_eq!(short.status, StatusCode::BAD_REQUEST, "{:?}", short.body);
+    let held = app
+        .post(
+            &format!("/api/mpesa/receipts/{}/hold", receipt.id),
+            Some(&isp.admin),
+            json!({"reason": "Waiting for the customer to call"}),
+        )
+        .await;
+    assert_eq!(held.status, StatusCode::OK, "{:?}", held.body);
+    assert_eq!(
+        assign(&app, &isp.admin, &receipt, &customer).await.status,
+        StatusCode::CONFLICT,
+        "a held receipt must be released first"
+    );
+    let dismissed = app
+        .post(
+            &format!("/api/mpesa/receipts/{}/dismiss", receipt.id),
+            Some(&isp.admin),
+            json!({"reason": "Paid to the wrong business, customer notified"}),
+        )
+        .await;
+    assert_eq!(dismissed.status, StatusCode::OK, "{:?}", dismissed.body);
+    assert_eq!(state_of(&app, &isp, &receipt).await.1, "dismissed");
+    assert_eq!(payments(&app, isp.tenant).await, 0);
+    // A dismissed receipt is history: it cannot be reopened or allocated.
+    assert_eq!(
+        assign(&app, &isp.admin, &receipt, &customer).await.status,
+        StatusCode::CONFLICT
+    );
+    let list = app
+        .get("/api/mpesa/receipts?state=dismissed", &isp.support)
+        .await;
+    assert_eq!(list.body.as_array().unwrap().len(), 1);
+    let bad_filter = app
+        .get("/api/mpesa/receipts?state=nonsense", &isp.support)
+        .await;
+    assert_eq!(bad_filter.status, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn reconciliation_totals_agree_with_the_journal() {
+    let Some(app) = common::setup().await else {
+        return;
+    };
+    let isp = isp(&app, true).await;
+    let customer = customer(&app, &isp).await;
+    let receipt = store(
+        &app,
+        &isp,
+        "production",
+        PAYBILL,
+        410_000,
+        Some(&customer.account),
+    )
+    .await;
+    verified(&app, &isp, &receipt).await;
+
+    let before: Value = app
+        .get("/api/mpesa/reconciliation", &isp.support)
+        .await
+        .body;
+    assert_eq!(before["verified_unallocated"], json!(1), "{before:?}");
+    assert!(before["exceptions"]
+        .as_array()
+        .unwrap()
+        .contains(&json!("verified_receipts_unallocated")));
+
+    let done = assign(&app, &isp.admin, &receipt, &customer).await;
+    assert_eq!(done.status, StatusCode::OK, "{:?}", done.body);
+    let after: Value = app
+        .get("/api/mpesa/reconciliation", &isp.support)
+        .await
+        .body;
+    assert_eq!(after["matched_minor"], json!(410_000), "{after:?}");
+    assert_eq!(after["payments_minor"], json!(410_000));
+    assert_eq!(after["journal_1020_minor"], json!(410_000));
+    assert_eq!(after["verified_unallocated"], json!(0));
+    assert!(
+        after["exceptions"].as_array().unwrap().is_empty(),
+        "{after:?}"
+    );
+
+    let bad = app
+        .get("/api/mpesa/reconciliation?from=yesterday", &isp.support)
+        .await;
+    assert_eq!(bad.status, StatusCode::BAD_REQUEST);
+}
