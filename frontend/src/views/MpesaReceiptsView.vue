@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import { ApiError, api, formatKes, formatTime, type Customer } from '../api'
 import { can, session } from '../session'
 
@@ -15,6 +15,7 @@ interface Receipt {
   next_attempt_at: string; created_at: string
 }
 interface TrailLine { occurred_at: string; action: string; outcome: string; actor_user_id: string | null }
+interface ReceiptPage { items: Receipt[]; total: number; limit: number; offset: number }
 interface Detail { receipt: Receipt; trail: TrailLine[] }
 interface Conflict {
   id: string; environment: string; trans_id: string; receipt_id: string; incoming_shortcode: string
@@ -66,6 +67,14 @@ const receipts = ref<Receipt[]>([])
 const conflicts = ref<Conflict[]>([])
 const summary = ref<Reconciliation | null>(null)
 const filter = reactive({ state: 'unmatched', search: '' })
+const pageSizes = [25, 50, 100]
+const pageSize = ref(50)
+const offset = ref(0)
+const total = ref(0)
+const listLoading = ref(false)
+const listError = ref('')
+let listGeneration = 0
+let searchTimer: ReturnType<typeof setTimeout> | undefined
 const selected = ref<Detail | null>(null)
 const customers = ref<Customer[]>([])
 const customerSearch = ref('')
@@ -78,13 +87,15 @@ const canVerify = computed(() => can('payments.verify'))
 const canRecord = computed(() => can('payments.record'))
 const me = computed(() => session.me?.user_id ?? '')
 
-const shown = computed(() => {
-  const text = filter.search.trim().toLowerCase()
-  if (!text) return receipts.value
-  return receipts.value.filter((r) =>
-    r.trans_id.toLowerCase().includes(text) || (r.bill_ref ?? '').toLowerCase().includes(text)
-    || r.shortcode.includes(text) || String(r.amount_minor / 100).includes(text))
+const rangeText = computed(() => {
+  if (!total.value) return ''
+  const first = offset.value + 1
+  const last = Math.min(offset.value + receipts.value.length, total.value)
+  return `Showing ${first}–${last} of ${total.value}`
 })
+const hasPrevious = computed(() => offset.value > 0)
+const hasNext = computed(() => offset.value + receipts.value.length < total.value)
+const searching = computed(() => filter.search.trim() !== '')
 
 function message(e: unknown): string {
   return e instanceof ApiError || e instanceof Error ? e.message : String(e)
@@ -107,16 +118,62 @@ function allocationBadge(r: Receipt): { text: string; tone: string } {
   }
 }
 
-async function load() {
-  error.value = ''
+/** The receipts list. The server filters, searches, orders and counts; this keeps the criteria on failure. */
+async function loadList() {
+  const generation = ++listGeneration
+  listLoading.value = true
+  listError.value = ''
   try {
-    const query = filter.state ? `?state=${filter.state}&limit=200` : '?limit=200'
-    receipts.value = await api<Receipt[]>('GET', '/mpesa/receipts' + query)
+    const params = new URLSearchParams({ limit: String(pageSize.value), offset: String(offset.value) })
+    if (filter.state) params.set('state', filter.state)
+    const text = filter.search.trim()
+    if (text) params.set('search', text)
+    const page = await api<ReceiptPage>('GET', '/mpesa/receipts?' + params.toString())
+    if (generation !== listGeneration) return
+    // A page that emptied (for example after the last receipt moved on) steps back.
+    if (!page.items.length && page.total > 0 && offset.value > 0) {
+      offset.value = Math.floor((page.total - 1) / pageSize.value) * pageSize.value
+      await loadList()
+      return
+    }
+    receipts.value = page.items
+    total.value = page.total
+  } catch (e) {
+    if (generation !== listGeneration) return
+    receipts.value = []
+    total.value = 0
+    listError.value = message(e)
+  } finally {
+    if (generation === listGeneration) listLoading.value = false
+  }
+}
+
+async function loadSide() {
+  try {
     summary.value = await api<Reconciliation>('GET', '/mpesa/reconciliation')
     conflicts.value = await api<Conflict[]>('GET', '/mpesa/conflicts')
   } catch (e) {
     error.value = message(e)
   }
+}
+
+async function load() {
+  error.value = ''
+  await Promise.all([loadList(), loadSide()])
+}
+
+/** Any change of filter, search or page size starts again from the newest receipts. */
+function restart() {
+  offset.value = 0
+  void loadList()
+}
+function onSearchInput() {
+  clearTimeout(searchTimer)
+  searchTimer = setTimeout(restart, 300)
+}
+function go(delta: number) {
+  offset.value = Math.max(0, offset.value + delta * pageSize.value)
+  void loadList()
 }
 
 async function open(id: string) {
@@ -191,6 +248,7 @@ const canAssignIt = computed(() => canRecord.value && live.value && selectedRece
   && selectedReceipt.value?.allocation === 'unmatched')
 
 onMounted(load)
+onBeforeUnmount(() => clearTimeout(searchTimer))
 </script>
 
 <template>
@@ -245,27 +303,33 @@ onMounted(load)
       <div class="card-header"><h2>Receipts</h2></div>
       <div class="card-content form-grid">
         <div class="field"><label for="rc-state">Show</label>
-          <select id="rc-state" v-model="filter.state" class="input" @change="load">
+          <select id="rc-state" v-model="filter.state" class="input" @change="restart">
             <option v-for="s in states" :key="s.key" :value="s.key">{{ s.label }}</option>
           </select></div>
-        <div class="field"><label for="rc-search">Find on this list</label>
-          <input id="rc-search" v-model="filter.search" class="input" placeholder="Receipt number, account, amount" /></div>
+        <div class="field"><label for="rc-search">Search all receipts</label>
+          <input id="rc-search" v-model="filter.search" class="input" type="search" maxlength="64" placeholder="Receipt number, account, amount" @input="onSearchInput" /></div>
+        <div class="field"><label for="rc-size">Per page</label>
+          <select id="rc-size" v-model.number="pageSize" class="input" @change="restart">
+            <option v-for="n in pageSizes" :key="n" :value="n">{{ n }}</option>
+          </select></div>
       </div>
       <div class="table-wrap">
         <table>
-          <thead><tr><th>Receipt</th><th>Amount</th><th>Paid to</th><th>Account typed</th><th>Verification</th><th>Matching</th><th><span class="sr-only">Open</span></th></tr></thead>
+          <thead><tr><th>Receipt</th><th>Amount</th><th class="col-wide">Paid to</th><th class="col-wide">Account typed</th><th>Verification</th><th>Matching</th><th><span class="sr-only">Open</span></th></tr></thead>
           <tbody>
-            <tr v-for="r in shown" :key="r.id">
+            <tr v-for="r in receipts" :key="r.id">
               <td>
                 <div class="cell-primary">{{ r.trans_id }}</div>
                 <div class="cell-secondary">{{ formatTime(r.trans_time) }}</div>
+                <div class="cell-secondary col-narrow">{{ r.shortcode }} · account {{ r.bill_ref || 'none' }}</div>
+                <span v-if="r.environment !== 'production'" class="badge badge-warning col-narrow">Sandbox: practice only</span>
               </td>
               <td>{{ formatKes(r.amount_minor) }}</td>
-              <td>
+              <td class="col-wide">
                 {{ r.shortcode }}
                 <span v-if="r.environment !== 'production'" class="badge badge-warning">Sandbox: practice only</span>
               </td>
-              <td>{{ r.bill_ref || 'none' }}</td>
+              <td class="col-wide">{{ r.bill_ref || 'none' }}</td>
               <td><span :class="['badge', verificationBadge(r).tone]">{{ verificationBadge(r).text }}</span></td>
               <td>
                 <span :class="['badge', allocationBadge(r).tone]">{{ allocationBadge(r).text }}</span>
@@ -275,7 +339,19 @@ onMounted(load)
             </tr>
           </tbody>
         </table>
-        <p v-if="!shown.length" class="empty">No receipts here.</p>
+        <p v-if="listLoading" class="empty" role="status">Loading…</p>
+        <div v-else-if="listError" class="empty" role="alert">
+          <p class="error-text">Could not load receipts: {{ listError }}</p>
+          <button class="btn btn-outline btn-sm" type="button" @click="loadList()">Try again</button>
+        </div>
+        <p v-else-if="!receipts.length" class="empty">{{ searching ? 'No receipts match your search.' : 'No receipts here.' }}</p>
+      </div>
+      <div class="card-content pager">
+        <span class="description" aria-live="polite">{{ rangeText }}</span>
+        <div class="actions">
+          <button class="btn btn-outline btn-sm" type="button" :disabled="listLoading || !hasPrevious" @click="go(-1)">Previous</button>
+          <button class="btn btn-outline btn-sm" type="button" :disabled="listLoading || !hasNext" @click="go(1)">Next</button>
+        </div>
       </div>
     </div>
 
@@ -352,3 +428,14 @@ onMounted(load)
     </div>
   </div>
 </template>
+
+<style scoped>
+.pager { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
+.col-narrow { display: none; }
+@media (max-width: 640px) {
+  .col-wide { display: none; }
+  .col-narrow { display: block; }
+  .pager { flex-direction: column; align-items: stretch; }
+  .pager .actions { justify-content: space-between; }
+}
+</style>

@@ -731,8 +731,7 @@ async fn other_isps_cannot_see_or_allocate_a_receipt() {
     assert_eq!(seen.status, StatusCode::NOT_FOUND, "{:?}", seen.body);
     let list = app.get("/api/mpesa/receipts", &b.admin).await;
     assert_eq!(list.status, StatusCode::OK, "{:?}", list.body);
-    let ids: Vec<&str> = list
-        .body
+    let ids: Vec<&str> = list.body["items"]
         .as_array()
         .unwrap()
         .iter()
@@ -1342,7 +1341,8 @@ async fn hold_and_dismiss_never_move_money_and_keep_the_row() {
     let list = app
         .get("/api/mpesa/receipts?state=dismissed", &isp.support)
         .await;
-    assert_eq!(list.body.as_array().unwrap().len(), 1);
+    assert_eq!(list.body["items"].as_array().unwrap().len(), 1);
+    assert_eq!(list.body["total"], 1);
     let bad_filter = app
         .get("/api/mpesa/receipts?state=nonsense", &isp.support)
         .await;
@@ -1461,4 +1461,101 @@ async fn the_owner_is_texted_once_an_hour_about_a_conflict() {
     .await
     .unwrap();
     tx.commit().await.unwrap();
+}
+
+#[tokio::test]
+async fn the_receipt_list_pages_searches_and_filters_on_the_server() {
+    let Some(app) = common::setup().await else {
+        return;
+    };
+    let isp = isp(&app, true).await;
+    let other = isp_configured_other_shortcode(&app).await;
+
+    // 130 receipts, so well past any first page, plus one for another ISP.
+    let mut made = Vec::new();
+    for n in 0..130i64 {
+        let bill_ref = if n == 3 { Some("ACCT-OLDEST") } else { None };
+        made.push(store(&app, &isp, "sandbox", PAYBILL, 1_000 + n, bill_ref).await);
+    }
+    store(&app, &other, "sandbox", PAYBILL, 1_000, Some("ACCT-OLDEST")).await;
+
+    let first = app.get("/api/mpesa/receipts", &isp.support).await;
+    assert_eq!(first.status, StatusCode::OK, "{:?}", first.body);
+    assert_eq!(first.body["total"], 130);
+    assert_eq!(first.body["limit"], 50);
+    let page_one: Vec<String> = first.body["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["id"].as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(page_one.len(), 50);
+    // Newest first: the last stored receipt leads.
+    assert_eq!(page_one[0], made[129].id.to_string());
+
+    // Walking every page returns each receipt exactly once, in a stable order.
+    let mut seen = Vec::new();
+    let mut offset = 0;
+    loop {
+        let page = app
+            .get(
+                &format!("/api/mpesa/receipts?limit=25&offset={offset}"),
+                &isp.support,
+            )
+            .await;
+        let items = page.body["items"].as_array().unwrap();
+        if items.is_empty() {
+            break;
+        }
+        seen.extend(items.iter().map(|r| r["id"].as_str().unwrap().to_string()));
+        offset += 25;
+    }
+    assert_eq!(seen.len(), 130);
+    let mut unique_ids = seen.clone();
+    unique_ids.sort();
+    unique_ids.dedup();
+    assert_eq!(unique_ids.len(), 130);
+    assert_eq!(&seen[..50], &page_one[..]);
+
+    // An old receipt is found by search although it is far beyond the first page.
+    let found = app
+        .get("/api/mpesa/receipts?search=oldest", &isp.support)
+        .await;
+    assert_eq!(found.body["total"], 1);
+    assert_eq!(found.body["items"][0]["id"], made[3].id.to_string());
+    // A wildcard typed by a person is a literal, never "match everything".
+    let wildcard = app
+        .get("/api/mpesa/receipts?search=%25", &isp.support)
+        .await;
+    assert_eq!(wildcard.body["total"], 0);
+    // Amounts match as money.
+    let by_amount = app
+        .get("/api/mpesa/receipts?search=11.05", &isp.support)
+        .await;
+    assert_eq!(by_amount.body["total"], 1);
+    assert_eq!(by_amount.body["items"][0]["amount_minor"], 1_105);
+    // Filters apply before paging; the total follows the filter.
+    let none = app
+        .get("/api/mpesa/receipts?state=matched&limit=25", &isp.support)
+        .await;
+    assert_eq!(none.body["total"], 0);
+    assert!(none.body["items"].as_array().unwrap().is_empty());
+    // Limits are clamped and bad searches refused.
+    let clamped = app
+        .get("/api/mpesa/receipts?limit=100000&offset=-5", &isp.support)
+        .await;
+    assert_eq!(clamped.body["limit"], 100);
+    assert_eq!(clamped.body["offset"], 0);
+    let long = "x".repeat(65);
+    let too_long = app
+        .get(&format!("/api/mpesa/receipts?search={long}"), &isp.support)
+        .await;
+    assert_eq!(too_long.status, StatusCode::BAD_REQUEST);
+
+    // Another ISP never sees these receipts or counts them.
+    let theirs = app
+        .get("/api/mpesa/receipts?search=oldest", &other.support)
+        .await;
+    assert_eq!(theirs.body["total"], 1);
+    assert_ne!(theirs.body["items"][0]["id"], made[3].id.to_string());
 }
