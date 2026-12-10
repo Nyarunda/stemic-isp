@@ -1,11 +1,12 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
-import { api, formatKes, formatTime, parseKes, type Plan, type PlanSales, type Services } from '../api'
+import { api, formatKes, formatTime, parseKes, type Plan, type PlanCustomers, type PlanSales, type Services } from '../api'
 import { can, session } from '../session'
 
 const services = ref<Services>({ pppoe_enabled: false, hotspot_enabled: false })
 const plans = ref<Plan[]>([])
 const sales = ref<Record<string, PlanSales>>({})
+const customers = ref<Record<string, number>>({})
 const picked = ref<string[]>([])
 const batch = reactive({ down_mbps: '', up_mbps: '' })
 const loading = ref(false)
@@ -98,15 +99,17 @@ async function load() {
   loading.value = true
   error.value = ''
   try {
-    const [s, p, sold] = await Promise.all([
+    const [s, p, sold, subscribed] = await Promise.all([
       api<Services>('GET', '/services'),
       api<Plan[]>('GET', '/plans'),
       api<PlanSales[]>('GET', '/plans/hotspot-sales?days=30'),
+      api<PlanCustomers[]>('GET', '/plans/customer-counts'),
     ])
     if (generation !== current) return
     services.value = s
     plans.value = p
     sales.value = Object.fromEntries(sold.map((row) => [row.plan_id, row]))
+    customers.value = Object.fromEntries(subscribed.map((row) => [row.plan_id, row.customers]))
     picked.value = picked.value.filter((id) => p.some((plan) => plan.id === id && !plan.retired_at))
   } catch (e) {
     if (generation === current) error.value = e instanceof Error ? e.message : String(e)
@@ -308,7 +311,7 @@ onUnmounted(() => { generation++ })
       </div>
       <div class="table-wrap">
         <table>
-          <thead><tr><th v-if="canManage"><span class="sr-only">Select</span></th><th>Plan</th><th>Billing</th><th>Price</th><th>Speed</th><th>Fair use</th><th>Sold (30 days)</th><th v-if="canManage">Actions</th></tr></thead>
+          <thead><tr><th v-if="canManage"><span class="sr-only">Select</span></th><th>Plan</th><th>Billing</th><th>Price</th><th>Speed</th><th>Fair use</th><th>Customers</th><th>Sold (30 days)</th><th v-if="canManage">Actions</th></tr></thead>
           <tbody>
             <tr v-for="plan in visible" :key="plan.id">
               <td v-if="canManage"><input v-if="!plan.retired_at" v-model="picked" type="checkbox" :value="plan.id" :disabled="busy" :aria-label="'Select ' + plan.name" /></td>
@@ -317,6 +320,10 @@ onUnmounted(() => { generation++ })
               <td>{{ formatKes(plan.price_minor) }}</td>
               <td>{{ speed(plan.down_kbps, plan.up_kbps) }}</td>
               <td>{{ plan.data_cap_mb ? `${plan.data_cap_mb.toLocaleString('en-KE')} MB, then ${speed(plan.fup_down_kbps ?? 0, plan.fup_up_kbps ?? 0)}` : 'None' }}</td>
+              <td>
+                <template v-if="plan.kind === 'pppoe'">{{ customers[plan.id] ?? 0 }}</template>
+                <span v-else class="cell-secondary">n/a</span>
+              </td>
               <td>
                 <template v-if="plan.kind === 'hotspot'">{{ sales[plan.id]?.passes_sold ?? 0 }}<div v-if="sales[plan.id]?.last_sold_at" class="cell-secondary">last {{ formatTime(sales[plan.id]!.last_sold_at!) }}</div></template>
                 <span v-else class="cell-secondary">n/a</span>

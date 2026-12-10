@@ -128,6 +128,7 @@ pub fn app(state: AppState) -> Router {
         )
         .route("/plans", get(plans::list).post(plans::create))
         .route("/plans/hotspot-sales", get(plans::hotspot_sales))
+        .route("/plans/customer-counts", get(plans::customer_counts))
         .route("/plans/batch-speed", post(plans::batch_speed))
         .route("/plans/{id}", patch(plans::update))
         .route("/plans/{id}/retire", post(plans::retire))

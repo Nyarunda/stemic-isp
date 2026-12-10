@@ -511,6 +511,33 @@ pub async fn hotspot_sales(
     Ok(Json(rows))
 }
 
+#[derive(Serialize, sqlx::FromRow)]
+pub struct PlanCustomers {
+    pub plan_id: Uuid,
+    pub customers: i64,
+}
+
+/// Customers currently subscribed to each plan (active subscriptions only).
+/// Counts only, no customer details.
+pub async fn customer_counts(
+    State(state): State<AppState>,
+    ctx: AuthContext,
+) -> ApiResult<Json<Vec<PlanCustomers>>> {
+    let tenant = ctx.require_tenant(Permission::PlansRead)?;
+    let mut tx = db::begin_scoped(&state.pool, &ctx.tenant_scope(tenant)).await?;
+    let rows = sqlx::query_as::<_, PlanCustomers>(
+        "SELECT plan_id, count(*)::bigint AS customers \
+           FROM isp.subscriptions \
+          WHERE tenant_id = $1 AND status = 'active' \
+          GROUP BY plan_id ORDER BY plan_id LIMIT 500",
+    )
+    .bind(tenant.tenant_id)
+    .fetch_all(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(Json(rows))
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct BatchItem {
