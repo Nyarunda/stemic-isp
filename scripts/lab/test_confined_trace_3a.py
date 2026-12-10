@@ -1,9 +1,14 @@
 import copy
+import json
+import os
+import time
 import unittest
-from unittest.mock import patch
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
 
 import closed_only_3a as lab
 import confined_trace_3a as trace
+import owned_process_3a as owned
 from test_witness_acquisition_3a import approval
 from test_witness_3a import trace_fixture
 
@@ -128,6 +133,237 @@ class TraceTests(unittest.TestCase):
         with self.assertRaises(lab.Blocked):
             ledger.finish(a, attempts(), 14)
         self.assertTrue(ledger.failed)
+
+
+class OwnedTraceTransportTests(unittest.TestCase):
+    """Ordinary anonymous pipes and synthetic wait results only.
+
+    No actual subprocess, trace, namespace change or network activity.
+    Both admission interlocks are independently exercised.
+    """
+
+    def setUp(self):
+        self.children = owned.OwnedChildren.__new__(owned.OwnedChildren)
+        self.children.accounting = owned.Accounting()
+        self.children.approval = approval()
+        self.children.approval["confined_trace_reviewed"] = True
+        self.children.check_owner = Mock()
+        self.close_peers = Mock(return_value=True)
+        self.terminate_group = Mock(return_value=True)
+        self.children.runtime_owner = owned.ext.Owner(
+            self.close_peers, self.terminate_group, Mock(return_value=False))
+        self.extra_fds = []
+        self.transport = None
+        self.case = "v4-output-left"
+        self.nonce = "a" * 32
+
+    def tearDown(self):
+        if self.transport is not None:
+            self.transport.abort()
+        for fd in self.extra_fds:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+
+    def gates(self):
+        # Only tests may replace these unconditional refusals. There is
+        # no tracer launch in this module even when all are mocked.
+        return (patch.object(trace, "gate"),
+                patch.object(trace, "require_phase_handoff"),
+                patch.object(trace, "require_kernel_confinement"))
+
+    def prepare(self):
+        with patch.object(trace, "gate"), patch.object(trace, "require_phase_handoff"), \
+                patch.object(trace, "require_kernel_confinement"):
+            self.transport = trace.OwnedTracePipes(self.children, self.case, self.nonce)
+        return self.transport
+
+    def test_unconditional_handoff_and_confinement_before_reservation(self):
+        with patch.object(trace, "gate"), patch.object(trace.os, "pipe2") as pipe:
+            with self.assertRaisesRegex(lab.Blocked, "trace_phase_handoff_not_implemented"):
+                trace.OwnedTracePipes(self.children, self.case, self.nonce)
+            with patch.object(trace, "require_phase_handoff"):
+                with self.assertRaisesRegex(lab.Blocked, "trace_kernel_confinement_not_implemented"):
+                    trace.OwnedTracePipes(self.children, self.case, self.nonce)
+            pipe.assert_not_called()
+        with patch.object(owned, "gate"), patch.object(trace.os, "pipe2") as pipe:
+            with self.assertRaisesRegex(lab.Blocked, "trace_phase_handoff_not_implemented"):
+                self.children.prepare_trace(self.case, self.nonce)
+            pipe.assert_not_called()
+        self.assertEqual(self.children.accounting.state(), ("open", 0, 0))
+
+    def test_shared_role_nonce_and_window_reservations(self):
+        a = self.children.accounting
+        role = "trace:" + self.case
+        token = a.reserve_trace(role, self.nonce)
+        with self.assertRaises(lab.Blocked):
+            a.reserve_window(owned.WINDOW_ROLES[0], "b" * 32)
+        with self.assertRaises(lab.Blocked):
+            a.reserve_trace(trace.TRACE_ROLES[-1], "b" * 32)
+        a.finish(token, True)
+        with self.assertRaises(lab.Blocked):
+            a.reserve_window(owned.WINDOW_ROLES[0], self.nonce)
+        with self.assertRaises(lab.Blocked):
+            a.reserve_trace(role, "b" * 32)
+        with self.assertRaises(lab.Blocked):
+            a.claim_role(trace.TRACE_ROLES[-1])
+        window = a.reserve_window(owned.WINDOW_ROLES[0], "c" * 32)
+        with self.assertRaises(lab.Blocked):
+            a.reserve_trace(trace.TRACE_ROLES[-1], "d" * 32)
+        a.finish(window, True)
+        with self.assertRaises(lab.Blocked):
+            a.reserve_trace(trace.TRACE_ROLES[-1], "c" * 32)
+        a.seal()
+        with self.assertRaises(lab.Blocked):
+            a.reserve_trace(trace.TRACE_ROLES[-1], "d" * 32)
+
+    def test_owner_created_distinct_noninheritable_pipes_and_abort(self):
+        t = self.prepare()
+        fds = [v["fd"] for v in t.ends.values()]
+        self.assertEqual(len(fds), 6)
+        self.assertEqual(len(set(fds)), 6)
+        self.assertEqual(len({tuple(t.ends[c, "r"]["identity"]) for c in trace.CHANNELS}), 3)
+        for c in trace.CHANNELS:
+            self.assertEqual(t.ends[c, "r"]["identity"], t.ends[c, "w"]["identity"])
+            self.assertFalse(os.get_blocking(t._fd(c, "r")))
+            self.assertFalse(os.get_inheritable(t._fd(c, "w")))
+        self.assertFalse(t.abort())
+        for fd in fds:
+            with self.assertRaises(OSError):
+                os.fstat(fd)
+        self.assertIsNone(self.children.accounting.trace_transport)
+        self.assertIn(t.token, self.children.accounting.unknown)
+        self.assertTrue(self.children.accounting.uncertain)
+
+    def test_partial_pipe_allocation_failure_closes_and_contains(self):
+        first = os.pipe2(os.O_CLOEXEC)
+        with patch.object(trace, "gate"), patch.object(trace, "require_phase_handoff"), \
+                patch.object(trace, "require_kernel_confinement"), patch.object(
+                    trace.os, "pipe2", side_effect=[first, OSError("synthetic failure")]):
+            with self.assertRaises(OSError):
+                trace.OwnedTracePipes(self.children, self.case, self.nonce)
+        for fd in first:
+            with self.assertRaises(OSError):
+                os.fstat(fd)
+        self.assertTrue(self.children.accounting.uncertain)
+        self.assertTrue(self.children.runtime_owner.latched)
+        self.close_peers.assert_called_once_with("uncertain")
+        self.terminate_group.assert_called_once()
+
+    def bind_synthetic_child(self):
+        t = self.prepare()
+        # Simulate inherited write ends and a pidfd readiness notification.
+        # No process is started; waitid is always patched in these tests.
+        writers = {c: os.dup(t._fd(c, "w")) for c in trace.CHANNELS}
+        self.extra_fds.extend(writers.values())
+        pidfd, notify = os.pipe2(os.O_CLOEXEC)
+        self.extra_fds.extend((pidfd, notify))
+        record = {"pid": 123, "pidfd": pidfd, "pipe": None,
+                  "started_ns": time.monotonic_ns(), "reaped": False,
+                  "trace_nonce": self.nonce, "trace_transport": t}
+        self.children.accounting.children[t.role] = record
+        with patch.object(trace, "gate"), patch.object(trace, "require_phase_handoff"), \
+                patch.object(trace, "require_kernel_confinement"):
+            t.bind_child()
+        return t, record, writers, notify
+
+    def write_stream(self, t, writers, notify, *, bad_binding=False):
+        ready = {"event": "tracer_ready", "binding": copy.deepcopy(t.ledger.binding),
+                 "payload": time.monotonic_ns()}
+        if bad_binding:
+            ready["binding"]["nonce"] = "b" * 32
+        sender = {"event": "sender_complete", "binding": t.ledger.binding,
+                  "payload": {"monotonic_ns": time.monotonic_ns(), "attempts": attempts()}}
+        raw, _ = trace_fixture(t.ledger.contract["plan"])
+        values = {"ready": json.dumps(ready).encode() + b"\n", "trace": raw,
+                  "sender": json.dumps(sender).encode() + b"\n"}
+        for c in trace.CHANNELS:
+            self.assertEqual(os.write(writers[c], values[c]), len(values[c]))
+            os.close(writers[c])
+            self.extra_fds.remove(writers[c])
+        os.write(notify, b"1")
+
+    def poll(self, t, status):
+        with patch.object(trace, "gate"), patch.object(trace, "require_phase_handoff"), \
+                patch.object(trace, "require_kernel_confinement"), patch.object(
+                    trace.os, "waitid", return_value=status) as wait:
+            result = None
+            for _ in range(8):
+                result = t.poll_once()
+                if result != "trace_transport_pending_not_permission":
+                    break
+            return result, wait
+
+    def test_exact_pidfd_reap_and_candidate_only(self):
+        t, record, writers, notify = self.bind_synthetic_child()
+        read_fds = list(t.readers.values())
+        pidfd = record["pidfd"]
+        self.write_stream(t, writers, notify)
+        result, wait = self.poll(t, SimpleNamespace(si_pid=123, si_code=os.CLD_EXITED,
+                                                    si_status=0))
+        self.assertEqual(result, "owned_transport_candidate_not_evidence")
+        wait.assert_called_once_with(os.P_PIDFD, pidfd, os.WEXITED | os.WNOHANG)
+        self.extra_fds.remove(pidfd)
+        self.assertTrue(record["reaped"])
+        self.assertEqual(t.result["result"], "unbound_trace_review_not_evidence")
+        self.assertEqual(self.children.accounting.state(), ("open", 0, 0))
+        self.assertIsNone(self.children.accounting.trace_transport)
+        for fd in (*read_fds, pidfd):
+            with self.assertRaises(OSError):
+                os.fstat(fd)
+        self.close_peers.assert_not_called()
+
+    def test_wrong_ready_binding_demands_containment_without_reap(self):
+        t, record, writers, notify = self.bind_synthetic_child()
+        self.write_stream(t, writers, notify, bad_binding=True)
+        result, wait = self.poll(t, SimpleNamespace(si_pid=123, si_code=os.CLD_EXITED,
+                                                    si_status=0))
+        self.assertEqual(result, "containment_required")
+        wait.assert_not_called()
+        self.assertFalse(record["reaped"])
+        self.assertIsNone(t.result)
+        self.assertTrue(self.children.accounting.uncertain)
+        self.close_peers.assert_called_once_with("uncertain")
+        self.terminate_group.assert_called_once()
+
+    def test_wrong_pidfd_wait_result_never_completes(self):
+        t, record, writers, notify = self.bind_synthetic_child()
+        self.write_stream(t, writers, notify)
+        result, wait = self.poll(t, SimpleNamespace(si_pid=456, si_code=os.CLD_EXITED,
+                                                    si_status=0))
+        self.assertEqual(result, "containment_required")
+        wait.assert_called_once()
+        self.assertFalse(record["reaped"])
+        self.assertIsNone(t.result)
+        self.assertIn(t.token, self.children.accounting.unknown)
+        self.close_peers.assert_called_once_with("uncertain")
+
+    def test_descriptor_replacement_is_not_closed_as_owned(self):
+        t = self.prepare()
+        original = t._fd("trace", "r")
+        other_r, other_w = os.pipe2(os.O_CLOEXEC)
+        self.extra_fds.extend((other_r, other_w))
+        os.close(original)
+        os.dup2(other_r, original, inheritable=False)
+        self.extra_fds.append(original)
+        t.abort()
+        self.assertTrue(t.close_uncertain)
+        self.assertIs(self.children.accounting.trace_transport, t)
+        # Do not close a replacement merely because its number matches.
+        self.assertEqual(lab.identity(os.fstat(original)), lab.identity(os.fstat(other_r)))
+
+    def test_owner_containment_aborts_unstarted_transport(self):
+        t = self.prepare()
+        fds = [v["fd"] for v in t.ends.values()]
+        self.children.seal()
+        with patch.object(owned, "gate"):
+            self.assertFalse(self.children.reap())
+        self.assertIsNone(self.children.accounting.trace_transport)
+        self.assertIn(t.token, self.children.accounting.unknown)
+        for fd in fds:
+            with self.assertRaises(OSError):
+                os.fstat(fd)
 
 
 if __name__ == "__main__":
