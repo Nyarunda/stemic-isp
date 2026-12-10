@@ -270,8 +270,8 @@ pub async fn record_payment(
         )));
     }
     let method = request.method.trim().to_string();
-    let asset_code = payment_asset_code(&method)
-        .ok_or_else(|| bad("method must be cash, mpesa, bank or other"))?;
+    // Validate the method up front; the posting path looks the account up itself.
+    payment_asset_code(&method).ok_or_else(|| bad("method must be cash, mpesa, bank or other"))?;
     let external_ref = match request.external_ref.as_deref() {
         None | Some("") => None,
         Some(value) => Some(
