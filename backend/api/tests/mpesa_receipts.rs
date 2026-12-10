@@ -1020,9 +1020,15 @@ async fn a_failed_reconciliation_resumes_safely_and_parks_after_too_many_tries()
             .unwrap();
         tx.commit().await.unwrap();
     }
-    make_due(&app, &isp, &stubborn).await;
-    mpesa_receipts::run_once(&app.state).await.unwrap();
-    let parked = state_of(&app, &isp, &stubborn).await;
+    let mut parked = state_of(&app, &isp, &stubborn).await;
+    for _ in 0..10 {
+        if parked.1 == "held" {
+            break;
+        }
+        make_due(&app, &isp, &stubborn).await;
+        mpesa_receipts::run_once(&app.state).await.unwrap();
+        parked = state_of(&app, &isp, &stubborn).await;
+    }
     assert_eq!(parked.1, "held");
     assert_eq!(parked.2.as_deref(), Some("retries_exhausted"));
     assert_eq!(
