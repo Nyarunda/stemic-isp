@@ -123,7 +123,7 @@ class Accounting:
     def begin(self, kind):
         require(kind in OPERATIONS and len(self.active) < MAX_OPERATIONS,
                 "invalid_operation")
-        require(kind not in {role + "_start" for role in ADMISSION_ROLES}
+        require(kind not in ({role + "_start" for role in ADMISSION_ROLES} | {"witness_window"})
                 or not (self.sealed or self.uncertain), "admission_sealed")
         token = self.next_token
         self.next_token += 1
@@ -145,6 +145,18 @@ class Accounting:
         require(not self.sealed and not self.uncertain and role in ADMISSION_ROLES
                 and role not in self.used_roles, "child_admission_refused")
         self.used_roles.add(role)
+
+    def reserve_window(self, role, nonce):
+        """Reserve one case/phase and globally unique nonce for this lifecycle."""
+        require(role in WINDOW_ROLES and isinstance(nonce, str)
+                and len(nonce) == 32 and all(c in "0123456789abcdef" for c in nonce)
+                and nonce not in self.used_window_nonces
+                and not any(r in self.children for r in WINDOW_ROLES)
+                and "witness_window" not in self.active.values(),
+                "witness_window_reservation_refused")
+        self.claim_role(role)
+        self.used_window_nonces.add(nonce)
+        return self.begin("witness_window")
 
     def state(self):
         phase = "uncertain" if self.uncertain else "sealed" if self.sealed else "open"
