@@ -100,9 +100,9 @@ def read_bootstrap():
         with os.fdopen(fd, "rb") as stream:
             info = os.fstat(stream.fileno())
             require(lab.root_owned(info, stat.S_ISREG) and info.st_nlink == 1
-                    and 0 < info.st_size <= 16384, "unsafe_bootstrap_file")
-            raw = stream.read(16385)
-            require(len(raw) <= 16384, "unsafe_bootstrap_file")
+                    and 0 < info.st_size <= lab.MAX_APPROVAL_BYTES, "unsafe_bootstrap_file")
+            raw = stream.read(lab.MAX_APPROVAL_BYTES + 1)
+            require(len(raw) <= lab.MAX_APPROVAL_BYTES, "unsafe_bootstrap_file")
             return lab.parse_json(raw)
     finally:
         os.close(dirfd)
@@ -440,7 +440,9 @@ def approval_candidate(a, identities, user, links, peers):
                      witness_reviewed=False, systemd_fixture_reviewed=False,
                      systemd_stop_reviewed=False, systemd_owner_reviewed=False,
                      network_readback_reviewed=False, inventory_collector_reviewed=False,
-                     witness_acquisition_reviewed=False, inventory_stream_reviewed=False)
+                     witness_acquisition_reviewed=False, inventory_stream_reviewed=False,
+                     inventory_tools_reviewed=False, inventory_offloads_reviewed=False,
+                     offload_preparation_reviewed=False)
     return candidate
 
 
@@ -511,7 +513,7 @@ def configure_down_candidate(a, candidate, identities):
 def write_candidate(candidate):
     path = PINS / CANDIDATE
     data = (json.dumps(candidate, sort_keys=True, indent=2) + "\n").encode()
-    require(len(data) <= 16384, "candidate_too_large")
+    require(len(data) <= lab.MAX_APPROVAL_BYTES, "candidate_too_large")
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
     with os.fdopen(fd, "wb") as stream:
         stream.write(data)
