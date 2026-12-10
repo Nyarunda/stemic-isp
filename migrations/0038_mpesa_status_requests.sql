@@ -6,10 +6,11 @@
 CREATE TABLE isp.mpesa_status_requests (
     id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
     tenant_id uuid NOT NULL REFERENCES isp.tenants (id),
-    receipt_id uuid NOT NULL REFERENCES isp.mpesa_receipts (id),
+    receipt_id uuid NOT NULL,
     state text NOT NULL DEFAULT 'sent' CHECK (state IN ('sent', 'answered', 'failed')),
     created_at timestamptz NOT NULL DEFAULT now(),
     answered_at timestamptz,
+    FOREIGN KEY (tenant_id, receipt_id) REFERENCES isp.mpesa_receipts (tenant_id, id),
     CONSTRAINT mpesa_status_requests_answered_when_answered
         CHECK ((state = 'answered') = (answered_at IS NOT NULL))
 );
