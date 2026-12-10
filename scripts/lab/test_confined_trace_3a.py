@@ -450,6 +450,32 @@ class OwnedTraceTransportTests(unittest.TestCase):
         # Do not close a replacement merely because its number matches.
         self.assertEqual(lab.identity(os.fstat(original)), lab.identity(os.fstat(other_r)))
 
+
+    def test_containment_reaps_exact_trace_pidfd(self):
+        t, record, writers, notify = self.bind_synthetic_child()
+        fd = record["pidfd"]
+        self.children.seal()
+        with patch.object(owned, "gate"), patch.object(trace, "verify_pidfd",
+                side_effect=lambda fd, pid, **kw: lab.identity(os.fstat(fd))), \
+                patch.object(owned.os, "waitid", return_value=SimpleNamespace(si_pid=123)) as wait, \
+                patch.object(owned.os, "waitpid") as numeric:
+            self.children.reap()
+        wait.assert_called_once_with(os.P_PIDFD, fd, os.WEXITED | os.WNOHANG)
+        numeric.assert_not_called()
+        self.extra_fds.remove(fd)
+        self.assertTrue(record["reaped"])
+        self.assertNotIn(t.role, self.children.accounting.children)
+
+    def test_containment_rejects_changed_pidfd_identity(self):
+        t, record, writers, notify = self.bind_synthetic_child()
+        self.children.seal()
+        with patch.object(owned, "gate"), patch.object(trace, "verify_pidfd",
+                return_value=[999, 999]), patch.object(owned.os, "waitid") as wait:
+            self.assertFalse(self.children.reap())
+        wait.assert_not_called()
+        self.assertIn(t.role, self.children.accounting.children)
+        self.assertTrue(self.children.accounting.uncertain)
+
     def test_owner_containment_aborts_unstarted_transport(self):
         t = self.prepare()
         fds = [v["fd"] for v in t.ends.values()]
