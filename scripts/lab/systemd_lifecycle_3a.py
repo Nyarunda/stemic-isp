@@ -4,7 +4,9 @@ The anchor performs no resource operations. The stop role can only use
 the existing fixed peer closure. This is not a complete owner service
 or a verified teardown path.
 """
+import ctypes
 import os
+import select
 from pathlib import Path
 import signal
 import subprocess
@@ -20,6 +22,10 @@ EXECUTION_READY = False
 FIXTURE = "stemic-3a-fixture.service"
 GUARD = "stemic-3a-stop-guard.service"
 STOP = "stemic-3a-close-only.service"
+OWNER = "stemic-3a-owner.service"
+OWNER_GROUP = "/system.slice/" + OWNER
+WATCHDOG_US = 8_000_000
+GUARD_INTERVAL_NS = 1_000_000_000
 GUARD_GROUP = "/system.slice/" + GUARD
 STOP_GROUP = "/system.slice/" + STOP
 
@@ -34,7 +40,7 @@ def gate():
 
 
 def unit_properties(unit, properties):
-    require(unit in (FIXTURE, GUARD, STOP), "invalid_unit")
+    require(unit in (FIXTURE, GUARD, STOP, OWNER), "invalid_unit")
     result = subprocess.run(
         ["/usr/bin/systemctl", "show", "--no-pager",
          "--property=" + ",".join(properties), unit],
@@ -59,6 +65,8 @@ def guard_contract():
         "Type": "oneshot", "RemainAfterExit": "yes",
         "ControlGroup": GUARD_GROUP, "ActiveState": "active",
         "SubState": "exited", "DropInPaths": "", "UnitFileState": "static",
+        "NeedDaemonReload": "no", "BindsTo": FIXTURE, "PartOf": FIXTURE,
+        "OnFailure": STOP,
         "FragmentPath": "/etc/systemd/system/" + GUARD,
     }
 
@@ -74,7 +82,7 @@ def verify_guard(a):
 
 def context(role):
     gate()
-    require(role in ("anchor", "arm", "close-only"), "invalid_service_role")
+    require(role in ("anchor", "arm", "close-only", "owner"), "invalid_service_role")
     a = lab.read_approval()
     ext.contain.context(a)
     require(a.get("systemd_fixture_reviewed") is True
@@ -86,7 +94,8 @@ def context(role):
     require(Path(__file__).resolve() == launcher.INSTALL / "systemd_lifecycle_3a.py",
             "wrong_service_location")
     expected = {"anchor": {ext.CGROUP_RELATIVE}, "arm": {GUARD_GROUP},
-                "close-only": {GUARD_GROUP, STOP_GROUP}}[role]
+                "close-only": {GUARD_GROUP, STOP_GROUP, OWNER_GROUP},
+                "owner": {OWNER_GROUP}}[role]
     membership = Path("/proc/self/cgroup").read_text().splitlines()
     require(len(membership) == 1 and membership[0] in {"0::" + p for p in expected},
             "wrong_service_cgroup")
@@ -141,7 +150,8 @@ def close_only():
 def main(role):
     gate()
     require(role in ("anchor", "arm", "close-only"), "invalid_service_role")
-    return {"anchor": anchor, "arm": arm, "close-only": close_only}[role]()
+    return {"anchor": anchor, "arm": arm, "close-only": close_only,
+            "owner": owner_service}[role]()
 
 
 if __name__ == "__main__":
