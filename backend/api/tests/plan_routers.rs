@@ -299,9 +299,10 @@ async fn simultaneous_replacements_never_corrupt_the_set() {
         router(&app, &isp.owner, 2).await,
         router(&app, &isp.owner, 3).await,
     );
+    let (one, two) = ([a, b], [b, c]);
     let (first, second) = tokio::join!(
-        set(&app, &isp.owner, plan, &[a, b]),
-        set(&app, &isp.owner, plan, &[b, c]),
+        set(&app, &isp.owner, plan, &one),
+        set(&app, &isp.owner, plan, &two),
     );
     assert_eq!(first.status, StatusCode::OK, "{:?}", first.body);
     assert_eq!(second.status, StatusCode::OK, "{:?}", second.body);
