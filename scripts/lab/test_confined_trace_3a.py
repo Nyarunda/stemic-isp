@@ -158,20 +158,13 @@ class OwnedTraceTransportTests(unittest.TestCase):
         self.nonce = "a" * 32
 
     def tearDown(self):
-        if self.transport is not None:
+        if self.transport is not None and self.transport.result is None:
             self.transport.abort()
         for fd in self.extra_fds:
             try:
                 os.close(fd)
             except OSError:
                 pass
-
-    def gates(self):
-        # Only tests may replace these unconditional refusals. There is
-        # no tracer launch in this module even when all are mocked.
-        return (patch.object(trace, "gate"),
-                patch.object(trace, "require_phase_handoff"),
-                patch.object(trace, "require_kernel_confinement"))
 
     def prepare(self):
         with patch.object(trace, "gate"), patch.object(trace, "require_phase_handoff"), \
