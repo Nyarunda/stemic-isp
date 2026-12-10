@@ -32,10 +32,15 @@ pub struct ReceiptView {
     pub bill_ref: Option<String>,
     pub verification: String,
     pub verified_via: Option<String>,
+    pub verified_by: Option<Uuid>,
+    pub verification_reason: Option<String>,
+    pub evidence_ref: Option<String>,
     #[serde(with = "time::serde::rfc3339::option")]
     pub verified_at: Option<OffsetDateTime>,
     pub allocation: String,
     pub hold_reason: Option<String>,
+    pub assigned_by: Option<Uuid>,
+    pub allocation_reason: Option<String>,
     pub customer_id: Option<Uuid>,
     pub payment_id: Option<Uuid>,
     pub simulated_customer_id: Option<Uuid>,
@@ -44,12 +49,15 @@ pub struct ReceiptView {
     pub attempts: i32,
     pub last_error: Option<String>,
     #[serde(with = "time::serde::rfc3339")]
+    pub next_attempt_at: OffsetDateTime,
+    #[serde(with = "time::serde::rfc3339")]
     pub created_at: OffsetDateTime,
 }
 
 const VIEW_FIELDS: &str = "id, environment, shortcode, trans_id, trans_time, amount_minor, \
-    bill_ref, verification, verified_via, verified_at, allocation, hold_reason, customer_id, \
-    payment_id, simulated_customer_id, matched_at, attempts, last_error, created_at";
+    bill_ref, verification, verified_via, verified_by, verification_reason, evidence_ref, verified_at, \
+    allocation, hold_reason, assigned_by, allocation_reason, customer_id, payment_id, \
+    simulated_customer_id, matched_at, attempts, last_error, next_attempt_at, created_at";
 
 #[derive(Deserialize)]
 pub struct ListQuery {

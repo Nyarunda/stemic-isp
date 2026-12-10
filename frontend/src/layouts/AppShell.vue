@@ -26,6 +26,7 @@ const groups = computed<{ label: string; items: NavItem[] }[]>(() => [
       { to: '/customers', label: 'Customers', show: can('customers.read') },
       { to: '/plans', label: 'Plans and services', show: can('plans.read') },
       { to: '/agents', label: 'Agents and vouchers', show: can('vouchers.read') },
+      { to: '/mpesa', label: 'M-Pesa receipts', show: can('billing.read') },
       { to: '/sms', label: 'SMS notices', show: can('tenant.read') },
       { to: '/portal-settings', label: 'Hotspot portal', show: can('tenant.read') },
       { to: '/reports/billing', label: 'Billing report', show: can('billing.read') },

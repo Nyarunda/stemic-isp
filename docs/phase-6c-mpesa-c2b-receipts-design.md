@@ -1,6 +1,34 @@
 # Phase 6C slice 2: M-Pesa receipts and C2B matching (design for approval)
 
-Status: **owner-approved with amendments (2026-12-10); not yet implemented.**
+Status: **owner-approved with amendments (2026-12-10). Part A (0037A) is
+implemented and merged (PR #134, schema 37); part B (0037B) is not.**
+
+## Implementation status (read this first)
+
+What was merged as `migrations/0037_mpesa_receipts.sql` differs from the SQL
+proposed further down, which is kept as the original proposal only:
+
+- **Built (0037A):** `mpesa_receipts` (with `verified_via`, `evidence_ref`, the
+  stored status result, and database constraints for sandbox isolation,
+  verified-only matching, status-agrees-on-every-fact and staff separation of
+  duties), `mpesa_receipt_conflicts` (quarantine), `mpesa_alerts`
+  (deduplicated), permission `payments.verify` (owner only), `alert_phone` on
+  `mpesa_settings`, and the `mpesa_alert` SMS kind (one text per kind and
+  receipt per hour).
+- **Not built (0037B), blocked on the official Daraja contracts:** the
+  `mpesa_callback_tokens` table (so the migration omits it), the confirmation
+  parser, Register URL, Transaction Status client and result callback, the
+  production IP allow-list and production activation. The status path takes an
+  already parsed result, and tests use synthetic fixtures.
+- **Rule changes made while building:** a person who has *ever* set the ISP's
+  M-Pesa credentials cannot verify by hand (stricter than "last"); a receipt
+  that arrives while M-Pesa is off for production is held as
+  `integration_disabled`; a Till receipt is never matched automatically;
+  matching a receipt also needs M-Pesa on for production, credentials stored
+  and the receipt's shortcode to be the ISP's own.
+- **Staff screen:** `/mpesa` in the app (receipts, filters, verification
+  evidence, conflicts, reconciliation, manual assignment, history).
+
 This document writes no migration, route or code. The SQL below is the exact
 proposed `0037_mpesa_receipts.sql` after the owner's amendments. Sandbox only:
 production activation, live Safaricom calls and router changes are not
