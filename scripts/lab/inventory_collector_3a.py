@@ -241,6 +241,11 @@ def acquire(a, pin, deadline):
     return {"network": data, "qdisc": qdisc, "filters": filters, "offload": offload}
 
 
+def approval_binding(a):
+    return hashlib.sha256(json.dumps(a, sort_keys=True, separators=(",", ":"),
+                                     allow_nan=False).encode()).hexdigest()
+
+
 def collect(pin):
     gate()
     require(pin in net.LINK_NAMES, "invalid_inventory_pin")
@@ -269,6 +274,7 @@ def collect(pin):
     require(started < finished <= started + COLLECT_NS, "inventory_deadline")
     frame = {"event": "independent_down_inventory", "pin": pin, "namespace": identity,
              "boot": a["boot_id"], "generation": a["lifecycle_generation"],
+             "approval_sha256": approval_binding(a),
              "started_ns": started, "finished_ns": finished, "data": data}
     raw = json.dumps(frame, separators=(",", ":"), sort_keys=True).encode() + b"\n"
     require(len(raw) <= MAX_FRAME_BYTES, "inventory_frame_limit")
@@ -278,9 +284,12 @@ def collect(pin):
 
 def validate_frame(a, pin, frame, child_started, now):
     require(isinstance(frame, dict) and set(frame) ==
-            {"event", "pin", "namespace", "boot", "generation", "started_ns",
+            {"event", "pin", "namespace", "boot", "generation", "approval_sha256", "started_ns",
              "finished_ns", "data"} and frame["event"] == "independent_down_inventory"
-            and frame["pin"] == pin and frame["namespace"] == expected_identity(a, pin)
+            and frame["pin"] == pin and isinstance(frame["namespace"], list)
+            and all(lab.integer(n) for n in frame["namespace"])
+            and frame["namespace"] == expected_identity(a, pin)
+            and frame["approval_sha256"] == approval_binding(a)
             and frame["boot"] == a["boot_id"]
             and type(frame["generation"]) is int
             and frame["generation"] == a["lifecycle_generation"]
