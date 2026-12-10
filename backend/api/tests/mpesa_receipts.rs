@@ -1448,4 +1448,17 @@ async fn the_owner_is_texted_once_an_hour_about_a_conflict() {
         1,
         "one text per kind and reference per hour"
     );
+    // Test binaries share one database; leave no queued notice for the next one.
+    let mut tx = db::begin_scoped(&app.app_pool, &worker(isp.tenant))
+        .await
+        .unwrap();
+    sqlx::query(
+        "UPDATE isp.sms_notices SET state = 'skipped', last_error = 'test' \
+          WHERE tenant_id = $1 AND kind = 'mpesa_alert'",
+    )
+    .bind(isp.tenant)
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
 }
