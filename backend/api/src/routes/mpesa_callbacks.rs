@@ -29,7 +29,7 @@ use crate::db::{self, Scope};
 use crate::error::{ApiError, ApiResult};
 use crate::mpesa_c2b::{self as c2b, contract};
 use crate::mpesa_receipts::{self as receipts, Ingested};
-use crate::mpesa_status as status;
+use crate::mpesa_status::{self as status, RegisterRequest, TransportError};
 use crate::secrets_store;
 use crate::state::AppState;
 
@@ -240,6 +240,93 @@ pub async fn put_allowed_ips(
     .await?;
     tx.commit().await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// Asks Safaricom to send confirmations for the ISP's paybill to this system.
+/// A one-off owner action, never repeated automatically.
+pub async fn register_urls(
+    State(state): State<AppState>,
+    meta: ClientMeta,
+    ctx: AuthContext,
+    Path(environment): Path<String>,
+) -> ApiResult<StatusCode> {
+    let tenant = ctx.require_tenant(Permission::TenantManage)?;
+    if tenant.role_key != "owner" {
+        return Err(ApiError::Forbidden);
+    }
+    if !ENVIRONMENTS.contains(&environment.as_str()) {
+        return Err(ApiError::NotFound);
+    }
+    let mut tx = db::begin_scoped(&state.pool, &ctx.tenant_scope(tenant)).await?;
+    auth::revalidate_tenant_mutation(
+        &mut tx,
+        &ctx,
+        tenant.tenant_id,
+        Permission::TenantManage,
+        true,
+    )
+    .await?;
+    let shortcode: Option<String> =
+        sqlx::query_scalar("SELECT paybill_shortcode FROM isp.mpesa_settings WHERE tenant_id = $1")
+            .bind(tenant.tenant_id)
+            .fetch_optional(&mut *tx)
+            .await?
+            .flatten();
+    let token = secrets_store::get(
+        &mut tx,
+        &state.config.keyring,
+        tenant.tenant_id,
+        &c2b::callback_secret_name(&environment),
+    )
+    .await?
+    .and_then(|bytes| String::from_utf8(bytes).ok())
+    .filter(|t| c2b::token_shaped(t));
+    // Nothing is held open while Safaricom is called.
+    tx.rollback().await?;
+    let Some(shortcode) = shortcode else {
+        return Err(ApiError::Conflict("save your paybill number first".into()));
+    };
+    let Some(token) = token else {
+        return Err(ApiError::Conflict(
+            "create the callback address for this environment first".into(),
+        ));
+    };
+    let request = RegisterRequest {
+        tenant_id: tenant.tenant_id,
+        environment: environment.clone(),
+        shortcode,
+        confirmation_path: format!(
+            "/api/public/pay-callbacks/{}/{token}/confirmation",
+            tenant.tenant_id
+        ),
+    };
+    let outcome = state.daraja.register_urls(&request).await;
+    // Only a fixed code is kept, never an address, a token or a reply body.
+    let (audit_outcome, code) = match &outcome {
+        Ok(()) => (Outcome::Success, "ok".to_string()),
+        Err(TransportError::NotWired) => (Outcome::Failure, "not_set_up".to_string()),
+        Err(TransportError::Failed(code)) => (Outcome::Failure, code.clone()),
+    };
+    let mut tx = db::begin_scoped(&state.pool, &ctx.tenant_scope(tenant)).await?;
+    audit::record(
+        &mut tx,
+        &AuditEvent::new("mpesa.callback.registered", audit_outcome)
+            .tenant(tenant.tenant_id)
+            .actor(ctx.user_id)
+            .ip(meta.ip.as_deref())
+            .details(json!({ "environment": environment, "result": code })),
+    )
+    .await?;
+    tx.commit().await?;
+    match outcome {
+        Ok(()) => Ok(StatusCode::NO_CONTENT),
+        Err(TransportError::NotWired) => Err(ApiError::Conflict(
+            "this server is not set up to call Safaricom".into(),
+        )),
+        Err(TransportError::Failed(code)) => Err(ApiError::Conflict(format!(
+            "Safaricom did not accept the request ({code})"
+        ))),
+    }
 }
 
 // ------------------------------------------------------------- Safaricom side

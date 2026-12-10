@@ -8,6 +8,7 @@ pub mod auth;
 pub mod billing_clock;
 pub mod client_ip;
 pub mod config;
+pub mod daraja;
 pub mod db;
 pub mod error;
 pub mod invitation_mail;
@@ -189,6 +190,10 @@ pub fn app(state: AppState) -> Router {
         .route(
             "/mpesa/callbacks/{environment}/token",
             post(mpesa_callbacks::rotate_token),
+        )
+        .route(
+            "/mpesa/callbacks/{environment}/register",
+            post(mpesa_callbacks::register_urls),
         )
         .route("/mpesa/receipts", get(mpesa_receipt_routes::list_receipts))
         .route(

@@ -15,8 +15,8 @@ proposed further down, which is kept as the original proposal only:
   (deduplicated), permission `payments.verify` (owner only), `alert_phone` on
   `mpesa_settings`, and the `mpesa_alert` SMS kind (one text per kind and
   receipt per hour).
-- **Not built:** Register URL, a real outbound transport, and production
-  activation. There is no
+- **Not built:** the credential sealer (so status questions are not sent yet)
+  and production activation. There is no
   `mpesa_callback_tokens` table: callback tokens live in the sealed secrets
   store (see below). The status path takes an
   already parsed result, and tests use synthetic fixtures.
@@ -69,6 +69,34 @@ proposed further down, which is kept as the original proposal only:
   status result format (`ResultCode`, and `ReceiptNo`, `Amount`, `ShortCode`
   parameters) is a UNVERIFIED guess in `mpesa_status::contract`: if it is wrong,
   receipts fail to verify, they are never verified wrongly.
+- **Outbound client (part B3, no migration):** `backend/api/src/daraja.rs`,
+  `reqwest` 0.12 with rustls (ring provider, bundled webpki roots, as sqlx
+  already uses), no HTTP/2, no environment proxy, no cookies; 22 packages added
+  to `Cargo.lock`, none changed; `cargo audit` and `cargo deny` pass. Rules, each
+  tested: certificates always verified (plain HTTP exists only in a constructor
+  named for tests); 5 s connect and 20 s request timeouts; at most 2 idle
+  connections per host; redirects never followed; a response is read only up to
+  64 KiB; one attempt per call with no automatic retry (a rejected token is
+  forgotten so the next call starts fresh); credentials, tokens and callback
+  addresses are never logged, audited or put in errors, only fixed codes such as
+  `timeout` or `status_500`. Sandbox and production use separate base
+  addresses (`DARAJA_SANDBOX_BASE_URL`, `DARAJA_PRODUCTION_BASE_URL`, with
+  `PUBLIC_BASE_URL` for the callback addresses) and separate stored credentials.
+  **Production is refused by the constant `daraja::PRODUCTION_CONTRACT_VERIFIED`
+  (false)**; flipping it is a reviewed code change after the owner has verified
+  the official contracts and Safaricom's callback addresses.
+- **Register URL:** `POST /mpesa/callbacks/{environment}/register` (owner only)
+  sends the ISP's confirmation address (public address plus the stored token)
+  for its saved paybill. Only the confirmation address is registered: there is no
+  validation endpoint, because a payment must not be stored before it completes.
+  Whether Safaricom insists on a validation address is for the sandbox test to
+  show. Audited with the environment and a result code only.
+- **Transaction Status over HTTP** is implemented (OAuth token, request body,
+  result address with the question id) but is **idle until a `CredentialSealer`
+  exists**: Safaricom wants the initiator password encrypted with its public
+  certificate, which needs the certificate, the initiator's stored login (not
+  collected yet) and a crypto dependency. Until then `is_wired()` is false, the
+  worker asks nothing, and receipts wait for a person with `payments.verify`.
 - **Staff screen:** `/mpesa` in the app (receipts, filters, verification
   evidence, conflicts, reconciliation, manual assignment, history).
 

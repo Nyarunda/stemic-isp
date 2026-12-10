@@ -16,6 +16,8 @@ pub struct AppState {
     pub portal_limit: Arc<AuthRateLimiter>,
     /// Counts failed payment-callback attempts per source address.
     pub callback_limit: Arc<AuthRateLimiter>,
+    /// The only way out to Safaricom. Not wired unless the deployment configures it.
+    pub daraja: Arc<dyn crate::mpesa_status::DarajaTransport>,
     pub invitation_mail_slots: Arc<tokio::sync::Semaphore>,
     pub sms: Arc<crate::sms::Sms>,
     pub router_mock: Option<crate::router_manager::MockTarget>,
@@ -33,6 +35,7 @@ impl AppState {
             auth_limit: Arc::new(AuthRateLimiter::new()),
             portal_limit: Arc::new(AuthRateLimiter::new()),
             callback_limit: Arc::new(AuthRateLimiter::new()),
+            daraja: Arc::new(crate::mpesa_status::NotWired),
             invitation_mail_slots: Arc::new(tokio::sync::Semaphore::new(2)),
             sms,
             router_mock: None,
