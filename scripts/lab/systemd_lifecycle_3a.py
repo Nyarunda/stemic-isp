@@ -76,7 +76,8 @@ def verify_guard(a):
     require(a.get("systemd_stop_reviewed") is True, "systemd_stop_review_missing")
     launcher.verify_unit_files(a)
     expected = guard_contract()
-    require(unit_properties(GUARD, tuple(expected)) == expected,
+    actual = unit_properties(GUARD, tuple(expected) + ("After",))
+    require(FIXTURE in actual.pop("After").split() and actual == expected,
             "stop_guard_not_armed")
 
 
@@ -256,7 +257,8 @@ class ServiceMonitor:
         now = time.monotonic_ns()
         heartbeat = supervisor.frames.heartbeat
         status = reader.stream.tick(now, boot, generation)
-        require(not heartbeat.failed and now - heartbeat.last < ext.SUPERVISOR_TIMEOUT_NS
+        require(not heartbeat.failed and heartbeat.last <= now
+                and now - heartbeat.last < ext.SUPERVISOR_TIMEOUT_NS
                 and status != "containment_required", "owner_progress_stale")
         if not heartbeat.seen or status != "fresh_readback_not_permission":
             require(not self.ready, "owner_readiness_lost")
