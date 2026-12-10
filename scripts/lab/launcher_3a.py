@@ -93,6 +93,9 @@ def all_roles(a):
     if "probe_identities" in a:
         probe.validate_identities(a)
         roles.update(a["probe_identities"])
+        roles.update(probe.acquisition_identities(a))
+    else:
+        require(not probe.acquisition_identities(a), "acquisition_requires_probe_mapping")
     return roles
 
 
@@ -148,6 +151,7 @@ INSTALL_MODULES = (
     ("systemd_lifecycle_3a.py", "systemd_lifecycle_sha256"),
     ("network_readback_3a.py", "network_readback_sha256"),
     ("inventory_collector_3a.py", "inventory_collector_sha256"),
+    ("witness_acquisition_3a.py", "witness_acquisition_sha256"),
 )
 
 
