@@ -57,6 +57,41 @@ class TraceTests(unittest.TestCase):
         ledger.end(13)
         self.assertEqual(ledger.deadline_ns(), 13 + trace.EXIT_NS)
 
+
+    def test_isolation_snapshot_is_never_authority(self):
+        sample = {
+            "host_pid_ns": [1, 1], "trace_pid_ns": [1, 2],
+            "host_mount_ns": [1, 3], "trace_mount_ns": [1, 4],
+            "procfs_pid_ns": [1, 2], "trace_writer": [2, 1],
+            "sender_writer": [2, 2],
+            "tasks": {role: {"pid": pid, "parent": parent, "caps": [0]*5,
+                             "no_new_privs": True, "seccomp": 2}
+                      for role, pid, parent in (("init", 1, 0), ("tracer", 2, 1),
+                                                ("sender", 3, 2))},
+            "fds": {"init": [], "tracer": [{"channel": "trace",
+                     "identity": [2, 1], "mode": "write"}],
+                    "sender": [{"channel": "sender",
+                     "identity": [2, 2], "mode": "write"}]},
+        }
+        self.assertEqual(trace.review_isolation_snapshot(sample),
+                         "offline_isolation_snapshot_not_kernel_proof")
+        for mutate in (
+            lambda a: a.update(trace_pid_ns=a["host_pid_ns"]),
+            lambda a: a.update(procfs_pid_ns=a["host_pid_ns"]),
+            lambda a: a["tasks"]["sender"].update(parent=1),
+            lambda a: a["tasks"]["sender"].update(caps=[1,0,0,0,0]),
+            lambda a: a["fds"]["sender"].append(a["fds"]["tracer"][0]),
+            lambda a: a["fds"]["sender"][0].update(identity=a["trace_writer"]),
+        ):
+            altered = copy.deepcopy(sample)
+            mutate(altered)
+            with self.assertRaises(lab.Blocked):
+                trace.review_isolation_snapshot(altered)
+        with self.assertRaises(lab.Blocked):
+            trace.require_kernel_confinement()
+        with self.assertRaises(lab.Blocked):
+            trace.require_exclusive_writer()
+
     def test_roles_and_refusal(self):
         self.assertEqual(len(trace.TRACE_ROLES), 4)
         self.assertIs(trace.TRACE_ROLES, trace.owned_window.TRACE_ROLES)
