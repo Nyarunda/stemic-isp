@@ -303,9 +303,13 @@ def owner_service():
         if a.get("inventory_stream_reviewed") is True:
             import inventory_stream_3a as inventory
             inventory.gate()
-            # Admit persistent collectors during startup, before READY,
+            require(a.get("offload_preparation_reviewed") is True
+                    and a.get("inventory_tools_reviewed") is True
+                    and a.get("inventory_offloads_reviewed") is True,
+                    "offload_preflight_not_reviewed")
+            # Admit persistent collectors last during startup, before READY,
             # never fork/verify_unit repeatedly from the watchdog loop.
-            roles = owned.INVENTORY_ROLES + roles
+            roles = roles + owned.INVENTORY_ROLES
         for role in roles:
             require(not stopping[0], "operator_stop_requested")
             monitor.check(force=True)
