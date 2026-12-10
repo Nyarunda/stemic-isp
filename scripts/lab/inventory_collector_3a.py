@@ -289,10 +289,8 @@ def collect(pin):
             and a["lifecycle_generation"] > 0, "inventory_not_approved")
     require(Path(__file__).resolve() == launcher.INSTALL / "inventory_collector_3a.py",
             "wrong_inventory_collector_location")
-    require(a.get("inventory_tools_reviewed") is True
-            and a.get("inventory_offloads_reviewed") is True,
-            "preflight_fields_not_reviewed")
-    validate_offload_manifest(a)
+    import offload_preflight_3a as offload
+    offload.validate_active_fields(a)
     verify_tool_files(a)
     identity = expected_identity(a, pin)
     lib = launcher.libc()
