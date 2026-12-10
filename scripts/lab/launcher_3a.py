@@ -153,6 +153,7 @@ INSTALL_MODULES = (
     ("inventory_collector_3a.py", "inventory_collector_sha256"),
     ("witness_acquisition_3a.py", "witness_acquisition_sha256"),
     ("inventory_stream_3a.py", "inventory_stream_sha256"),
+    ("offload_preflight_3a.py", "offload_preflight_sha256"),
 )
 
 

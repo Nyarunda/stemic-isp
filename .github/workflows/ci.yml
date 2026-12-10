@@ -224,6 +224,9 @@ jobs:
       - name: 3A persistent inventory and nonblocking owner scheduling offline validation
         run: python3 -B -m unittest discover -s scripts/lab -p test_inventory_stream_3a.py -v
 
+      - name: 3A offload preparation and independent approval fields offline validation
+        run: python3 -B -m unittest discover -s scripts/lab -p test_offload_preflight_3a.py -v
+
       - name: Pure mock activation gate timing and mutation evidence
         run: python3 scripts/mock_activation_gate_evidence.py
 

@@ -273,6 +273,15 @@ class ServiceMonitor:
             self.anchor_fd = None
 
 
+def startup_roles(a):
+    """Fixed startup order; no collection process before health roles."""
+    if a.get("inventory_stream_reviewed") is not True:
+        return owned.ROLES
+    import offload_preflight_3a as offload
+    offload.validate_active_fields(a)
+    return owned.ROLES + owned.INVENTORY_ROLES
+
+
 def owner_service():
     """Fixed down-only owner candidate, never a link-up executor."""
     a = context("owner")
@@ -299,13 +308,10 @@ def owner_service():
         group = ext.FixedGroup(lab.identity(os.stat(ext.CGROUP, follow_symlinks=False)))
         children = owned.OwnedChildren(a, group)
         sink = retention.LocalSink(a, generation)
-        roles = owned.ROLES
+        roles = startup_roles(a)
         if a.get("inventory_stream_reviewed") is True:
             import inventory_stream_3a as inventory
             inventory.gate()
-            # Admit persistent collectors during startup, before READY,
-            # never fork/verify_unit repeatedly from the watchdog loop.
-            roles = owned.INVENTORY_ROLES + roles
         for role in roles:
             require(not stopping[0], "operator_stop_requested")
             monitor.check(force=True)

@@ -66,36 +66,43 @@ def validate_tool_manifest(a):
     return manifest
 
 
+def tool_file_digest(name):
+    """Hash only an exact fixed binary, without executing it."""
+    require(name in TOOLS, "unreviewed_inventory_tool")
+    path = Path(name)
+    launcher.verified_directory(path.parent)
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    try:
+        first = os.fstat(fd)
+        require(lab.root_owned(first, stat.S_ISREG) and first.st_nlink == 1
+                and 0 < first.st_size <= 64 * 1024 * 1024
+                and first.st_mode & 0o111 and not first.st_mode & 0o6000,
+                "unsafe_inventory_tool")
+        digest = hashlib.sha256()
+        count = 0
+        while True:
+            chunk = os.read(fd, 65536)
+            if not chunk:
+                break
+            count += len(chunk)
+            require(count <= first.st_size, "inventory_tool_changed")
+            digest.update(chunk)
+        last = os.fstat(fd)
+        require(count == first.st_size
+                and (last.st_size, last.st_mtime_ns, last.st_ctime_ns) ==
+                (first.st_size, first.st_mtime_ns, first.st_ctime_ns)
+                and lab.identity(path.lstat()) == lab.identity(first),
+                "inventory_tool_changed")
+        return digest.hexdigest()
+    finally:
+        os.close(fd)
+
+
 def verify_tool_files(a):
     """Protected exact binary bytes. No package installation or discovery."""
     manifest = validate_tool_manifest(a)
     for name, entry in manifest.items():
-        path = Path(name)
-        launcher.verified_directory(path.parent)
-        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
-        try:
-            first = os.fstat(fd)
-            require(lab.root_owned(first, stat.S_ISREG) and first.st_nlink == 1
-                    and 0 < first.st_size <= 64 * 1024 * 1024
-                    and first.st_mode & 0o111 and not first.st_mode & 0o6000,
-                    "unsafe_inventory_tool")
-            digest = hashlib.sha256()
-            count = 0
-            while True:
-                chunk = os.read(fd, 65536)
-                if not chunk:
-                    break
-                count += len(chunk)
-                require(count <= first.st_size, "inventory_tool_changed")
-                digest.update(chunk)
-            last = os.fstat(fd)
-            require(count == first.st_size
-                    and (last.st_size, last.st_mtime_ns, last.st_ctime_ns) ==
-                    (first.st_size, first.st_mtime_ns, first.st_ctime_ns)
-                    and lab.identity(path.lstat()) == lab.identity(first)
-                    and digest.hexdigest() == entry["sha256"], "inventory_tool_digest_mismatch")
-        finally:
-            os.close(fd)
+        require(tool_file_digest(name) == entry["sha256"], "inventory_tool_digest_mismatch")
 
 
 def expected_identity(a, pin):
@@ -172,7 +179,7 @@ def verify_qdisc(pin, value):
     require(seen == net.LINK_NAMES[pin], "missing_fixture_qdisc")
 
 
-def parse_offload(iface, raw):
+def parse_feature_map(iface, raw):
     require(isinstance(raw, str) and len(raw) <= MAX_TOOL_BYTES,
             "invalid_offload_readback")
     lines = raw.splitlines()
@@ -182,7 +189,17 @@ def parse_offload(iface, raw):
         match = re.fullmatch(r"\s*([a-z0-9-]+): (on|off)( \[fixed\])?", line)
         require(match is not None and match[1] not in features, "invalid_offload_feature")
         features[match[1]] = match[2] + (match[3] or "")
-    require(OFF_REQUIRED <= set(features), "missing_offload_features")
+    require(OFF_REQUIRED <= set(features) and len(features) <= 128,
+            "missing_or_excess_offload_features")
+    return features
+
+
+def require_safe_features(iface, features):
+    require(isinstance(features, dict) and OFF_REQUIRED <= set(features)
+            and len(features) <= 128
+            and all(isinstance(k, str) and re.fullmatch(r"[a-z0-9-]{1,96}", k)
+                    and v in ("on", "off", "on [fixed]", "off [fixed]")
+                    for k, v in features.items()), "invalid_feature_map")
     # Loopback is independently required down and has immutable features.
     # Its entire reviewed feature map must still match exactly.
     if iface != "lo":
@@ -192,6 +209,22 @@ def parse_offload(iface, raw):
     return features
 
 
+def parse_offload(iface, raw):
+    return require_safe_features(iface, parse_feature_map(iface, raw))
+
+
+def validate_offload_manifest(a):
+    expected = a.get("inventory_offloads")
+    require(isinstance(expected, dict) and set(expected) == set(net.LINK_NAMES),
+            "missing_reviewed_offload_inventory")
+    for pin, interfaces in expected.items():
+        require(isinstance(interfaces, dict) and set(interfaces) == net.LINK_NAMES[pin],
+                "missing_interface_offload")
+        for iface, features in interfaces.items():
+            require_safe_features(iface, features)
+    return expected
+
+
 def verify_traffic(a, pin, qdisc, filters, offload):
     verify_qdisc(pin, qdisc)
     interfaces = net.LINK_NAMES[pin]
@@ -199,9 +232,7 @@ def verify_traffic(a, pin, qdisc, filters, offload):
             and all(set(v) == {"root", "ingress", "egress"}
                     and all(v[k] == [] for k in v) for v in filters.values()),
             "unexpected_fixture_filter")
-    expected = a.get("inventory_offloads")
-    require(isinstance(expected, dict) and set(expected) == set(net.LINK_NAMES),
-            "missing_reviewed_offload_inventory")
+    expected = validate_offload_manifest(a)
     require(set(offload) == set(expected[pin]) == interfaces,
             "missing_interface_offload")
     for iface, raw in offload.items():
@@ -258,6 +289,8 @@ def collect(pin):
             and a["lifecycle_generation"] > 0, "inventory_not_approved")
     require(Path(__file__).resolve() == launcher.INSTALL / "inventory_collector_3a.py",
             "wrong_inventory_collector_location")
+    import offload_preflight_3a as offload
+    offload.validate_active_fields(a)
     verify_tool_files(a)
     identity = expected_identity(a, pin)
     lib = launcher.libc()
