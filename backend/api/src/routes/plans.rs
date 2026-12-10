@@ -861,15 +861,16 @@ pub async fn put_routers(
         true,
     )
     .await?;
-    // One replacement at a time per plan, and a concurrent retirement waits.
-    let retired: Option<Option<OffsetDateTime>> = sqlx::query_scalar(
-        "SELECT retired_at FROM isp.service_plans WHERE tenant_id = $1 AND id = $2 FOR UPDATE",
+    // A plain read tells "no such plan" from "retired" (retired plans are hidden
+    // from locking reads by row-level security).
+    let seen: Option<Option<OffsetDateTime>> = sqlx::query_scalar(
+        "SELECT retired_at FROM isp.service_plans WHERE tenant_id = $1 AND id = $2",
     )
     .bind(tenant.tenant_id)
     .bind(id)
     .fetch_optional(&mut *tx)
     .await?;
-    match retired {
+    match seen {
         None => return Err(ApiError::NotFound),
         Some(Some(_)) => {
             return Err(ApiError::Conflict(
@@ -877,6 +878,21 @@ pub async fn put_routers(
             ))
         }
         Some(None) => {}
+    }
+    // One replacement at a time per plan, and a concurrent retirement waits.
+    // If the plan was retired in the meantime the lock finds nothing.
+    let locked: Option<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM isp.service_plans \
+          WHERE tenant_id = $1 AND id = $2 AND retired_at IS NULL FOR UPDATE",
+    )
+    .bind(tenant.tenant_id)
+    .bind(id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    if locked.is_none() {
+        return Err(ApiError::Conflict(
+            "a retired plan cannot be assigned to routers".into(),
+        ));
     }
     // Every requested router must exist in this ISP and be live; locked so none
     // can be retired before this commits.
