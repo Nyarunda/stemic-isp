@@ -115,6 +115,23 @@ class UnitTests(unittest.TestCase):
 
 
 class OwnerMonitorTests(unittest.TestCase):
+    def test_loaded_owner_contract_rejects_reload_and_wrong_process(self):
+        deps = systemd.FIXTURE + " " + systemd.GUARD
+        fields = dict(systemd.owner_contract(), MainPID="123", ActiveState="activating",
+                      BindsTo=deps, PartOf=deps, After=deps)
+        for changes in ({}, {"NeedDaemonReload": "yes"}, {"MainPID": "124"},
+                        {"OnFailure": ""}, {"After": systemd.FIXTURE},
+                        {"BindsTo": systemd.FIXTURE}):
+            with patch.object(systemd, "gate"), \
+                    patch.object(systemd.os, "getpid", return_value=123), \
+                    patch.object(systemd, "unit_properties",
+                                 return_value=dict(fields, **changes)):
+                if changes:
+                    with self.assertRaises(lab.Blocked):
+                        systemd.verify_owner_unit()
+                else:
+                    systemd.verify_owner_unit()
+
     def test_guard_rechecked_at_interval_and_fault_latches(self):
         monitor = systemd.ServiceMonitor.__new__(systemd.ServiceMonitor)
         monitor.a = {}
