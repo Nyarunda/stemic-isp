@@ -7,6 +7,7 @@
 //!   * for production, an allow-list of source addresses that the owner types
 //!     in from Safaricom's own written confirmation. Nothing is built in, and
 //!     production is refused while the list is empty.
+//!
 //! A stored confirmation is only a claim: it credits nothing until verified.
 //! Tokens and payloads are never logged or audited.
 
