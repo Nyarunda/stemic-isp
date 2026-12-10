@@ -27,9 +27,9 @@ use axum::{middleware as axum_middleware, Extension, Router};
 
 use crate::routes::{
     auth as auth_routes, billing, billing_settings, customers, health, invitations,
-    journal as journal_routes, phone, plans, platform, platform_staff, platform_support, portal,
-    refunds, reports, reversal, routers, settlement, sms as sms_routes, subscriptions, tenant,
-    voucher_voids, vouchers, wireguard,
+    journal as journal_routes, mpesa, phone, plans, platform, platform_staff, platform_support,
+    portal, refunds, reports, reversal, routers, settlement, sms as sms_routes, subscriptions,
+    tenant, voucher_voids, vouchers, wireguard,
 };
 use crate::state::AppState;
 
@@ -162,6 +162,14 @@ pub fn app(state: AppState) -> Router {
         .route(
             "/sms/settings",
             get(sms_routes::get_settings).put(sms_routes::put_settings),
+        )
+        .route(
+            "/mpesa/settings",
+            get(mpesa::get_settings).put(mpesa::put_settings),
+        )
+        .route(
+            "/mpesa/credentials/{environment}",
+            put(mpesa::put_credentials),
         )
         .route("/sms/provider", put(sms_routes::put_provider))
         .route("/sms/test", post(sms_routes::send_test))
