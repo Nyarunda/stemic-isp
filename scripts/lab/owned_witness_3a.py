@@ -23,6 +23,8 @@ MAX_BYTES = 8192
 STARTUP_NS = 5_000_000_000
 EXIT_NS = 2_000_000_000
 PHASES = probe.PHASES
+TRACE_ROLES = tuple("trace:" + case for case in evidence.CASE_IDS
+                    if evidence.case_plan(case)["hook"] == "output")
 WINDOW_ROLES = tuple("witness:" + case + ":" + phase
                      for case in evidence.CASE_IDS for phase in PHASES
                      if phase != "denied" or evidence.case_plan(case)["hook"] != "output")
