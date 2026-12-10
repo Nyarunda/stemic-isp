@@ -1,6 +1,7 @@
 """Offline candidate only. No tracer launch, attach, or live evidence authority."""
+import json
+
 import closed_only_3a as lab
-import witness_3a as witness
 import witness_acquisition_3a as acquisition
 import owned_witness_3a as owned_window
 import probe_evidence_3a as evidence
@@ -9,8 +10,7 @@ EXECUTION_READY = False
 MAX_BYTES = 8192
 STARTUP_NS = 5_000_000_000
 EXIT_NS = 2_000_000_000
-TRACE_ROLES = tuple("trace:" + case for case in evidence.CASE_IDS
-                    if evidence.case_plan(case)["hook"] == "output")
+TRACE_ROLES = owned_window.TRACE_ROLES
 
 
 def gate():
@@ -58,7 +58,8 @@ class OfflineTraceLedger:
             lab.require(self.ready_ns is None and type(frame) is dict
                         and set(frame) == {"event", "binding", "payload"}
                         and frame["event"] == "tracer_ready"
-                        and frame["binding"] == self.binding
+                        and json.dumps(frame["binding"], sort_keys=True) ==
+                        json.dumps(self.binding, sort_keys=True)
                         and lab.integer(frame["payload"])
                         and self.start <= frame["payload"] <= now,
                         "invalid_trace_ready")
