@@ -144,6 +144,80 @@ class OffloadTests(unittest.TestCase):
         with self.assertRaises(lab.Blocked):
             collector.validate_offload_manifest({"inventory_offloads": fields})
 
+    def test_owner_startup_collectors_last_and_requires_reviewed_fields(self):
+        import systemd_lifecycle_3a as systemd
+        from owned_process_3a import ROLES, INVENTORY_ROLES
+        a, _, _, _ = candidate()
+        a.update(tool_inputs()[0], inventory_stream_reviewed=True,
+                 inventory_offloads_reviewed=True, offload_preparation_reviewed=True,
+                 offload_preparation_commands_completed=True)
+        a["inventory_offloads"] = offload.build_offload_fields(a, {
+            pin: {iface: features(iface) for iface in names}
+            for pin, names in net.LINK_NAMES.items()})
+        self.assertEqual(systemd.startup_roles(a), ROLES + INVENTORY_ROLES)
+        for flag in ("inventory_offloads_reviewed", "inventory_tools_reviewed",
+                     "offload_preparation_reviewed", "inventory_binary_provenance_reviewed",
+                     "offload_preparation_commands_completed"):
+            with self.subTest(flag=flag), self.assertRaises(lab.Blocked):
+                systemd.startup_roles(dict(a, **{flag: False}))
+        bad = copy.deepcopy(a)
+        bad["inventory_tools"][offload.ETHTOOL]["sha256"] = "b" * 64
+        with self.assertRaises(lab.Blocked):
+            systemd.startup_roles(bad)
+
+    def test_provisioner_fixed_disable_then_full_readback(self):
+        from test_provision_3a import sample
+        a, inv, identities, control_ids = candidate()
+        a.update(tool_inputs()[0], fixture_network_preparation_authorized=True,
+                 offload_preparation_authorized=True)
+        a["inventory_offloads_reviewed"] = False
+        a["inventory_tools_reviewed"] = False
+        bootstrap = dict(a, inventory_tools_reviewed=True)
+        nsids = dict(sample()[1])
+        nsids.update(control_ids)
+        settings = {(pin, key): str(value) for pin, key, value in
+                    net.configuration_plan(a)["settings"]}
+        states = {(pin, iface): features(iface).replace(
+            "generic-receive-offload: off", "generic-receive-offload: on")
+            for pin, names in net.LINK_NAMES.items() for iface in names if iface != "lo"}
+        writes = []
+
+        def command(argv):
+            pin = argv[1].rsplit("/", 1)[-1]
+            args = argv[3:]
+            if args[0] == offload.ETHTOOL:
+                iface = args[2]
+                if args[1] == "-k":
+                    return states.get((pin, iface), features(iface))
+                self.assertEqual(args, [offload.ETHTOOL, "-K", iface, "gro", "off"])
+                self.assertIn((pin, iface), states)
+                writes.append((pin, iface))
+                states[(pin, iface)] = features(iface)
+            elif args[:2] == ["/usr/sbin/sysctl", "-n"]:
+                return settings[(pin, args[2])]
+            return ""
+
+        with patch.object(provision, "EXECUTION_READY", True), \
+                patch.object(net, "EXECUTION_READY", True), \
+                patch.object(lab, "EXECUTION_READY", True), \
+                patch.object(provision.launcher, "EXECUTION_READY", True), \
+                patch.object(provision.ipv6, "EXECUTION_READY", True), \
+                patch.object(offload, "gate"), \
+                patch.object(provision, "host_context"), \
+                patch.object(provision, "verify_pin"), \
+                patch.object(provision, "inspect_links", side_effect=lambda pin, ids: inv[pin]), \
+                patch.object(provision, "query_peer_nsid",
+                             side_effect=lambda src, dst, ids: nsids[(src, dst)]), \
+                patch.object(collector, "verify_tool_files"), \
+                patch.object(provision, "fixed_command", side_effect=command):
+            provision.configure_down_candidate(bootstrap, a, identities)
+        self.assertEqual(set(writes), set(states))
+        self.assertEqual(len(writes), 6)
+        self.assertTrue(a["offload_preparation_commands_completed"])
+        self.assertIs(a["inventory_offloads_reviewed"], False)
+        self.assertIs(a["linkup_authorized"], False)
+        collector.validate_offload_manifest(a)
+
     def test_candidate_keeps_review_flags_false(self):
         from test_provision_3a import bootstrap, sample
         a = bootstrap()
