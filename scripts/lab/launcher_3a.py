@@ -509,8 +509,40 @@ def inventory_sandbox_spec():
     return rules
 
 
-def install_sandbox(profile="worker"):
-    require(profile in ("worker", "probe", "actuator", "inventory"), "unknown_sandbox_profile")
+def capture_sandbox_spec(packet_fd, reference_fd):
+    """Receive-only in-process candidate, with two exact retained FDs.
+
+    The packet descriptor is not intrinsically receive-only; enforce
+    that property via the syscall profile. No socket creation, exec,
+    process creation, descriptor duplication, transfer or transmission.
+    """
+    require(all(lab.integer(fd) and fd > 2 for fd in (packet_fd, reference_fd))
+            and packet_fd != reference_fd, "invalid_capture_fds")
+    excluded = {"socket", "execve", "write", "writev", "bind", "sendto",
+                "recvfrom", "getsockname", "getpeername", "getsockopt",
+                "setsockopt", "ioctl", "fcntl"}
+    rules = [(name, cmps) for name, cmps in probe_sandbox_spec()
+             if name not in excluded]
+    # Only ordinary diagnostic/output pipes, never the packet socket.
+    for fd in (1, 2):
+        for name in ("write", "writev"):
+            rules.append((name, ((0, 4, fd, 0),)))
+    for name in ("recvmsg", "getsockname"):
+        rules.append((name, ((0, 4, packet_fd, 0),)))
+    for fd, level, option in (
+            (packet_fd, socket.SOL_SOCKET, socket.SO_TYPE),
+            (packet_fd, socket.SOL_SOCKET, 71),
+            (packet_fd, 263, 6),
+            (reference_fd, socket.SOL_SOCKET, 71)):
+        rules.append(("getsockopt", ((0, 4, fd, 0), (1, 4, level, 0),
+                                    (2, 4, option, 0))))
+    rules.append(("ioctl", ((0, 4, reference_fd, 0), (1, 4, 0x8933, 0))))
+    return rules
+
+
+def install_sandbox(profile="worker", *, capture_fds=None):
+    require(profile in ("worker", "probe", "actuator", "inventory", "capture"), "unknown_sandbox_profile")
+    require((profile == "capture") == (capture_fds is not None), "capture_fd_profile_mismatch")
     sec = C.CDLL("libseccomp.so.2", use_errno=True)
     sec.seccomp_init.argtypes = [C.c_uint32]
     sec.seccomp_init.restype = C.c_void_p
@@ -528,7 +560,8 @@ def install_sandbox(profile="worker"):
     try:
         rules = [(name, 0x00050000 | error, cmps) for name, error, cmps in sandbox_spec()] if profile == "worker" else [(name, 0x7FFF0000, cmps) for name, cmps in
                  (probe_sandbox_spec() if profile == "probe" else
-                  inventory_sandbox_spec() if profile == "inventory" else actuator_sandbox_spec())]
+                  inventory_sandbox_spec() if profile == "inventory" else
+                  capture_sandbox_spec(*capture_fds) if profile == "capture" else actuator_sandbox_spec())]
         if profile == "inventory":
             rules.append(("clone3", 0x00050000 | errno.ENOSYS, ()))
         for name, action, comparisons in rules:
