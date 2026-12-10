@@ -234,6 +234,9 @@ class OwnedTracePipes:
     def abort(self):
         """Containment cleanup is never suppressed by an admission gate."""
         self.children.check_owner()
+        if self.result is not None:
+            # Completed transports own no remaining descriptors or tokens.
+            return False
         self._mark_failed()
         if self._close_all() and self.account.trace_transport is self:
             self.account.trace_transport = None
