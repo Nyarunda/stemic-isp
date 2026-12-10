@@ -453,7 +453,7 @@ def approval_candidate(a, identities, user, links, peers):
                      witness_acquisition_reviewed=False, inventory_stream_reviewed=False,
                      inventory_tools_reviewed=False, inventory_offloads_reviewed=False,
                      offload_preparation_reviewed=False, inventory_binary_provenance_reviewed=False,
-                     owned_witness_reviewed=False)
+                     owned_witness_reviewed=False, confined_trace_reviewed=False)
     return candidate
 
 
