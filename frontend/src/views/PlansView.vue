@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
-import { api, formatKes, formatTime, parseKes, type Plan, type PlanCustomers, type PlanSales, type Services } from '../api'
+import { api, formatKes, formatTime, parseKes, type Plan, type PlanCustomers, type PlanRouter, type PlanSales, type RouterInventory, type Services } from '../api'
 import { can, session } from '../session'
 
 const services = ref<Services>({ pppoe_enabled: false, hotspot_enabled: false })
@@ -24,6 +24,11 @@ const form = reactive({
   grace_days: 3, grace_reduced: false, grace_down_mbps: '1', grace_up_mbps: '0.5',
 })
 const canManage = computed(() => can('plans.manage'))
+const canAssign = computed(() => can('plans.manage') && can('routers.read'))
+const assigning = ref<Plan | null>(null)
+const liveRouters = ref<RouterInventory[]>([])
+const chosen = ref<string[]>([])
+const retiredLinks = ref<PlanRouter[]>([])
 const canSetup = computed(() => can('tenant.manage'))
 const visible = computed(() => plans.value.filter((p) => showRetired.value || !p.retired_at))
 const anyService = computed(() => services.value.pppoe_enabled || services.value.hotspot_enabled)
@@ -60,6 +65,49 @@ function describe(plan: Plan): string {
 function clearForm() {
   mode.value = null
   selected.value = null
+  assigning.value = null
+}
+
+// Administrative record only: nothing here contacts or changes a router.
+async function openAssign(plan: Plan) {
+  if (busy.value) return
+  const tenantId = session.me?.active_tenant?.id
+  busy.value = true
+  error.value = ''
+  try {
+    const [routers, linked] = await Promise.all([
+      api<RouterInventory[]>('GET', '/routers?limit=50'),
+      api<PlanRouter[]>('GET', '/plans/' + plan.id + '/routers'),
+    ])
+    if (session.me?.active_tenant?.id !== tenantId) return
+    liveRouters.value = routers.filter((r) => !r.retired_at)
+    chosen.value = linked.filter((r) => !r.retired_at).map((r) => r.id)
+    retiredLinks.value = linked.filter((r) => r.retired_at)
+    mode.value = null
+    assigning.value = plan
+  } catch (e) {
+    if (session.me?.active_tenant?.id === tenantId) error.value = e instanceof Error ? e.message : String(e)
+  } finally {
+    busy.value = false
+  }
+}
+async function saveAssign() {
+  const plan = assigning.value
+  if (!plan || busy.value) return
+  const tenantId = session.me?.active_tenant?.id
+  busy.value = true
+  error.value = ''
+  try {
+    await api<PlanRouter[]>('PUT', '/plans/' + plan.id + '/routers', { router_ids: [...chosen.value] })
+    if (session.me?.active_tenant?.id !== tenantId) return
+    assigning.value = null
+    notice.value = 'Routers saved for ' + plan.name + '. This is a record only; no router was changed.'
+    await load()
+  } catch (e) {
+    if (session.me?.active_tenant?.id === tenantId) error.value = e instanceof Error ? e.message : String(e)
+  } finally {
+    busy.value = false
+  }
 }
 
 async function applyBatch() {
@@ -250,6 +298,25 @@ onUnmounted(() => { generation++ })
       </div>
     </form>
 
+    <form v-if="assigning" class="card" @submit.prevent="saveAssign">
+      <div class="card-header">
+        <h2>Routers for {{ assigning.name }}</h2>
+        <p class="description">Choose where this plan is offered. This is a record only: nothing is sent to a router and no router is changed. A plan with none chosen shows "Not assigned".</p>
+      </div>
+      <div class="card-content form-grid">
+        <p v-if="!liveRouters.length" class="description">No routers are registered yet.</p>
+        <label v-for="router in liveRouters" :key="router.id" class="check">
+          <input v-model="chosen" type="checkbox" :value="router.id" :disabled="busy" />
+          {{ router.name }}<span class="cell-secondary"> {{ router.site || 'No site' }}</span>
+        </label>
+        <p v-if="retiredLinks.length" class="description">Kept as history (retired): {{ retiredLinks.map((r) => r.name).join(', ') }}.</p>
+        <div class="actions">
+          <button class="btn" type="submit" :disabled="busy">{{ busy ? 'Saving…' : 'Save' }}</button>
+          <button class="btn btn-outline" type="button" :disabled="busy" @click="assigning = null">Cancel</button>
+        </div>
+      </div>
+    </form>
+
     <form v-if="mode" class="card" @submit.prevent="save">
       <div class="card-header">
         <h2>{{ mode === 'create' ? 'New ' : 'Edit ' }}{{ form.kind === 'pppoe' ? 'monthly plan' : 'hotspot plan' }}</h2>
@@ -311,7 +378,7 @@ onUnmounted(() => { generation++ })
       </div>
       <div class="table-wrap">
         <table>
-          <thead><tr><th v-if="canManage"><span class="sr-only">Select</span></th><th>Plan</th><th>Billing</th><th>Price</th><th>Speed</th><th>Fair use</th><th>Customers</th><th>Sold (30 days)</th><th v-if="canManage">Actions</th></tr></thead>
+          <thead><tr><th v-if="canManage"><span class="sr-only">Select</span></th><th>Plan</th><th>Billing</th><th>Price</th><th>Speed</th><th>Fair use</th><th>Routers</th><th>Customers</th><th>Sold (30 days)</th><th v-if="canManage">Actions</th></tr></thead>
           <tbody>
             <tr v-for="plan in visible" :key="plan.id">
               <td v-if="canManage"><input v-if="!plan.retired_at" v-model="picked" type="checkbox" :value="plan.id" :disabled="busy" :aria-label="'Select ' + plan.name" /></td>
@@ -320,6 +387,7 @@ onUnmounted(() => { generation++ })
               <td>{{ formatKes(plan.price_minor) }}</td>
               <td>{{ speed(plan.down_kbps, plan.up_kbps) }}</td>
               <td>{{ plan.data_cap_mb ? `${plan.data_cap_mb.toLocaleString('en-KE')} MB, then ${speed(plan.fup_down_kbps ?? 0, plan.fup_up_kbps ?? 0)}` : 'None' }}</td>
+              <td>{{ plan.router_count ? plan.router_count : 'Not assigned' }}</td>
               <td>
                 <template v-if="plan.kind === 'pppoe'">{{ customers[plan.id] ?? 0 }}</template>
                 <span v-else class="cell-secondary">n/a</span>
@@ -330,6 +398,7 @@ onUnmounted(() => { generation++ })
               </td>
               <td v-if="canManage">
                 <div v-if="!plan.retired_at" class="actions">
+                  <button v-if="canAssign" class="btn btn-outline btn-sm" type="button" :disabled="busy" @click="openAssign(plan)">Routers</button>
                   <button class="btn btn-outline btn-sm" type="button" :disabled="busy" @click="openEdit(plan)">Edit</button>
                   <button class="btn btn-outline btn-sm" type="button" :disabled="busy" @click="retire(plan)">Retire</button>
                 </div>

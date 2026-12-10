@@ -95,7 +95,10 @@ export interface Plan {
   data_cap_mb: number | null; fup_down_kbps: number | null; fup_up_kbps: number | null
   grace_days: number; grace_down_kbps: number | null; grace_up_kbps: number | null
   revision: number; retired_at: string | null; updated_at: string
+  /** Live routers the plan is offered at; 0 means not assigned. */
+  router_count?: number
 }
+export interface PlanRouter { id: string; name: string; site: string; retired_at: string | null }
 export interface PlanCustomers { plan_id: string; customers: number }
 export interface PlanSales { plan_id: string; passes_sold: number; last_sold_at: string | null }
 export interface Customer {

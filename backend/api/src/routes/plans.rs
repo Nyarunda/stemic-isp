@@ -242,10 +242,18 @@ impl Terms {
     }
 }
 
+#[derive(Serialize)]
+pub struct PlanListItem {
+    #[serde(flatten)]
+    pub plan: PlanView,
+    /// Live (not retired) routers the plan is offered at. 0 means not assigned.
+    pub router_count: i64,
+}
+
 pub async fn list(
     State(state): State<AppState>,
     ctx: AuthContext,
-) -> ApiResult<Json<Vec<PlanView>>> {
+) -> ApiResult<Json<Vec<PlanListItem>>> {
     let tenant = ctx.require_tenant(Permission::PlansRead)?;
     let mut tx = db::begin_scoped(&state.pool, &ctx.tenant_scope(tenant)).await?;
     let rows = sqlx::query_as::<_, PlanView>(&format!(
@@ -255,8 +263,26 @@ pub async fn list(
     .bind(tenant.tenant_id)
     .fetch_all(&mut *tx)
     .await?;
+    let counts: Vec<(Uuid, i64)> = sqlx::query_as(
+        "SELECT pr.plan_id, count(*)::bigint FROM isp.plan_routers pr \
+           JOIN isp.routers r ON (r.tenant_id, r.id) = (pr.tenant_id, pr.router_id) \
+          WHERE pr.tenant_id = $1 AND r.retired_at IS NULL GROUP BY pr.plan_id",
+    )
+    .bind(tenant.tenant_id)
+    .fetch_all(&mut *tx)
+    .await?;
     tx.commit().await?;
-    Ok(Json(rows))
+    let items = rows
+        .into_iter()
+        .map(|plan| {
+            let router_count = counts
+                .iter()
+                .find(|(id, _)| *id == plan.id)
+                .map_or(0, |(_, n)| *n);
+            PlanListItem { plan, router_count }
+        })
+        .collect();
+    Ok(Json(items))
 }
 
 #[derive(Deserialize)]
@@ -743,4 +769,204 @@ mod tests {
         plan.grace_up_kbps = Some(2_000);
         assert!(plan.validate("pppoe").is_err());
     }
+}
+
+// ----- routers a plan is offered at (administrative record only) -----
+
+#[derive(Serialize, sqlx::FromRow)]
+pub struct PlanRouter {
+    pub id: Uuid,
+    pub name: String,
+    pub site: String,
+    #[serde(with = "time::serde::rfc3339::option")]
+    pub retired_at: Option<OffsetDateTime>,
+}
+
+async fn plan_routers(
+    conn: &mut PgConnection,
+    tenant_id: Uuid,
+    plan_id: Uuid,
+) -> ApiResult<Vec<PlanRouter>> {
+    Ok(sqlx::query_as::<_, PlanRouter>(
+        "SELECT r.id, r.name, r.site, r.retired_at FROM isp.plan_routers pr \
+           JOIN isp.routers r ON (r.tenant_id, r.id) = (pr.tenant_id, pr.router_id) \
+          WHERE pr.tenant_id = $1 AND pr.plan_id = $2 \
+          ORDER BY r.retired_at IS NOT NULL, lower(r.name), r.id LIMIT 500",
+    )
+    .bind(tenant_id)
+    .bind(plan_id)
+    .fetch_all(conn)
+    .await?)
+}
+
+pub async fn get_routers(
+    State(state): State<AppState>,
+    ctx: AuthContext,
+    Path(id): Path<Uuid>,
+) -> ApiResult<Json<Vec<PlanRouter>>> {
+    let tenant = ctx.require_tenant(Permission::PlansRead)?;
+    ctx.require_tenant(Permission::RoutersRead)?;
+    let mut tx = db::begin_scoped(&state.pool, &ctx.tenant_scope(tenant)).await?;
+    let exists: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM isp.service_plans WHERE tenant_id = $1 AND id = $2)",
+    )
+    .bind(tenant.tenant_id)
+    .bind(id)
+    .fetch_one(&mut *tx)
+    .await?;
+    if !exists {
+        return Err(ApiError::NotFound);
+    }
+    let rows = plan_routers(&mut tx, tenant.tenant_id, id).await?;
+    tx.commit().await?;
+    Ok(Json(rows))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SetRoutersRequest {
+    pub router_ids: Vec<Uuid>,
+}
+
+/// Replaces the set of live routers the plan is offered at. All or nothing:
+/// the whole requested set is validated before anything changes. Links to
+/// retired routers are history and are left alone. Repeating the same request
+/// changes nothing. This only records an association; it never contacts or
+/// changes a router.
+pub async fn put_routers(
+    State(state): State<AppState>,
+    meta: ClientMeta,
+    ctx: AuthContext,
+    Path(id): Path<Uuid>,
+    Json(request): Json<SetRoutersRequest>,
+) -> ApiResult<Json<Vec<PlanRouter>>> {
+    let tenant = ctx.require_tenant(Permission::PlansManage)?;
+    ctx.require_tenant(Permission::RoutersRead)?;
+    let mut wanted = request.router_ids;
+    if wanted.len() > 100 {
+        return Err(bad("choose at most 100 routers"));
+    }
+    wanted.sort();
+    let before_dedup = wanted.len();
+    wanted.dedup();
+    if wanted.len() != before_dedup {
+        return Err(bad("each router can appear only once"));
+    }
+    let mut tx = db::begin_scoped(&state.pool, &ctx.tenant_scope(tenant)).await?;
+    auth::revalidate_tenant_mutation(
+        &mut tx,
+        &ctx,
+        tenant.tenant_id,
+        Permission::PlansManage,
+        true,
+    )
+    .await?;
+    // A plain read tells "no such plan" from "retired" (retired plans are hidden
+    // from locking reads by row-level security).
+    let seen: Option<Option<OffsetDateTime>> = sqlx::query_scalar(
+        "SELECT retired_at FROM isp.service_plans WHERE tenant_id = $1 AND id = $2",
+    )
+    .bind(tenant.tenant_id)
+    .bind(id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    match seen {
+        None => return Err(ApiError::NotFound),
+        Some(Some(_)) => {
+            return Err(ApiError::Conflict(
+                "a retired plan cannot be assigned to routers".into(),
+            ))
+        }
+        Some(None) => {}
+    }
+    // One replacement at a time per plan, and a concurrent retirement waits.
+    // If the plan was retired in the meantime the lock finds nothing.
+    let locked: Option<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM isp.service_plans \
+          WHERE tenant_id = $1 AND id = $2 AND retired_at IS NULL FOR UPDATE",
+    )
+    .bind(tenant.tenant_id)
+    .bind(id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    if locked.is_none() {
+        return Err(ApiError::Conflict(
+            "a retired plan cannot be assigned to routers".into(),
+        ));
+    }
+    // Every requested router must exist in this ISP and be live; locked so none
+    // can be retired before this commits.
+    let live: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM isp.routers WHERE tenant_id = $1 AND id = ANY($2) \
+            AND retired_at IS NULL ORDER BY id FOR SHARE",
+    )
+    .bind(tenant.tenant_id)
+    .bind(&wanted)
+    .fetch_all(&mut *tx)
+    .await?;
+    if live.len() != wanted.len() {
+        return Err(ApiError::Conflict(
+            "choose routers that are registered and not retired".into(),
+        ));
+    }
+    let current: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT pr.router_id FROM isp.plan_routers pr \
+           JOIN isp.routers r ON (r.tenant_id, r.id) = (pr.tenant_id, pr.router_id) \
+          WHERE pr.tenant_id = $1 AND pr.plan_id = $2 AND r.retired_at IS NULL \
+          ORDER BY pr.router_id",
+    )
+    .bind(tenant.tenant_id)
+    .bind(id)
+    .fetch_all(&mut *tx)
+    .await?;
+    let removed: Vec<Uuid> = current
+        .iter()
+        .filter(|router| !wanted.contains(router))
+        .copied()
+        .collect();
+    let added: Vec<Uuid> = wanted
+        .iter()
+        .filter(|router| !current.contains(router))
+        .copied()
+        .collect();
+    if !removed.is_empty() {
+        sqlx::query(
+            "DELETE FROM isp.plan_routers \
+              WHERE tenant_id = $1 AND plan_id = $2 AND router_id = ANY($3)",
+        )
+        .bind(tenant.tenant_id)
+        .bind(id)
+        .bind(&removed)
+        .execute(&mut *tx)
+        .await?;
+    }
+    if !added.is_empty() {
+        sqlx::query(
+            "INSERT INTO isp.plan_routers (tenant_id, plan_id, router_id, created_by) \
+             SELECT $1::uuid, $2::uuid, router, $4::uuid FROM unnest($3::uuid[]) AS router",
+        )
+        .bind(tenant.tenant_id)
+        .bind(id)
+        .bind(&added)
+        .bind(ctx.user_id)
+        .execute(&mut *tx)
+        .await?;
+    }
+    if !removed.is_empty() || !added.is_empty() {
+        audit::record(
+            &mut tx,
+            &AuditEvent::new("plans.routers.set", Outcome::Success)
+                .tenant(tenant.tenant_id)
+                .actor(ctx.user_id)
+                .target("plan", id)
+                .ip(meta.ip.as_deref())
+                .details(json!({
+                    "before": current, "after": wanted, "added": added, "removed": removed
+                })),
+        )
+        .await?;
+    }
+    let rows = plan_routers(&mut tx, tenant.tenant_id, id).await?;
+    tx.commit().await?;
+    Ok(Json(rows))
 }
