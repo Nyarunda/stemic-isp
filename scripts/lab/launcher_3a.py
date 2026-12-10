@@ -489,7 +489,6 @@ def inventory_sandbox_spec():
     # Only ordinary child-process flags; no new namespace or thread.
     for flags in (17, 0x4111):
         rules.append(("clone", ((0, 4, flags, 0),)))
-    rules.append(("kill", ((1, 4, 9, 0),)))
     for request in (0x8946, 0x8933, 0x541b, 0x5401):
         rules.append(("ioctl", ((1, 4, request, 0),)))
     for kind in (socket.SOCK_RAW, socket.SOCK_DGRAM):
