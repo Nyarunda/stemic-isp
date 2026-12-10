@@ -76,6 +76,16 @@ fn optional_number<T: std::str::FromStr>(name: &'static str, default: T) -> Resu
 /// public address. It is allowed only for local development: loopback bind and
 /// insecure cookies. Production (secure cookies, or a non-loopback bind) refuses
 /// to start with it on.
+/// Unset or `false` is off, exactly `true` is on. Anything else (`TRUE`, `1`,
+/// `yes`, a typo) is ambiguous and refuses to start rather than guessing.
+fn parse_mock_flag(value: Option<&str>) -> Option<bool> {
+    match value {
+        None | Some("false") => Some(false),
+        Some("true") => Some(true),
+        Some(_) => None,
+    }
+}
+
 fn mock_payments_allowed(mock: bool, cookie_secure: bool, loopback_bind: bool) -> bool {
     !mock || (!cookie_secure && loopback_bind)
 }
@@ -106,7 +116,8 @@ impl Config {
         let loopback_bind = bind
             .parse::<std::net::SocketAddr>()
             .is_ok_and(|address| address.ip().is_loopback());
-        let portal_mock_payments = env::var("PORTAL_MOCK_PAYMENTS").as_deref() == Ok("true");
+        let portal_mock_payments = parse_mock_flag(env::var("PORTAL_MOCK_PAYMENTS").ok().as_deref())
+            .ok_or(ConfigError::Invalid("PORTAL_MOCK_PAYMENTS"))?;
         if !mock_payments_allowed(portal_mock_payments, cookie_secure, loopback_bind) {
             return Err(ConfigError::Invalid("PORTAL_MOCK_PAYMENTS"));
         }
@@ -155,7 +166,30 @@ impl Config {
 
 #[cfg(test)]
 mod tests {
-    use super::mock_payments_allowed;
+    use super::{mock_payments_allowed, parse_mock_flag};
+
+    #[test]
+    fn the_mock_flag_is_parsed_strictly() {
+        // Missing configuration is off.
+        assert_eq!(parse_mock_flag(None), Some(false));
+        assert_eq!(parse_mock_flag(Some("false")), Some(false));
+        assert_eq!(parse_mock_flag(Some("true")), Some(true));
+        // Invalid or ambiguous values fail closed (startup refused).
+        for bad in ["", "TRUE", "True", "1", "0", "yes", "no", " true", "true ", "on"] {
+            assert_eq!(parse_mock_flag(Some(bad)), None, "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn production_shape_never_enables_the_mock() {
+        // Production: secure cookies (the default) on any bind.
+        for loopback in [true, false] {
+            assert!(!mock_payments_allowed(true, true, loopback));
+            assert!(mock_payments_allowed(false, true, loopback));
+        }
+        // Development and automated tests keep it: insecure cookies on loopback.
+        assert!(mock_payments_allowed(true, false, true));
+    }
 
     #[test]
     fn mock_payments_are_refused_outside_local_development() {
