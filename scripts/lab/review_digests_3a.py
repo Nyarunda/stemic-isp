@@ -26,7 +26,16 @@ def reviewed_fields(commit):
             timeout=10, check=True)
         lab.require(0 < len(result.stdout) <= 1024 * 1024, "invalid_reviewed_blob")
         blobs[name] = result.stdout
-    return {"reviewed_commit": commit, **launcher.review_digest_fields(blobs)}
+    units = {}
+    for name, _ in launcher.UNIT_FILES:
+        result = subprocess.run(
+            ["git", "show", commit + ":deploy/lab/3a/systemd/" + name],
+            cwd=root, stdin=subprocess.DEVNULL, capture_output=True,
+            timeout=10, check=True)
+        lab.require(0 < len(result.stdout) <= 65536, "invalid_reviewed_unit_blob")
+        units[name] = result.stdout
+    return {"reviewed_commit": commit, **launcher.review_digest_fields(blobs),
+            **launcher.review_unit_digest_fields(units)}
 
 
 def main():

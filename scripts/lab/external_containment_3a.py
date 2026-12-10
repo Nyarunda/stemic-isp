@@ -228,6 +228,8 @@ class Owner:
         self.terminate_group = terminate_group
         self.verify_drain = verify_drain
         self.latched = False
+        self.containment_returned = False
+        self.final_flush_attempted = False
         self.result = None
 
     def contain(self, reason):
@@ -251,6 +253,7 @@ class Owner:
             drained = False
         if closed and drained:
             self.result = "close_and_drain_candidate_not_traffic_proof"
+        self.containment_returned = True
         return self.result
 
     def tick(self, supervisor_alive, heartbeat_ns, now_ns, reader_status, witness_status):

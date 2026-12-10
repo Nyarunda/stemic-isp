@@ -147,15 +147,21 @@ class DigestAndUnitTests(unittest.TestCase):
     def test_review_digest_producer_covers_every_module(self):
         commit = "a" * 40
         blobs = {name: name.encode() for name in provision.MODULES}
+        unit_blobs = {name: name.encode() for name, _ in launcher.UNIT_FILES}
         results = [SimpleNamespace(stdout=blobs[name]) for name in provision.MODULES]
+        results.extend(SimpleNamespace(stdout=unit_blobs[name]) for name, _ in launcher.UNIT_FILES)
         with patch.object(digests.subprocess, "run", side_effect=results) as git:
             fields = digests.reviewed_fields(commit)
         self.assertEqual(fields["reviewed_commit"], commit)
-        self.assertEqual(set(fields) - {"reviewed_commit"}, set(provision.DIGEST_KEYS))
+        self.assertEqual(set(fields) - {"reviewed_commit"}, set(provision.DIGEST_KEYS)
+                         | {key for _, key in launcher.UNIT_FILES})
         for (name, key), call in zip(launcher.INSTALL_MODULES, git.call_args_list):
             self.assertEqual(fields[key], hashlib.sha256(blobs[name]).hexdigest())
             self.assertEqual(call.args[0], ["git", "show", commit + ":scripts/lab/" + name])
         launcher.validate_install_digests(fields)
+        launcher.validate_unit_digests(fields)
+        for name, key in launcher.UNIT_FILES:
+            self.assertEqual(fields[key], hashlib.sha256(unit_blobs[name]).hexdigest())
         with self.assertRaises(lab.Blocked):
             launcher.review_digest_fields({})
         with patch.object(digests.subprocess, "run") as git, self.assertRaises(lab.Blocked):

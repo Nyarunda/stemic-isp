@@ -12,6 +12,7 @@ import provision_3a as provision
 def bootstrap():
     a = {key: True for key in provision.ATTESTATIONS}
     a.update({key: "a" * 64 for key in provision.DIGEST_KEYS})
+    a.update({key: "a" * 64 for _, key in launcher.UNIT_FILES})
     a.update(scope="3A_DOWN_ONLY_PROVISION", provision_authorized=True,
              reviewed_commit="b" * 40, machine_id="synthetic", boot_id="synthetic",
              host_user_ns=[1, 1], host_net_ns=[1, 2],

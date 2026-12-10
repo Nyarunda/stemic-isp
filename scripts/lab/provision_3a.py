@@ -72,6 +72,7 @@ def validate_bootstrap(a):
     require(isinstance(a["reviewed_commit"], str)
             and re.fullmatch(r"[0-9a-f]{40}", a["reviewed_commit"]), "invalid_commit")
     launcher.validate_install_digests(a)
+    launcher.validate_unit_digests(a)
     require(set(a["roles"]) == set(lab.ROLES), "invalid_roles")
     for key in ("uid", "gid", "host_uid", "host_gid"):
         values = [a["roles"][r][key] for r in lab.ROLES]
@@ -419,7 +420,8 @@ def control_manifest(inventories, identities, nsids):
 def approval_candidate(a, identities, user, links, peers):
     """Not an approval: all review/run flags intentionally false."""
     candidate = {key: a[key] for key in
-                 (*ATTESTATIONS, *DIGEST_KEYS, "reviewed_commit", "roles", "machine_id",
+                 (*ATTESTATIONS, *DIGEST_KEYS, *(key for _, key in launcher.UNIT_FILES),
+                  "reviewed_commit", "roles", "machine_id",
                   "boot_id", "host_user_ns", "host_net_ns")}
     candidate.update(format_version=1, scope="3A_CLOSED_ONLY", run_authorized=False,
                      topology_reviewed=False, containment_ready=False,
@@ -433,7 +435,8 @@ def approval_candidate(a, identities, user, links, peers):
                      evidence_readback_authorized=False,
                      external_owner_reviewed=False, scoped_actuator_reviewed=False,
                      owned_process_reviewed=False, retention_reviewed=False,
-                     witness_reviewed=False, systemd_fixture_reviewed=False)
+                     witness_reviewed=False, systemd_fixture_reviewed=False,
+                     systemd_stop_reviewed=False)
     return candidate
 
 

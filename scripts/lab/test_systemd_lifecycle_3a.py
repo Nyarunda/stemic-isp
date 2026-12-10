@@ -1,0 +1,171 @@
+"""Offline unit, digest and post-containment retention regressions."""
+import configparser
+from pathlib import Path
+from types import SimpleNamespace
+import unittest
+from unittest.mock import Mock, patch
+
+import closed_only_3a as lab
+import launcher_3a as launcher
+import provision_3a as provision
+import systemd_lifecycle_3a as systemd
+import evidence_retention_3a as retention
+import runtime_owner_3a as runtime
+from test_provision_3a import bootstrap, sample
+from test_witness_3a import sample as reader_sample
+
+SOURCE = Path(__file__).resolve().parents[2] / "deploy/lab/3a/systemd"
+
+
+class UnitTests(unittest.TestCase):
+    def test_exact_unit_contract_and_reverse_stop_order(self):
+        units = {}
+        for name, _ in launcher.UNIT_FILES:
+            parser = configparser.ConfigParser(interpolation=None)
+            parser.read_string((SOURCE / name).read_text())
+            self.assertNotIn("Install", parser)
+            service = parser["Service"]
+            for key, value in (("User", "root"), ("Group", "root"),
+                               ("Restart", "no"), ("Delegate", "no"),
+                               ("KillMode", "control-group"), ("Slice", "system.slice")):
+                self.assertEqual(service[key], value)
+            units[name] = parser
+        fixture, guard, stop = (units[name] for name in
+                                (systemd.FIXTURE, systemd.GUARD, systemd.STOP))
+        self.assertEqual(fixture["Unit"]["Before"], systemd.GUARD)
+        self.assertEqual(fixture["Unit"]["Wants"], systemd.GUARD)
+        for key in ("After", "BindsTo", "PartOf"):
+            self.assertEqual(guard["Unit"][key], systemd.FIXTURE)
+        self.assertEqual(fixture["Unit"]["OnFailure"], systemd.STOP)
+        self.assertEqual(guard["Unit"]["OnFailure"], systemd.STOP)
+        self.assertNotIn("Wants", stop["Unit"])
+        self.assertNotIn("Requires", stop["Unit"])
+        self.assertTrue(fixture["Service"]["ExecStart"].endswith(" anchor"))
+        self.assertTrue(guard["Service"]["ExecStart"].endswith(" arm"))
+        self.assertTrue(guard["Service"]["ExecStop"].endswith(" close-only"))
+        self.assertTrue(stop["Service"]["ExecStart"].endswith(" close-only"))
+        self.assertNotEqual(systemd.STOP_GROUP, systemd.ext.CGROUP_RELATIVE)
+        self.assertNotEqual(systemd.GUARD_GROUP, systemd.ext.CGROUP_RELATIVE)
+
+    def test_unit_fields_required_and_carried_to_candidate(self):
+        blobs = {name: (SOURCE / name).read_bytes() for name, _ in launcher.UNIT_FILES}
+        fields = launcher.review_unit_digest_fields(blobs)
+        a = bootstrap()
+        a.update(fields)
+        provision.validate_bootstrap(a)
+        for key in fields:
+            for bad in (None, "x" * 64):
+                b = dict(a, **{key: bad})
+                with self.assertRaises(lab.Blocked):
+                    provision.validate_bootstrap(b)
+        inv, nsids, identities = sample()
+        links, peers = provision.peer_manifest(inv, nsids, identities)
+        candidate = provision.approval_candidate(a, identities, [1, 6], links, peers)
+        self.assertEqual({key: candidate[key] for key in fields}, fields)
+        self.assertIs(candidate["systemd_stop_reviewed"], False)
+        self.assertIs(candidate["run_authorized"], False)
+
+    def test_guard_required_and_readback_exact(self):
+        expected = systemd.guard_contract()
+        for properties in (expected, dict(expected, ActiveState="inactive"),
+                           dict(expected, Restart="always")):
+            with patch.object(systemd, "gate"), \
+                    patch.object(launcher, "verify_unit_files"), \
+                    patch.object(systemd, "unit_properties", return_value=properties):
+                if properties == expected:
+                    systemd.verify_guard({"systemd_stop_reviewed": True})
+                else:
+                    with self.assertRaises(lab.Blocked):
+                        systemd.verify_guard({})
+
+    def test_stop_only_calls_fixed_close_never_claims_drain(self):
+        for closed in (True, False):
+            with patch.object(systemd, "context", return_value={}), \
+                    patch.object(systemd.ext, "close_fixed_peers", return_value=closed) as close, \
+                    patch.object(lab, "emit") as emit:
+                self.assertEqual(systemd.close_only(), 0 if closed else 1)
+                close.assert_called_once_with({}, "owner_stop")
+                emit.assert_called_once_with("close_only_candidate_not_drain_proof" if closed
+                                             else "isolation_unverified_console_required")
+
+    def test_hard_gate_before_any_access(self):
+        with patch.object(lab, "read_approval") as read, \
+                patch.object(systemd.subprocess, "run") as command, \
+                patch.object(systemd.ext, "close_fixed_peers") as close:
+            for role in ("anchor", "arm", "close-only"):
+                with self.assertRaisesRegex(lab.Blocked, "preparation_only_execution_blocked"):
+                    systemd.main(role)
+            read.assert_not_called()
+            command.assert_not_called()
+            close.assert_not_called()
+
+
+class FlushTests(unittest.TestCase):
+    def test_final_flush_keeps_originals_even_on_success(self):
+        sample = reader_sample(phase="down")
+        stream = SimpleNamespace(samples=[sample], failed=True)
+        reader = SimpleNamespace(stream=stream)
+        for accepted in (True, False):
+            owner = SimpleNamespace(latched=True, containment_returned=True,
+                                    final_flush_attempted=False,
+                                    result="isolation_unverified_console_required")
+            sink = Mock()
+            sink.failed = False
+            sink.accept.return_value = accepted
+            with patch.object(retention, "gate"):
+                self.assertEqual(retention.final_flush(owner, reader, sink), accepted)
+                self.assertFalse(retention.final_flush(owner, reader, sink))
+            sink.accept.assert_called_once_with([sample])
+            self.assertEqual(stream.samples, [sample])
+            self.assertTrue(stream.failed)
+            self.assertTrue(owner.latched)
+            self.assertEqual(owner.result, "isolation_unverified_console_required")
+
+    def test_no_flush_before_latch_or_after_sink_failure(self):
+        reader = SimpleNamespace(stream=SimpleNamespace(samples=[reader_sample(phase="down")]))
+        sink = Mock()
+        with patch.object(retention, "gate"):
+            sink.failed = False
+            self.assertFalse(retention.final_flush(SimpleNamespace(latched=False), reader, sink))
+            sink.failed = True
+            self.assertFalse(retention.final_flush(SimpleNamespace(latched=True,
+                containment_returned=True, final_flush_attempted=False), reader, sink))
+            sink.failed = False
+            self.assertFalse(retention.final_flush(SimpleNamespace(latched=True,
+                containment_returned=False, final_flush_attempted=False), reader, sink))
+        sink.accept.assert_not_called()
+
+    def test_drive_close_and_drain_before_final_flush(self):
+        calls = []
+        def close(reason):
+            calls.append("close")
+            return True
+        def drain():
+            calls.append("drain")
+            return True
+        owner = systemd.ext.Owner(close, drain, lambda: False)
+        children = Mock(spec=retention.owned.OwnedChildren)
+        reader = SimpleNamespace(stream=SimpleNamespace(samples=[reader_sample(phase="down")]))
+        children.bind_readers.return_value = (Mock(), reader)
+        sink = Mock(spec=retention.LocalSink)
+        sink.boot = "a" * 32
+        sink.generation = 1
+        sink.failed = False
+        sink.accept.side_effect = lambda samples: calls.append("flush") is None
+        with patch.object(retention, "gate"), \
+                patch.object(retention.owned, "bind", return_value=owner):
+            result = retention.drive({"boot_id": sink.boot}, None, (), children,
+                                     sink, 1, lambda: ("idle", None), lambda: True)
+        self.assertEqual(calls, ["close", "drain", "flush"])
+        self.assertEqual(result, "isolation_unverified_console_required")
+        self.assertEqual(len(reader.stream.samples), 1)
+
+    def test_drain_remains_false(self):
+        inspector = runtime.DrainInspector.__new__(runtime.DrainInspector)
+        with patch.object(inspector, "inspect",
+                          return_value="visible_drain_candidate_not_complete_proof"):
+            self.assertFalse(inspector.verify())
+
+
+if __name__ == "__main__":
+    unittest.main()
