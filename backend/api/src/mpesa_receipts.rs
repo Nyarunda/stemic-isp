@@ -370,7 +370,10 @@ pub async fn apply_status_result(
         && result.receipt_no == row.trans_id
         && result.amount_minor == row.amount_minor
         && result.shortcode == row.shortcode;
-    if !(1..=MAX_MONEY_MINOR).contains(&result.amount_minor) || !valid_shortcode(&result.shortcode)
+    // A refusal carries no facts worth checking; it fails the receipt either way.
+    if result.success
+        && (!(1..=MAX_MONEY_MINOR).contains(&result.amount_minor)
+            || !valid_shortcode(&result.shortcode))
     {
         return Err(bad("the status result is not valid"));
     }
