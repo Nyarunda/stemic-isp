@@ -53,9 +53,10 @@ def verify_pidfd(fd, pid, *, reaped=False):
     lab.require(lab.integer(fd) and fd > 2 and lab.integer(pid) and pid > 0
                 and type(reaped) is bool and not os.get_inheritable(fd),
                 "invalid_trace_pidfd")
-    lab.require(os.readlink("/proc/self/fd/" + str(fd)) == "anon_inode:[pidfd]",
+    lab.require(os.readlink("/proc/self/fd/" + str(fd)) in ("anon_inode:[pidfd]", "anon_inode:pidfd", "pidfd"),
                 "wrong_trace_pidfd_type")
-    raw = Path("/proc/self/fdinfo/" + str(fd)).read_text(encoding="ascii")
+    with Path("/proc/self/fdinfo/" + str(fd)).open("r", encoding="ascii") as info:
+        raw = info.read(8193)
     lab.require(len(raw) <= 8192, "trace_pidfd_info_overflow")
     fields = {}
     for line in raw.splitlines():
