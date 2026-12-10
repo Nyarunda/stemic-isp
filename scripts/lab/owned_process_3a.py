@@ -208,6 +208,7 @@ class OwnedChildren:
                     and self.approval.get("inventory_stream_reviewed") is True,
                     "inventory_not_approved")
         argv = None
+        window_token = None
         if role in WINDOW_ROLES:
             import owned_witness_3a as witness_window
             witness_window.gate()
@@ -218,11 +219,13 @@ class OwnedChildren:
                         for r in INVENTORY_ROLES + WINDOW_ROLES)
                     and window[2] not in self.accounting.used_window_nonces,
                     "witness_window_admission_refused")
-            # No reviewed phase-handoff or live admission authority exists.
-            # Never admit a capture child before that integration is reviewed.
-            raise lab.Blocked("witness_phase_handoff_not_implemented")
-        require(window is None, "unexpected_window_arguments")
-        self.accounting.claim_role(role)
+            # The phase controller is not implemented. This mandatory
+            # interlock refuses before any reservation, pipe or fork.
+            witness_window.require_phase_handoff()
+            window_token = self.accounting.reserve_window(role, window[2])
+        else:
+            require(window is None, "unexpected_window_arguments")
+            self.accounting.claim_role(role)
         token = self.accounting.begin(role + "_start")
         descriptors = []
         child = None
@@ -256,6 +259,8 @@ class OwnedChildren:
             # Track the direct unreaped child before any further fallible call.
             record = {"pid": child, "pidfd": None, "pipe": None, "started_ns": started,
                       "reaped": False}
+            if window_token is not None:
+                record.update(window_nonce=window[2], window_token=window_token)
             self.accounting.children[role] = record
             for fd in (out_w, go_r):
                 os.close(fd)
@@ -285,6 +290,8 @@ class OwnedChildren:
                 self.accounting.finish(token, False)
             else:
                 self.accounting.fail()
+            if window_token is not None and window_token in self.accounting.active:
+                self.accounting.finish(window_token, False)
             # Closing the private barrier prevents a not-yet-admitted child
             # from executing. A possibly admitted child remains tracked for
             # fixed-group containment and exact direct-child reaping.
