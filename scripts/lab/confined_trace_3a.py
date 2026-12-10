@@ -7,6 +7,8 @@ import json
 import os
 import select
 import stat
+import signal
+import threading
 import time
 from pathlib import Path
 
@@ -36,6 +38,10 @@ def require_kernel_confinement():
     raise lab.Blocked("trace_kernel_confinement_not_implemented")
 
 
+def require_exclusive_writer():
+    raise lab.Blocked("trace_exclusive_writer_not_proven")
+
+
 def admit(*args, **kwargs):
     # No reservation, descriptor acquisition or process creation.
     require_phase_handoff()
@@ -61,6 +67,84 @@ def verify_pidfd(fd, pid, *, reaped=False):
                 and fields.get("NSpid", "").split()[:1] == [expected],
                 "trace_pidfd_target_mismatch")
     return lab.identity(os.fstat(fd))
+
+
+
+class OwnerDeadline:
+    """Single-thread owner timer candidate, independent of stream polling.
+
+    SIGALRM is reserved exclusively; a pre-existing handler or timer
+    refuses admission. Expiry raises into the owner stack, so containment
+    runs in the same owner thread. No asynchronous thread mutates state.
+    A future external watchdog must cover a wedged owner or blocked
+    native code; Python signal delivery alone does not prove that bound.
+    """
+    def __init__(self, on_expiry):
+        gate()
+        require_phase_handoff()
+        require_kernel_confinement()
+        require_exclusive_writer()
+        lab.require(threading.current_thread() is threading.main_thread()
+                    and signal.getsignal(signal.SIGALRM) == signal.SIG_DFL
+                    and signal.getitimer(signal.ITIMER_REAL) == (0.0, 0.0),
+                    "trace_timer_not_exclusive")
+        self.on_expiry = on_expiry
+        self.closed = False
+        self.deadline = None
+        signal.signal(signal.SIGALRM, self._expire)
+
+    def arm(self, deadline):
+        lab.require(not self.closed and lab.integer(deadline),
+                    "invalid_trace_timer_deadline")
+        self.deadline = deadline
+        remaining = deadline - time.monotonic_ns()
+        if remaining <= 0:
+            self._expire(None, None)
+        signal.setitimer(signal.ITIMER_REAL, remaining / 1_000_000_000)
+
+    def _expire(self, signum, frame):
+        if self.closed:
+            return
+        # Raise rather than invoke arbitrary I/O inside an interrupted
+        # descriptor/accounting mutation. The owner boundary catches it.
+        raise TraceDeadlineExpired("trace_deadline_expired")
+
+    def close(self):
+        if self.closed:
+            return
+        self.closed = True
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, signal.SIG_DFL)
+
+
+class TraceDeadlineExpired(BaseException):
+    """Never swallowed by ordinary Exception handlers."""
+
+
+def run_with_owner_deadline(transport, operation):
+    """Future owner-loop boundary; no launch or permission grant.
+
+    The operation must be trusted owner code. This candidate is gated
+    before installing a timer. An expired timer faults the owned
+    transport and requests containment even if no stream is readable.
+    """
+    gate()
+    require_phase_handoff()
+    require_kernel_confinement()
+    require_exclusive_writer()
+    lab.require(isinstance(transport, OwnedTracePipes), "invalid_trace_timer_owner")
+    transport._check_owner()
+    timer = None
+    try:
+        timer = OwnerDeadline(None)
+        timer.arm(transport.ledger.deadline_ns())
+        return operation(timer)
+    except TraceDeadlineExpired:
+        transport._mark_failed()
+        return transport.owner.contain("uncertain")
+    finally:
+        if timer is not None:
+            timer.close()
 
 
 class OfflineTraceLedger:
@@ -159,6 +243,7 @@ class OwnedTracePipes:
         gate()
         require_phase_handoff()
         require_kernel_confinement()
+        require_exclusive_writer()
         import owned_process_3a as owned
         lab.require(isinstance(children, owned.OwnedChildren), "wrong_trace_owner")
         children.check_owner()
@@ -287,6 +372,7 @@ class OwnedTracePipes:
         gate()
         require_phase_handoff()
         require_kernel_confinement()
+        require_exclusive_writer()
         try:
             self._check_owner()
             lab.require(self.record is None, "trace_child_already_bound")
@@ -432,6 +518,7 @@ class OwnedTracePipes:
         gate()
         require_phase_handoff()
         require_kernel_confinement()
+        require_exclusive_writer()
         if self.owner.latched:
             return "containment_required"
         try:
