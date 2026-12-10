@@ -46,6 +46,17 @@ class UnitTests(unittest.TestCase):
         self.assertTrue(stop["Service"]["ExecStart"].endswith(" close-only"))
         self.assertNotEqual(systemd.STOP_GROUP, systemd.ext.CGROUP_RELATIVE)
         self.assertNotEqual(systemd.GUARD_GROUP, systemd.ext.CGROUP_RELATIVE)
+        owner = units[systemd.OWNER]
+        for key in ("BindsTo", "PartOf", "After"):
+            self.assertEqual(set(owner["Unit"][key].split()), {systemd.FIXTURE, systemd.GUARD})
+        self.assertEqual(owner["Unit"]["OnFailure"], systemd.STOP)
+        self.assertEqual(owner["Service"]["Type"], "notify")
+        self.assertEqual(owner["Service"]["NotifyAccess"], "main")
+        self.assertEqual(owner["Service"]["WatchdogSec"], "8s")
+        self.assertEqual(owner["Service"]["WatchdogSignal"], "SIGKILL")
+        self.assertTrue(owner["Service"]["ExecStart"].endswith(" owner"))
+        self.assertTrue(owner["Service"]["ExecStopPost"].endswith(" close-only"))
+        self.assertNotEqual(systemd.OWNER_GROUP, systemd.ext.CGROUP_RELATIVE)
 
     def test_unit_fields_required_and_carried_to_candidate(self):
         blobs = {name: (SOURCE / name).read_bytes() for name, _ in launcher.UNIT_FILES}
@@ -63,12 +74,14 @@ class UnitTests(unittest.TestCase):
         candidate = provision.approval_candidate(a, identities, [1, 6], links, peers)
         self.assertEqual({key: candidate[key] for key in fields}, fields)
         self.assertIs(candidate["systemd_stop_reviewed"], False)
+        self.assertIs(candidate["systemd_owner_reviewed"], False)
         self.assertIs(candidate["run_authorized"], False)
 
     def test_guard_required_and_readback_exact(self):
         expected = systemd.guard_contract()
         for properties in (expected, dict(expected, ActiveState="inactive"),
-                           dict(expected, Restart="always")):
+                           dict(expected, Restart="always"),
+                           dict(expected, NeedDaemonReload="yes")):
             with patch.object(systemd, "gate"), \
                     patch.object(launcher, "verify_unit_files"), \
                     patch.object(systemd, "unit_properties", return_value=properties):
@@ -76,7 +89,7 @@ class UnitTests(unittest.TestCase):
                     systemd.verify_guard({"systemd_stop_reviewed": True})
                 else:
                     with self.assertRaises(lab.Blocked):
-                        systemd.verify_guard({})
+                        systemd.verify_guard({"systemd_stop_reviewed": True})
 
     def test_stop_only_calls_fixed_close_never_claims_drain(self):
         for closed in (True, False):
@@ -92,7 +105,7 @@ class UnitTests(unittest.TestCase):
         with patch.object(lab, "read_approval") as read, \
                 patch.object(systemd.subprocess, "run") as command, \
                 patch.object(systemd.ext, "close_fixed_peers") as close:
-            for role in ("anchor", "arm", "close-only"):
+            for role in ("anchor", "arm", "close-only", "owner"):
                 with self.assertRaisesRegex(lab.Blocked, "preparation_only_execution_blocked"):
                     systemd.main(role)
             read.assert_not_called()
@@ -152,10 +165,12 @@ class FlushTests(unittest.TestCase):
         sink.generation = 1
         sink.failed = False
         sink.accept.side_effect = lambda samples: calls.append("flush") is None
+        monitor = Mock(spec=systemd.ServiceMonitor)
+        monitor.a = {"boot_id": sink.boot}
         with patch.object(retention, "gate"), \
                 patch.object(retention.owned, "bind", return_value=owner):
             result = retention.drive({"boot_id": sink.boot}, None, (), children,
-                                     sink, 1, lambda: ("idle", None), lambda: True)
+                                     sink, 1, lambda: ("idle", None), lambda: True, monitor=monitor)
         self.assertEqual(calls, ["close", "drain", "flush"])
         self.assertEqual(result, "isolation_unverified_console_required")
         self.assertEqual(len(reader.stream.samples), 1)
