@@ -149,10 +149,13 @@ def read_command(a, pin, argv, deadline):
         require(remaining > 0 and proc.wait(timeout=remaining / 1e9) == 0,
                 "inventory_command_failed")
     finally:
-        if proc.poll() is None:
-            proc.kill()
-            proc.wait(timeout=1)
-        proc.stdout.close()
+        try:
+            # Never grant a same-UID signal syscall to the collector. An
+            # outstanding tool is an uncertain operation for owner-side
+            # fixed-group containment, not a reason to broaden the filter.
+            require(proc.poll() is not None, "inventory_tool_still_running")
+        finally:
+            proc.stdout.close()
     check_scoped(a, pin)
     return bytes(data).decode("utf-8", errors="strict")
 
@@ -180,9 +183,12 @@ def parse_offload(iface, raw):
         require(match is not None and match[1] not in features, "invalid_offload_feature")
         features[match[1]] = match[2] + (match[3] or "")
     require(OFF_REQUIRED <= set(features), "missing_offload_features")
-    require(all(value.startswith("off") for name, value in features.items()
-                if name in OFF_REQUIRED or name.startswith(OFF_PREFIXES)),
-            "offload_can_change_packet_accounting")
+    # Loopback is independently required down and has immutable features.
+    # Its entire reviewed feature map must still match exactly.
+    if iface != "lo":
+        require(all(value.startswith("off") for name, value in features.items()
+                    if name in OFF_REQUIRED or name.startswith(OFF_PREFIXES)),
+                "offload_can_change_packet_accounting")
     return features
 
 
