@@ -30,6 +30,32 @@ class TraceTests(unittest.TestCase):
     def ready(self, ledger):
         ledger.ready(self.frame(ledger), 11)
 
+
+    def test_real_pidfd_type_and_identity(self):
+        fd = os.pidfd_open(os.getpid())
+        try:
+            self.assertEqual(trace.verify_pidfd(fd, os.getpid()), lab.identity(os.fstat(fd)))
+            with self.assertRaises(lab.Blocked):
+                trace.verify_pidfd(fd, os.getpid() + 1)
+        finally:
+            os.close(fd)
+        r, w = os.pipe2(os.O_CLOEXEC)
+        try:
+            with self.assertRaisesRegex(lab.Blocked, "wrong_trace_pidfd_type"):
+                trace.verify_pidfd(r, os.getpid())
+        finally:
+            os.close(r)
+            os.close(w)
+
+    def test_deadline_without_stream_activity(self):
+        _, ledger = self.ledger()
+        self.assertEqual(ledger.deadline_ns(), 10 + trace.STARTUP_NS)
+        self.ready(ledger)
+        self.assertEqual(ledger.deadline_ns(), 11 + trace.evidence.MAX_CASE_NS)
+        ledger.feed(b"x", 12)
+        ledger.end(13)
+        self.assertEqual(ledger.deadline_ns(), 13 + trace.EXIT_NS)
+
     def test_roles_and_refusal(self):
         self.assertEqual(len(trace.TRACE_ROLES), 4)
         self.assertIs(trace.TRACE_ROLES, trace.owned_window.TRACE_ROLES)
@@ -257,7 +283,8 @@ class OwnedTraceTransportTests(unittest.TestCase):
                   "trace_nonce": self.nonce, "trace_transport": t}
         self.children.accounting.children[t.role] = record
         with patch.object(trace, "gate"), patch.object(trace, "require_phase_handoff"), \
-                patch.object(trace, "require_kernel_confinement"):
+                patch.object(trace, "require_kernel_confinement"), patch.object(
+                    trace, "verify_pidfd", side_effect=lambda fd, pid, **kw: lab.identity(os.fstat(fd))):
             t.bind_child()
         return t, record, writers, notify
 
@@ -280,7 +307,8 @@ class OwnedTraceTransportTests(unittest.TestCase):
     def poll(self, t, status):
         with patch.object(trace, "gate"), patch.object(trace, "require_phase_handoff"), \
                 patch.object(trace, "require_kernel_confinement"), patch.object(
-                    trace.os, "waitid", return_value=status) as wait:
+                    trace, "verify_pidfd", side_effect=lambda fd, pid, **kw: lab.identity(os.fstat(fd))), \
+                patch.object(trace.os, "waitid", return_value=status) as wait:
             result = None
             for _ in range(8):
                 result = t.poll_once()
