@@ -949,12 +949,19 @@ async fn a_failed_reconciliation_resumes_safely_and_parks_after_too_many_tries()
         sqlx::query(&sql).execute(&app.migrator_pool).await.unwrap();
     }
 
-    make_due(&app, &isp, &receipt).await;
-    let report = mpesa_receipts::run_once(&app.state).await.unwrap();
-    assert!(report.failed >= 1, "{report:?}");
-    let state = state_of(&app, &isp, &receipt).await;
+    // Other tests share the database and run their own passes, which may take
+    // this receipt first; so look at the receipt, not at one pass's report.
+    let mut state = state_of(&app, &isp, &receipt).await;
+    for _ in 0..10 {
+        if state.3 >= 1 {
+            break;
+        }
+        make_due(&app, &isp, &receipt).await;
+        mpesa_receipts::run_once(&app.state).await.unwrap();
+        state = state_of(&app, &isp, &receipt).await;
+    }
     assert_eq!(state.1, "unmatched");
-    assert_eq!(state.3, 1, "one attempt counted");
+    assert!(state.3 >= 1, "an attempt was counted");
     assert_eq!(state.4.as_deref(), Some("allocation_failed"));
     assert_eq!(payments(&app, isp.tenant).await, 0);
     assert_eq!(journal_entries(&app, isp.tenant).await, entries);
