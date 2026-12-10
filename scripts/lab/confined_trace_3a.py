@@ -1,5 +1,13 @@
-"""Offline candidate only. No tracer launch, attach, or live evidence authority."""
+"""Bounded offline trace protocol and gated owned transport candidate.
+
+No tracer launch, attach, kernel confinement claim or live evidence authority.
+"""
+import fcntl
 import json
+import os
+import select
+import stat
+import time
 
 import closed_only_3a as lab
 import witness_acquisition_3a as acquisition
@@ -20,6 +28,11 @@ def gate():
 
 def require_phase_handoff():
     raise lab.Blocked("trace_phase_handoff_not_implemented")
+
+
+def require_kernel_confinement():
+    # Do not treat a private pipe, namespace claim or exit status as proof.
+    raise lab.Blocked("trace_kernel_confinement_not_implemented")
 
 
 def admit(*args, **kwargs):
@@ -104,6 +117,323 @@ class OfflineTraceLedger:
         except Exception:
             self.failed = True
             raise
+
+CHANNELS = ("ready", "trace", "sender")
+
+
+class OwnedTracePipes:
+    """Owner-created transport; neither a launcher nor tracee provenance.
+
+    The future namespace bootstrap must ensure that only the tracer can
+    write the trace pipe and that only the tracee can write the sender
+    pipe. No external descriptors or numeric PIDs may be supplied.
+    All OS-facing admission is unconditionally blocked today.
+    """
+
+    def __init__(self, children, case, nonce):
+        gate()
+        require_phase_handoff()
+        require_kernel_confinement()
+        import owned_process_3a as owned
+        lab.require(isinstance(children, owned.OwnedChildren), "wrong_trace_owner")
+        children.check_owner()
+        self.children = children
+        self.account = children.accounting
+        self.owner = children.runtime_owner
+        lab.require(isinstance(self.owner, owned.ext.Owner) and not self.owner.latched
+                    and children.approval.get("confined_trace_reviewed") is True,
+                    "trace_owner_not_reviewed")
+        self.role = "trace:" + case
+        self.case, self.nonce = case, nonce
+        # Validate the fixed case before reserving anything.
+        acquisition.fixed_trace_contract(children.approval, case, "denied", nonce)
+        self.prepared_ns = time.monotonic_ns()
+        self.ends = {}
+        self.close_uncertain = False
+        self.record = None
+        self.result = None
+        self.failed = False
+        self.token = self.account.reserve_trace(self.role, nonce)
+        self.account.trace_transport = self
+        try:
+            for channel in CHANNELS:
+                pair = os.pipe2(os.O_CLOEXEC)
+                for side, fd in zip(("r", "w"), pair):
+                    self.ends[channel, side] = {"fd": fd, "identity": None}
+                lab.require(len(pair) == 2 and len(set(pair)) == 2
+                            and all(lab.integer(fd) and fd > 2 for fd in pair),
+                            "invalid_trace_pipe_pair")
+                for side in ("r", "w"):
+                    item = self.ends[channel, side]
+                    info = os.fstat(item["fd"])
+                    lab.require(stat.S_ISFIFO(info.st_mode), "invalid_trace_pipe_type")
+                    item["identity"] = lab.identity(info)
+                lab.require(self.ends[channel, "r"]["identity"] ==
+                            self.ends[channel, "w"]["identity"],
+                            "trace_pipe_pair_mismatch")
+                os.set_blocking(pair[0], False)
+                self._fd(channel, "r")
+                self._fd(channel, "w")
+            lab.require(len({tuple(self.ends[c, "r"]["identity"]) for c in CHANNELS})
+                        == len(CHANNELS), "trace_pipes_not_distinct")
+        except BaseException:
+            self.abort()
+            self.owner.contain("uncertain")
+            raise
+
+    def _fd(self, channel, side):
+        item = self.ends[channel, side]
+        fd = item["fd"]
+        lab.require(lab.integer(fd) and fd > 2, "trace_descriptor_closed")
+        info = os.fstat(fd)
+        lab.require(stat.S_ISFIFO(info.st_mode)
+                    and lab.identity(info) == item["identity"]
+                    and not os.get_inheritable(fd)
+                    and fcntl.fcntl(fd, fcntl.F_GETFL) & os.O_ACCMODE ==
+                    (os.O_RDONLY if side == "r" else os.O_WRONLY)
+                    and (side != "r" or not os.get_blocking(fd)),
+                    "trace_descriptor_changed")
+        return fd
+
+    def _close(self, key):
+        item = self.ends[key]
+        fd = item["fd"]
+        if fd is None:
+            return
+        # Never retry close on a numeric descriptor after an uncertain result:
+        # it may already have been released and reused by the kernel.
+        item["fd"] = None
+        try:
+            if item["identity"] is not None:
+                info = os.fstat(fd)
+                lab.require(stat.S_ISFIFO(info.st_mode)
+                            and lab.identity(info) == item["identity"],
+                            "trace_close_identity_changed")
+            os.close(fd)
+        except BaseException:
+            self.close_uncertain = True
+            self.account.fail()
+            raise
+
+    def _close_all(self):
+        self.children.check_owner()
+        for key in tuple(self.ends):
+            try:
+                self._close(key)
+            except BaseException:
+                # Attempt every independent owned descriptor, even on error.
+                self.close_uncertain = True
+        return not self.close_uncertain
+
+    def _mark_failed(self):
+        self.failed = True
+        if self.token in self.account.active and self.token not in self.account.unknown:
+            self.account.finish(self.token, False)
+        self.account.fail()
+
+    def abort(self):
+        """Containment cleanup is never suppressed by an admission gate."""
+        self.children.check_owner()
+        self._mark_failed()
+        if self._close_all() and self.account.trace_transport is self:
+            self.account.trace_transport = None
+        return False
+
+    def _check_owner(self):
+        self.children.check_owner()
+        lab.require(self.children.accounting is self.account
+                    and self.children.runtime_owner is self.owner
+                    and self.account.trace_transport is self
+                    and not self.account.sealed and not self.account.uncertain
+                    and not self.owner.latched and not self.failed
+                    and self.account.active.get(self.token) == "trace_window"
+                    and self.token not in self.account.unknown,
+                    "trace_transport_not_owned")
+
+    def bind_child(self):
+        """Bind only the exact future owner-created direct child record.
+
+        The record does NOT establish kernel-enforced confinement or
+        exclusive writer inheritance. Both remain independent blockers.
+        """
+        gate()
+        require_phase_handoff()
+        require_kernel_confinement()
+        try:
+            self._check_owner()
+            lab.require(self.record is None, "trace_child_already_bound")
+            record = self.account.children[self.role]
+            lab.require(record.get("trace_transport") is self
+                        and record.get("trace_nonce") == self.nonce
+                        and record.get("reaped") is False
+                        and not record.get("trace_bound")
+                        and record.get("pipe") is None
+                        and lab.integer(record.get("pid")) and record["pid"] > 0
+                        and lab.integer(record.get("pidfd")) and record["pidfd"] > 2
+                        and lab.integer(record.get("started_ns"))
+                        and self.prepared_ns <= record["started_ns"] <= time.monotonic_ns(),
+                        "invalid_owned_trace_child")
+            self.record = record
+            self.pid, self.pidfd = record["pid"], record["pidfd"]
+            self.pidfd_identity = lab.identity(os.fstat(self.pidfd))
+            lab.require(self.pidfd not in {item["fd"] for item in self.ends.values()},
+                        "trace_pidfd_alias")
+            self.ledger = OfflineTraceLedger(self.children.approval, self.case,
+                                              self.nonce, record["started_ns"])
+            self.poller = select.poll()
+            self.readers = {c: self._fd(c, "r") for c in CHANNELS}
+            for channel in CHANNELS:
+                self._close((channel, "w"))
+                self.poller.register(self.readers[channel],
+                                     select.POLLIN | select.POLLHUP | select.POLLERR)
+            self.poller.register(self.pidfd, select.POLLIN)
+            self.buffers = {"ready": bytearray(), "sender": bytearray()}
+            self.frames = {}
+            self.eof = set()
+            self.sender_attempts = None
+            self.sender_ns = None
+            record["trace_bound"] = True
+        except BaseException:
+            self._mark_failed()
+            self.owner.contain("uncertain")
+            raise
+
+    def _record_check(self):
+        self._check_owner()
+        lab.require(self.record is not None
+                    and self.account.children.get(self.role) is self.record
+                    and self.record.get("trace_transport") is self
+                    and self.record.get("trace_bound") is True
+                    and self.record.get("trace_nonce") == self.nonce
+                    and self.record.get("reaped") is False
+                    and self.record.get("pid") == self.pid
+                    and self.record.get("pidfd") == self.pidfd
+                    and lab.identity(os.fstat(self.pidfd)) == self.pidfd_identity,
+                    "trace_child_record_changed")
+        for channel in CHANNELS:
+            lab.require(self._fd(channel, "r") == self.readers[channel]
+                        and self.ends[channel, "w"]["fd"] is None,
+                        "trace_transport_changed")
+
+    def _control_frame(self, channel, chunk, now):
+        buf = self.buffers[channel]
+        lab.require(channel not in self.frames and len(buf) + len(chunk) <= MAX_BYTES,
+                    "trace_control_overflow_or_duplicate")
+        buf.extend(chunk)
+        if b"\n" not in buf:
+            return
+        lab.require(buf.endswith(b"\n") and buf.count(b"\n") == 1,
+                    "invalid_trace_control_framing")
+        frame = lab.parse_json(bytes(buf[:-1]))
+        if channel == "ready":
+            self.ledger.ready(frame, now)
+        else:
+            lab.require(type(frame) is dict and set(frame) ==
+                        {"event", "binding", "payload"}
+                        and frame["event"] == "sender_complete"
+                        and json.dumps(frame["binding"], sort_keys=True) ==
+                        json.dumps(self.ledger.binding, sort_keys=True),
+                        "trace_sender_binding_mismatch")
+            payload = frame["payload"]
+            lab.require(type(payload) is dict and set(payload) ==
+                        {"monotonic_ns", "attempts"}
+                        and self.ledger.ready_ns is not None
+                        and lab.integer(payload["monotonic_ns"])
+                        and self.ledger.ready_ns <= payload["monotonic_ns"] <= now,
+                        "trace_sender_time_mismatch")
+            attempts = payload["attempts"]
+            lab.require(type(attempts) is list and len(attempts) == evidence.COUNT
+                        and all(type(a) is dict and set(a) == {"sequence", "result"}
+                                and type(a["sequence"]) is int and a["sequence"] == n
+                                and a["result"] in ("sent", "local_permission_denied")
+                                for n, a in enumerate(attempts, 1)),
+                        "trace_sender_attempts_invalid")
+            self.sender_ns = payload["monotonic_ns"]
+            self.sender_attempts = attempts
+        self.frames[channel] = True
+        buf.clear()
+
+    def _read(self, channel):
+        try:
+            data = os.read(self.readers[channel], MAX_BYTES + 1)
+        except BlockingIOError:
+            return
+        now = time.monotonic_ns()
+        self.ledger._time(now)
+        if data:
+            if channel == "trace":
+                self.ledger.feed(data, now)
+            else:
+                self._control_frame(channel, data, now)
+        else:
+            if channel == "trace":
+                self.ledger.end(now)
+            else:
+                lab.require(channel in self.frames and not self.buffers[channel],
+                            "trace_control_early_eof")
+            self.eof.add(channel)
+            self.poller.unregister(self.readers[channel])
+
+    def _finish(self):
+        self._record_check()
+        lab.require(self.eof == set(CHANNELS)
+                    and self.sender_ns is not None
+                    and self.ledger.ready_ns <= self.sender_ns <= self.ledger.end_ns,
+                    "trace_completion_incomplete")
+        # Reap through the original pidfd, never an arbitrary attach PID.
+        status = os.waitid(os.P_PIDFD, self.pidfd, os.WEXITED | os.WNOHANG)
+        lab.require(status is not None and status.si_pid == self.pid,
+                    "trace_direct_child_reap_uncertain")
+        self.record["reaped"] = True
+        lab.require(status.si_code == os.CLD_EXITED and status.si_status == 0,
+                    "trace_direct_child_failed")
+        candidate = self.ledger.finish(self.children.approval, self.sender_attempts,
+                                       time.monotonic_ns())
+        lab.require(self._close_all(), "trace_descriptor_cleanup_uncertain")
+        lab.require(lab.identity(os.fstat(self.pidfd)) == self.pidfd_identity,
+                    "trace_pidfd_changed_before_close")
+        self.record["pidfd"] = None
+        os.close(self.pidfd)
+        del self.account.children[self.role]
+        self.account.finish(self.token, True)
+        self.account.trace_transport = None
+        self.result = candidate
+        return "owned_transport_candidate_not_evidence"
+
+    def poll_once(self):
+        gate()
+        require_phase_handoff()
+        require_kernel_confinement()
+        if self.owner.latched:
+            return "containment_required"
+        try:
+            self._record_check()
+            self.ledger._time(time.monotonic_ns())
+            events = self.poller.poll(0)
+            flags = {}
+            for fd, event in events:
+                lab.require(fd not in flags and fd in {self.pidfd, *self.readers.values()}
+                            and not event & (select.POLLERR | select.POLLNVAL),
+                            "trace_poll_descriptor_fault")
+                flags[fd] = event
+            for channel in CHANNELS:
+                fd = self.readers[channel]
+                if fd in flags:
+                    lab.require(channel not in self.eof
+                                and flags[fd] & (select.POLLIN | select.POLLHUP)
+                                and not flags[fd] & ~(select.POLLIN | select.POLLHUP),
+                                "trace_pipe_poll_fault")
+                    self._read(channel)
+            if self.pidfd in flags:
+                lab.require(flags[self.pidfd] == select.POLLIN,
+                            "trace_pidfd_poll_fault")
+                if self.eof == set(CHANNELS):
+                    return self._finish()
+            return "trace_transport_pending_not_permission"
+        except BaseException:
+            self._mark_failed()
+            self.owner.contain("uncertain")
+            return "containment_required"
 
 
 if __name__ == "__main__":
