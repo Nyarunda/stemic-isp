@@ -28,6 +28,16 @@ def canonical(frame):
     return raw
 
 
+class NonceRegistry:
+    """In-memory fixture replay guard. Not durable or cross-process."""
+    def __init__(self):
+        self._used = set()
+
+    def reserve(self, nonce):
+        lab.require(nonce not in self._used, "handoff_nonce_reused")
+        self._used.add(nonce)
+
+
 class HandoffLedger:
     """Offline HMAC fixture verifier with distinct party keys.
 
@@ -35,7 +45,7 @@ class HandoffLedger:
     state, durable replay prevention and actual phase actions are absent.
     This object must never be used as a runtime authorization token.
     """
-    def __init__(self, keys, boot, generation, approval_sha256, nonce):
+    def __init__(self, keys, boot, generation, approval_sha256, nonce, *, registry):
         lab.require(type(keys) is dict and set(keys) == {"owner", "observer"}
                     and all(type(k) is bytes and len(k) == 32 for k in keys.values())
                     and keys["owner"] != keys["observer"], "invalid_handoff_keys")
@@ -46,6 +56,8 @@ class HandoffLedger:
                     and type(nonce) is str
                     and re.fullmatch("[0-9a-f]{32}", nonce) is not None,
                     "invalid_handoff_binding")
+        lab.require(type(registry) is NonceRegistry, "invalid_nonce_registry")
+        registry.reserve(nonce)
         self.keys = dict(keys)
         self.binding = {"boot": boot, "generation": generation,
                         "approval_sha256": approval_sha256, "nonce": nonce}
