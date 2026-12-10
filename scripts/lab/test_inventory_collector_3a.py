@@ -46,7 +46,8 @@ def frame(a, data, pin):
     qdisc, filters, offload = traffic(a, pin)
     return {"event": "independent_down_inventory", "pin": pin,
             "namespace": collector.expected_identity(a, pin), "boot": a["boot_id"],
-            "generation": 1, "started_ns": 10, "finished_ns": 20,
+            "generation": 1, "approval_sha256": collector.approval_binding(a),
+            "started_ns": 10, "finished_ns": 20,
             "data": {"network": data[pin], "qdisc": qdisc,
                      "filters": filters, "offload": offload}}
 
@@ -127,7 +128,7 @@ class BindingTests(unittest.TestCase):
         value = frame(a, data, pin)
         self.assertEqual(collector.validate_frame(a, pin, value, 9, 21), data[pin])
         for changed in ({"namespace": [1, 999]}, {"pin": "right.net"},
-                        {"boot": "other"}, {"generation": 2},
+                        {"boot": "other"}, {"generation": 2}, {"approval_sha256": "b" * 64},
                         {"started_ns": 8}, {"finished_ns": 22}):
             with self.assertRaises(lab.Blocked):
                 collector.validate_frame(a, pin, dict(value, **changed), 9, 21)
