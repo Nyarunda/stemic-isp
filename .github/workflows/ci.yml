@@ -99,6 +99,19 @@ jobs:
       - name: Apply migrations (isp_migrator)
         run: ./target/debug/isp-migrate
 
+      - name: Fresh database STK migration 0039 regression
+        run: |
+          createdb stk_fresh_ci
+          trap 'PGDATABASE=postgres dropdb --if-exists stk_fresh_ci' EXIT
+          export PGDATABASE=stk_fresh_ci
+          psql -v ON_ERROR_STOP=1 -v migrator_password=ci_migrator_only -v app_password=ci_app_only -f infrastructure/postgres/bootstrap.sql
+          for f in migrations/*.sql; do
+            PGUSER=isp_migrator PGPASSWORD=ci_migrator_only psql -v ON_ERROR_STOP=1 -1 -f "$f"
+          done
+          test "$(psql -tAc 'SELECT max(version) FROM isp.schema_version')" = "39"
+          psql -v ON_ERROR_STOP=1 -tAc "SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='isp' AND c.relname IN ('mpesa_stk_requests','mpesa_simulated_fulfilments') AND c.relrowsecurity AND c.relforcerowsecurity" | grep -qx 2
+          psql -v ON_ERROR_STOP=1 -tAc "SELECT count(*) FROM pg_trigger WHERE tgrelid='isp.mpesa_simulated_fulfilments'::regclass AND tgname='simulated_stk_guard' AND tgenabled='O'" | grep -qx 1
+
       - name: Migrations are idempotent
         run: ./target/debug/isp-migrate | tee second-run.log && ! grep -q pending second-run.log
 
