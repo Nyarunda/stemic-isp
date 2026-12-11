@@ -605,7 +605,9 @@ pub async fn pay(
             "payment must be a whole shilling amount".into(),
         ));
     }
-    let hint = &row.0[row.0.len() - 4..];
+    let hint = row.0.get(row.0.len().saturating_sub(4)..)
+        .filter(|hint| hint.len() == 4 && hint.bytes().all(|b| b.is_ascii_digit()))
+        .ok_or_else(|| ApiError::Internal("invalid stored phone".into()))?;
     let inserted = sqlx::query_as::<_, StkView>(&format!(
         "INSERT INTO isp.mpesa_stk_requests (tenant_id,order_id,amount_minor,phone_hint,shortcode,idempotency_key)
          VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT DO NOTHING RETURNING {STK_FIELDS}"))
@@ -691,6 +693,22 @@ pub async fn list_stk(
     .await?;
     tx.commit().await?;
     Ok(Json(rows))
+}
+
+/// Bounded expiry sweep; never sends or retries payment requests.
+pub async fn expire_stk(pool: &sqlx::PgPool) -> ApiResult<()> {
+    let mut tx = db::begin_scoped(pool, &system(None)).await?;
+    sqlx::query(
+        "WITH due AS (
+            SELECT tenant_id,id FROM isp.mpesa_stk_requests
+            WHERE state IN ('created','sent') AND expires_at <= now()
+            ORDER BY expires_at,tenant_id,id LIMIT 200 FOR UPDATE SKIP LOCKED
+         )
+         UPDATE isp.mpesa_stk_requests s SET state='expired',updated_at=now()
+         FROM due WHERE (s.tenant_id,s.id)=(due.tenant_id,due.id)"
+    ).execute(&mut *tx).await?;
+    tx.commit().await?;
+    Ok(())
 }
 
 #[cfg(test)]
