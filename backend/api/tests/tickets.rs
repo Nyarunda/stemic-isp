@@ -316,3 +316,153 @@ async fn lifecycle_and_validation() {
         .iter()
         .any(|e| e["kind"] == "reopened"));
 }
+
+#[tokio::test]
+async fn ticket_audit_records_exclude_message_bodies_and_phone_numbers() {
+    let Some(app) = common::setup().await else {
+        return;
+    };
+    let (tenant, owner, mut payload) = fixture(&app).await;
+    let (_, technician) = member(&app, &owner, "technician").await;
+    let me = app.get("/api/auth/me", &owner).await;
+    let actor: uuid::Uuid = me.body["user_id"].as_str().unwrap().parse().unwrap();
+    let initial = "audit-initial-secret 0712345678";
+    let public = "audit-public-secret 0723456789";
+    let private = "audit-private-secret 0734567890";
+    payload["message"] = json!(initial);
+    let created = app.post("/api/tickets", Some(&owner), payload).await;
+    assert_eq!(created.status, StatusCode::CREATED, "{:?}", created.body);
+    let id = created.body["id"].as_str().unwrap();
+    let path = format!("/api/tickets/{id}");
+    for (visibility, body) in [("public", public), ("internal", private)] {
+        let reply = app
+            .post(
+                &format!("{path}/messages"),
+                Some(&owner),
+                json!({"visibility":visibility,"body":body}),
+            )
+            .await;
+        assert_eq!(reply.status, StatusCode::CREATED, "{:?}", reply.body);
+    }
+    let updated = app
+        .call(
+            Method::PATCH,
+            &path,
+            Some(&owner),
+            Some(json!({"revision":3,"status":"in_progress"})),
+        )
+        .await;
+    assert_eq!(updated.status, StatusCode::OK, "{:?}", updated.body);
+    let assigned = app
+        .post(
+            &format!("{path}/assign"),
+            Some(&owner),
+            json!({"revision":4,"assignee_user_id":technician}),
+        )
+        .await;
+    assert_eq!(assigned.status, StatusCode::OK, "{:?}", assigned.body);
+    let mut tx = isp_api::db::begin_scoped(
+        &app.app_pool,
+        &isp_api::db::Scope {
+            tenant_id: Some(tenant),
+            user_id: Some(actor),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    let records: Vec<serde_json::Value> = sqlx::query_scalar(
+        "SELECT to_jsonb(a) FROM isp.audit_log a WHERE tenant_id=$1 AND target_type='ticket' AND target_id=$2",
+    )
+    .bind(tenant)
+    .bind(id)
+    .fetch_all(&mut *tx)
+    .await
+    .unwrap();
+    assert_eq!(records.len(), 5);
+    for action in [
+        "ticket.created",
+        "ticket.replied",
+        "ticket.note_added",
+        "ticket.status_changed",
+        "ticket.assigned",
+    ] {
+        let matching: Vec<_> = records.iter().filter(|r| r["action"] == action).collect();
+        assert_eq!(matching.len(), 1, "{action}");
+        assert_eq!(matching[0]["actor_user_id"], json!(actor));
+        assert_eq!(matching[0]["tenant_id"], json!(tenant));
+        assert_eq!(matching[0]["outcome"], "success");
+    }
+    let serialized = json!(records).to_string();
+    for secret in [
+        "audit-initial-secret",
+        "audit-public-secret",
+        "audit-private-secret",
+        "0712345678",
+        "0723456789",
+        "0734567890",
+        "+254712345678",
+        "+254723456789",
+        "+254734567890",
+    ] {
+        assert!(!serialized.contains(secret), "audit leaked {secret}");
+    }
+    tx.rollback().await.unwrap();
+}
+
+#[tokio::test]
+async fn ticket_message_cap_counts_public_and_internal_messages() {
+    let Some(app) = common::setup().await else {
+        return;
+    };
+    let (tenant, owner, payload) = fixture(&app).await;
+    let me = app.get("/api/auth/me", &owner).await;
+    let actor: uuid::Uuid = me.body["user_id"].as_str().unwrap().parse().unwrap();
+    let created = app.post("/api/tickets", Some(&owner), payload).await;
+    assert_eq!(created.status, StatusCode::CREATED, "{:?}", created.body);
+    let id: uuid::Uuid = created.body["id"].as_str().unwrap().parse().unwrap();
+    let path = format!("/api/tickets/{id}");
+    let mut tx = isp_api::db::begin_scoped(
+        &app.app_pool,
+        &isp_api::db::Scope {
+            tenant_id: Some(tenant),
+            user_id: Some(actor),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    // Initial message plus 498 fixture messages leaves exactly one slot.
+    sqlx::query("INSERT INTO isp.ticket_messages(tenant_id,ticket_id,author_kind,author_user_id,visibility,body) SELECT $1,$2,'staff',$3,CASE WHEN n%2=0 THEN 'internal' ELSE 'public' END,'fixture message' FROM generate_series(1,498) n")
+        .bind(tenant)
+        .bind(id)
+        .bind(actor)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    let last = app
+        .post(
+            &format!("{path}/messages"),
+            Some(&owner),
+            json!({"visibility":"internal","body":"last allowed message"}),
+        )
+        .await;
+    assert_eq!(last.status, StatusCode::CREATED, "{:?}", last.body);
+    let before = app.get(&path, &owner).await;
+    assert_eq!(before.status, StatusCode::OK);
+    assert_eq!(before.body["messages"].as_array().unwrap().len(), 500);
+    for visibility in ["public", "internal"] {
+        let denied = app
+            .post(
+                &format!("{path}/messages"),
+                Some(&owner),
+                json!({"visibility":visibility,"body":"must not persist"}),
+            )
+            .await;
+        assert_eq!(denied.status, StatusCode::CONFLICT, "{:?}", denied.body);
+    }
+    let after = app.get(&path, &owner).await;
+    assert_eq!(after.status, StatusCode::OK);
+    assert_eq!(after.body, before.body);
+}
