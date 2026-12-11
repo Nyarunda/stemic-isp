@@ -25,17 +25,18 @@ const supportViews = computed(() =>
 )
 const tenantNames = computed(() => Object.fromEntries(rows.value.map(t => [t.id, t.display_name])))
 
-function awaitingOwner(t: TenantSummary) { return t.status === 'pending_owner' || (t.status === 'active' && t.members === 0) }
+// The summary has no active-owner count. The recovery API decides eligibility.
+function canAttemptRecovery(t: TenantSummary) { return t.status === 'pending_owner' || t.status === 'active' }
 function actions(t: TenantSummary): Action[] {
   const result: Action[] = []
   if (supportViews.value) result.push({ key: 'support', label: 'Support view' })
-  if (canManage.value && awaitingOwner(t)) result.push({ key: 'recover', label: 'Recover owner' })
+  if (canManage.value && canAttemptRecovery(t)) result.push({ key: 'recover', label: 'Recover owner' })
   return result
 }
 function rowAction(t: TenantSummary, key: string) {
   if (busy.value) return
   if (key === 'support' && supportViews.value) void router.push('/platform/tenants/' + t.id)
-  if (key === 'recover' && canManage.value && awaitingOwner(t)) {
+  if (key === 'recover' && canManage.value && canAttemptRecovery(t)) {
     error.value = ''; issued.value = null; showForm.value = false
     Object.assign(recovery, { email: '', display_name: '' }); recoverId.value = t.id
   }
