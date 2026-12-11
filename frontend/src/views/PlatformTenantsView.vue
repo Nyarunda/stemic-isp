@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { useRouter } from 'vue-router'
+import RowActions, { type Action } from '../components/RowActions.vue'
 import AppDialog from '../components/AppDialog.vue'
 import { notify } from '../ui'
 import { computed, onMounted, reactive, ref } from 'vue'
@@ -7,6 +9,7 @@ import InvitationList from '../components/InvitationList.vue'
 import InvitationDelivery from '../components/InvitationDelivery.vue'
 import { canPlatform } from '../session'
 
+const router = useRouter()
 const rows = ref<TenantSummary[]>([])
 const error = ref('')
 const showForm = ref(false)
@@ -22,6 +25,22 @@ const supportViews = computed(() =>
 )
 const tenantNames = computed(() => Object.fromEntries(rows.value.map(t => [t.id, t.display_name])))
 
+function awaitingOwner(t: TenantSummary) { return t.status === 'pending_owner' || (t.status === 'active' && t.members === 0) }
+function actions(t: TenantSummary): Action[] {
+  const result: Action[] = []
+  if (supportViews.value) result.push({ key: 'support', label: 'Support view' })
+  if (canManage.value && awaitingOwner(t)) result.push({ key: 'recover', label: 'Recover owner' })
+  return result
+}
+function rowAction(t: TenantSummary, key: string) {
+  if (busy.value) return
+  if (key === 'support' && supportViews.value) void router.push('/platform/tenants/' + t.id)
+  if (key === 'recover' && canManage.value && awaitingOwner(t)) {
+    error.value = ''; issued.value = null; showForm.value = false
+    Object.assign(recovery, { email: '', display_name: '' }); recoverId.value = t.id
+  }
+}
+function closeDialog() { if (busy.value) return; showForm.value = false; issued.value = null; recoverId.value = ''; error.value = '' }
 async function load() {
   try {
     rows.value = await api<TenantSummary[]>('GET', '/platform/tenants')
@@ -54,6 +73,7 @@ async function recover() {
   try {
     issued.value = await api<IssuedInvitation>('POST', '/platform/tenants/' + recoverId.value + '/owner-invitation', { ...recovery })
     recoverId.value = ''
+    notify('success','invited')
     Object.assign(recovery, { email: '', display_name: '' })
     revision.value++
     await load()
@@ -74,12 +94,12 @@ onMounted(load)
         <h1>ISP organisations</h1>
         <p class="muted">Platform administration. Every action here is audited as Stemic support.</p>
       </div>
-      <button v-if="canManage" class="btn" type="button" @click="showForm = true; issued = null">New ISP</button>
+      <button v-if="canManage" class="btn" type="button" @click="showForm = true; issued = null; recoverId = ''; error = ''">New ISP</button>
     </div>
     <p v-if="error" class="error-text" role="alert">{{ error }}</p>
-    <AppDialog v-if="showForm || issued" :title="issued ? 'Invitation details' : 'New ISP'" :busy="busy" @close="showForm = false; issued = null">
-    <InvitationDelivery v-if="issued" :issued="issued" @dismiss="issued = null; showForm = false" />
-    <form v-else class="card" @submit.prevent="create">
+    <AppDialog v-if="showForm || issued || recoverId" :title="issued ? 'Invitation details' : recoverId ? 'Recover owner invitation' : 'New ISP'" :busy="busy" @close="closeDialog">
+    <InvitationDelivery v-if="issued" :issued="issued" @dismiss="closeDialog" />
+    <form v-else-if="showForm" class="card" @submit.prevent="create">
       <p v-if="error" class="error-text" role="alert">{{ error }}</p>
       <p class="card-content description">Creates the organisation and invites its first owner. Access begins only after the recipient accepts.</p>
       <div class="card-content form-grid">
@@ -90,17 +110,18 @@ onMounted(load)
         <button class="btn" type="submit" :disabled="busy">Create and invite owner</button>
       </div>
     </form>
-    </AppDialog>
-    <form v-if="recoverId" class="card" @submit.prevent="recover">
-      <div class="card-header"><h2>Recover owner invitation</h2><p class="description">For an ISP with no active owner. Revoke any previous pending owner invitation first, or use Resend to keep its recipient.</p></div>
+    <form v-else-if="recoverId" class="card" @submit.prevent="recover">
+      <p class="card-content description">Recover owner for {{ tenantNames[recoverId] }}. Revoke any previous pending owner invitation first, or use Resend to keep its recipient.</p>
+      <p v-if="error" class="error-text" role="alert">{{ error }}</p>
       <div class="card-content form-grid">
         <div class="field"><label for="recover-name">Owner name</label><input id="recover-name" v-model="recovery.display_name" class="input" required /></div>
         <div class="field"><label for="recover-email">Owner email</label><input id="recover-email" v-model="recovery.email" class="input" type="email" required /></div>
         <button class="btn" type="submit" :disabled="busy">Send replacement invitation</button>
-        <button class="btn btn-outline" type="button" @click="recoverId = ''">Cancel</button>
+        <button class="btn btn-outline" type="button"  :disabled="busy" @click="closeDialog">Cancel</button>
       </div>
     </form>
-    <InvitationList v-if="canManage" path="/platform/tenant-invitations" :revision="revision" :tenant-names="tenantNames" @issued="issued = $event" @changed="load" />
+    </AppDialog>
+    <InvitationList v-if="canManage" path="/platform/tenant-invitations" :revision="revision" :tenant-names="tenantNames" @changed="load" />
     <div class="card card-flush">
       <div class="table-wrap">
         <table>
@@ -112,8 +133,7 @@ onMounted(load)
               <td class="num">{{ t.members }}</td>
               <td class="muted">{{ formatTime(t.created_at) }}</td>
               <td class="actions">
-                <RouterLink v-if="supportViews" :to="`/platform/tenants/${t.id}`" class="btn btn-outline btn-sm">Support view</RouterLink>
-                <button v-if="canManage && (t.status === 'pending_owner' || t.status === 'active')" type="button" class="btn btn-outline btn-sm" @click="recoverId = t.id">Recover owner</button>
+                <RowActions :actions="actions(t)" :label="'Actions for ' + t.display_name" :disabled="busy" @select="rowAction(t, $event)" />
               </td>
             </tr>
           </tbody>
