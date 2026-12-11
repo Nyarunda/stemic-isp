@@ -550,7 +550,7 @@ impl DarajaTransport for HttpTransport {
                 "PartyB": request.shortcode,
                 "PhoneNumber": request.phone,
                 "CallBackURL": callback,
-                "AccountReference": "STEMIC",
+                "AccountReference": &request.request_id.simple().to_string()[..12],
                 "TransactionDesc": "Internet payment"
             });
             let token = self.access_token(request.tenant_id, "sandbox").await?;
