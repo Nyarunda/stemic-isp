@@ -241,6 +241,8 @@ pub async fn create(
     if !customer {
         return Err(ApiError::NotFound);
     }
+    // Keep the counter row locked through the open-ticket count and insert.
+    // Concurrent creates in this tenant cannot both pass the customer cap.
     let number: i64 = sqlx::query_scalar("SELECT isp.next_ticket_number()")
         .fetch_one(&mut *tx)
         .await?;
