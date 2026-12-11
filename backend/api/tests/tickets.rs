@@ -486,7 +486,9 @@ async fn list_filters_sort_summary_and_internal_search() {
     assert_eq!(router.status, StatusCode::CREATED, "{:?}", router.body);
     payload["router_id"] = router.body["id"].clone();
     payload["priority"] = json!("urgent");
-    let first = app.post("/api/tickets", Some(&owner), payload.clone()).await;
+    let first = app
+        .post("/api/tickets", Some(&owner), payload.clone())
+        .await;
     assert_eq!(first.status, StatusCode::CREATED, "{:?}", first.body);
     let first_id = first.body["id"].as_str().unwrap();
     let path = format!("/api/tickets/{first_id}");
@@ -539,31 +541,52 @@ async fn list_filters_sort_summary_and_internal_search() {
         ("status=open".to_owned(), second_id),
         ("priority=urgent".to_owned(), first_id),
         ("priority=low".to_owned(), second_id),
-        (format!("category={}", category.as_str().unwrap()), second_id),
+        (
+            format!("category={}", category.as_str().unwrap()),
+            second_id,
+        ),
         ("assignee=me".to_owned(), first_id),
         ("assignee=unassigned".to_owned(), second_id),
         (format!("assignee={actor}"), first_id),
-        (format!("customer_id={}", payload["customer_id"].as_str().unwrap()), first_id),
-        (format!("router_id={}", router.body["id"].as_str().unwrap()), first_id),
+        (
+            format!("customer_id={}", payload["customer_id"].as_str().unwrap()),
+            first_id,
+        ),
+        (
+            format!("router_id={}", router.body["id"].as_str().unwrap()),
+            first_id,
+        ),
     ] {
         let reply = app.get(&format!("/api/tickets?{query}"), &owner).await;
         assert_eq!(reply.status, StatusCode::OK, "{query}");
         assert_eq!(reply.body["total"], 1, "{query}");
         assert_eq!(reply.body["items"][0]["id"], expected, "{query}");
     }
-    for (query, expected) in [("source=staff", 2), ("source=portal", 0), ("source=system", 0), ("status=closed", 0), ("overdue=false", 2)] {
+    for (query, expected) in [
+        ("source=staff", 2),
+        ("source=portal", 0),
+        ("source=system", 0),
+        ("status=closed", 0),
+        ("overdue=false", 2),
+    ] {
         let reply = app.get(&format!("/api/tickets?{query}"), &owner).await;
         assert_eq!(reply.status, StatusCode::OK, "{query}");
         assert_eq!(reply.body["total"], expected, "{query}");
     }
-    for (sort, expected) in [("created", second_id), ("updated", first_id), ("priority", first_id)] {
+    for (sort, expected) in [
+        ("created", second_id),
+        ("updated", first_id),
+        ("priority", first_id),
+    ] {
         let reply = app.get(&format!("/api/tickets?sort={sort}"), &owner).await;
         assert_eq!(reply.status, StatusCode::OK);
         assert_eq!(reply.body["items"][0]["id"], expected, "{sort}");
     }
     for query in ["overdue=true", "sort=due", "sort=invalid"] {
         assert_eq!(
-            app.get(&format!("/api/tickets?{query}"), &owner).await.status,
+            app.get(&format!("/api/tickets?{query}"), &owner)
+                .await
+                .status,
             StatusCode::BAD_REQUEST
         );
     }
@@ -586,7 +609,10 @@ async fn list_filters_sort_summary_and_internal_search() {
     }
     let detail = app.get(&path, &viewer).await;
     assert_eq!(detail.status, StatusCode::OK);
-    assert!(!detail.body.to_string().contains("unsearchable-private-marker"));
+    assert!(!detail
+        .body
+        .to_string()
+        .contains("unsearchable-private-marker"));
     assert!(!detail.body.to_string().contains("note_added"));
 }
 
@@ -599,7 +625,9 @@ async fn reopening_real_closed_timestamps_inside_and_outside_window() {
     let me = app.get("/api/auth/me", &owner).await;
     let actor: uuid::Uuid = me.body["user_id"].as_str().unwrap().parse().unwrap();
     for (age, expected) in [(29_i32, StatusCode::OK), (31_i32, StatusCode::BAD_REQUEST)] {
-        let created = app.post("/api/tickets", Some(&owner), payload.clone()).await;
+        let created = app
+            .post("/api/tickets", Some(&owner), payload.clone())
+            .await;
         assert_eq!(created.status, StatusCode::CREATED);
         let id: uuid::Uuid = created.body["id"].as_str().unwrap().parse().unwrap();
         let path = format!("/api/tickets/{id}");
@@ -661,10 +689,24 @@ async fn authorization_matrix_every_role_and_operation() {
     let categories = app.get("/api/tickets/categories", &owner).await;
     let alternate: uuid::Uuid = categories.body[1]["id"].as_str().unwrap().parse().unwrap();
     let category: uuid::Uuid = payload["category_id"].as_str().unwrap().parse().unwrap();
-    for role in ["owner", "admin", "support", "technician", "finance", "viewer"] {
+    for role in [
+        "owner",
+        "admin",
+        "support",
+        "technician",
+        "finance",
+        "viewer",
+    ] {
         let (cookie, user) = if role == "owner" {
             let me = app.get("/api/auth/me", &owner).await;
-            (owner.clone(), me.body["user_id"].as_str().unwrap().parse::<uuid::Uuid>().unwrap())
+            (
+                owner.clone(),
+                me.body["user_id"]
+                    .as_str()
+                    .unwrap()
+                    .parse::<uuid::Uuid>()
+                    .unwrap(),
+            )
         } else {
             member(&app, &owner, role).await
         };
@@ -683,12 +725,26 @@ async fn authorization_matrix_every_role_and_operation() {
         let mut input = payload.clone();
         input["customer_id"] = customer.body["id"].clone();
         let attempted = app.post("/api/tickets", Some(&cookie), input.clone()).await;
-        assert_eq!(attempted.status, if manage { StatusCode::CREATED } else { StatusCode::FORBIDDEN }, "{role} create");
+        assert_eq!(
+            attempted.status,
+            if manage {
+                StatusCode::CREATED
+            } else {
+                StatusCode::FORBIDDEN
+            },
+            "{role} create"
+        );
         let created = app.post("/api/tickets", Some(&owner), input).await;
         assert_eq!(created.status, StatusCode::CREATED);
         let id: uuid::Uuid = created.body["id"].as_str().unwrap().parse().unwrap();
         let path = format!("/api/tickets/{id}");
-        let assigned = app.post(&format!("{path}/assign"), Some(&owner), json!({"revision":1,"assignee_user_id":user})).await;
+        let assigned = app
+            .post(
+                &format!("{path}/assign"),
+                Some(&owner),
+                json!({"revision":1,"assignee_user_id":user}),
+            )
+            .await;
         assert_eq!(assigned.status, StatusCode::OK);
         let scope = isp_api::db::Scope {
             tenant_id: Some(tenant),
@@ -715,9 +771,25 @@ async fn authorization_matrix_every_role_and_operation() {
         assert_eq!(app.get(&path, &cookie).await.status, StatusCode::OK);
         let mut revision = 2;
         for visibility in ["public", "internal"] {
-            let result = app.post(&format!("{path}/messages"), Some(&cookie), json!({"visibility":visibility,"body":"matrix reply"})).await;
-            assert_eq!(result.status, if write { StatusCode::CREATED } else { StatusCode::FORBIDDEN }, "{role} {visibility}");
-            if write { revision += 1; }
+            let result = app
+                .post(
+                    &format!("{path}/messages"),
+                    Some(&cookie),
+                    json!({"visibility":visibility,"body":"matrix reply"}),
+                )
+                .await;
+            assert_eq!(
+                result.status,
+                if write {
+                    StatusCode::CREATED
+                } else {
+                    StatusCode::FORBIDDEN
+                },
+                "{role} {visibility}"
+            );
+            if write {
+                revision += 1;
+            }
         }
         for (field, value, allowed) in [
             ("status", json!("in_progress"), write),
@@ -726,13 +798,47 @@ async fn authorization_matrix_every_role_and_operation() {
         ] {
             let mut body = json!({"revision":revision});
             body[field] = value;
-            let result = app.call(Method::PATCH, &path, Some(&cookie), Some(body)).await;
-            assert_eq!(result.status, if allowed { StatusCode::OK } else { StatusCode::FORBIDDEN }, "{role} {field}");
-            if allowed { revision += 1; }
+            let result = app
+                .call(Method::PATCH, &path, Some(&cookie), Some(body))
+                .await;
+            assert_eq!(
+                result.status,
+                if allowed {
+                    StatusCode::OK
+                } else {
+                    StatusCode::FORBIDDEN
+                },
+                "{role} {field}"
+            );
+            if allowed {
+                revision += 1;
+            }
         }
-        let assign = app.post(&format!("{path}/assign"), Some(&cookie), json!({"revision":revision,"assignee_user_id":null})).await;
-        assert_eq!(assign.status, if manage { StatusCode::OK } else { StatusCode::FORBIDDEN }, "{role} assign");
+        let assign = app
+            .post(
+                &format!("{path}/assign"),
+                Some(&cookie),
+                json!({"revision":revision,"assignee_user_id":null}),
+            )
+            .await;
+        assert_eq!(
+            assign.status,
+            if manage {
+                StatusCode::OK
+            } else {
+                StatusCode::FORBIDDEN
+            },
+            "{role} assign"
+        );
         let setting = app.call(Method::PUT, "/api/tickets/categories", Some(&cookie), Some(json!({"name":format!("Matrix {role}"),"active":true,"default_priority":"normal","sort_order":10}))).await;
-        assert_eq!(setting.status, if settings { StatusCode::OK } else { StatusCode::FORBIDDEN }, "{role} settings");
+        assert_eq!(
+            setting.status,
+            if settings {
+                StatusCode::OK
+            } else {
+                StatusCode::FORBIDDEN
+            },
+            "{role} settings"
+        );
     }
 }
