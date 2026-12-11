@@ -585,6 +585,12 @@ pub async fn pay(
         tx.commit().await?;
         return Ok(Json(existing));
     }
+    let simulated: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM isp.mpesa_simulated_fulfilments WHERE tenant_id=$1 AND order_id=$2)")
+        .bind(tenant_id).bind(order_id).fetch_one(&mut *tx).await?;
+    if simulated {
+        return Err(ApiError::Conflict("test payment already confirmed".into()));
+    }
     // Never resend an ambiguous created request. Expiry is not proof of failure.
     let (order_count, phone_count): (i64, i64) = sqlx::query_as(
         "SELECT count(*) FILTER (WHERE s.order_id=$2), count(*)
@@ -668,10 +674,13 @@ pub async fn stk_status(
     let tenant_id = resolve(&state, &meta, &slug).await?;
     let mut tx = db::begin_scoped(&state.pool, &system(Some(tenant_id))).await?;
     fetch_order(&mut tx, tenant_id, order_id).await?;
-    let view = sqlx::query_as::<_, StkView>(&format!(
-        "SELECT {STK_FIELDS} FROM isp.mpesa_stk_requests WHERE tenant_id=$1 AND order_id=$2
-         ORDER BY created_at DESC,id DESC LIMIT 1"
-    ))
+    let view = sqlx::query_as::<_, StkView>(
+        "SELECT s.id,s.order_id,CASE WHEN f.id IS NOT NULL THEN 'simulated_paid' ELSE s.state END AS state,
+                s.amount_minor,s.phone_hint FROM isp.mpesa_stk_requests s
+         LEFT JOIN isp.mpesa_simulated_fulfilments f ON (f.tenant_id,f.request_id)=(s.tenant_id,s.id)
+         WHERE s.tenant_id=$1 AND s.order_id=$2
+         ORDER BY (f.id IS NOT NULL) DESC,s.created_at DESC,s.id DESC LIMIT 1"
+    )
     .bind(tenant_id)
     .bind(order_id)
     .fetch_optional(&mut *tx)
@@ -686,10 +695,12 @@ pub async fn list_stk(
 ) -> ApiResult<Json<Vec<StkView>>> {
     let tenant = ctx.require_tenant(Permission::BillingRead)?;
     let mut tx = db::begin_scoped(&state.pool, &ctx.tenant_scope(tenant)).await?;
-    let rows = sqlx::query_as::<_, StkView>(&format!(
-        "SELECT {STK_FIELDS} FROM isp.mpesa_stk_requests WHERE tenant_id=$1
-         ORDER BY created_at DESC,id DESC LIMIT 100"
-    ))
+    let rows = sqlx::query_as::<_, StkView>(
+        "SELECT s.id,s.order_id,CASE WHEN f.id IS NOT NULL THEN 'simulated_paid' ELSE s.state END AS state,
+                s.amount_minor,s.phone_hint FROM isp.mpesa_stk_requests s
+         LEFT JOIN isp.mpesa_simulated_fulfilments f ON (f.tenant_id,f.request_id)=(s.tenant_id,s.id)
+         WHERE s.tenant_id=$1 ORDER BY s.created_at DESC,s.id DESC LIMIT 100"
+    )
     .bind(tenant.tenant_id)
     .fetch_all(&mut *tx)
     .await?;
