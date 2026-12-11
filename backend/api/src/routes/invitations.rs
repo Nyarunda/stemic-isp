@@ -76,7 +76,7 @@ fn delivery_configured(state: &AppState) -> ApiResult<()> {
     {
         Ok(())
     } else {
-        Err(ApiError::Unavailable)
+        Err(ApiError::InvitationDeliveryNotConfigured)
     }
 }
 

@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import AppDialog from '../components/AppDialog.vue'
+import { notify } from '../ui'
 import { computed, onMounted, reactive, ref } from 'vue'
 import { api, ApiError, formatTime, type TenantSummary, type IssuedInvitation } from '../api'
 import InvitationList from '../components/InvitationList.vue'
@@ -35,6 +37,7 @@ async function create() {
     issued.value = await api<IssuedInvitation>('POST', '/platform/tenant-invitations', { ...form })
     Object.assign(form, { slug: '', display_name: '', owner_email: '', owner_name: '' })
     showForm.value = false
+    notify('success','invited')
     revision.value++
     await load()
   } catch (e) {
@@ -71,11 +74,14 @@ onMounted(load)
         <h1>ISP organisations</h1>
         <p class="muted">Platform administration. Every action here is audited as Stemic support.</p>
       </div>
-      <button v-if="canManage" class="btn" type="button" @click="showForm = !showForm">{{ showForm ? 'Cancel' : 'New ISP' }}</button>
+      <button v-if="canManage" class="btn" type="button" @click="showForm = true; issued = null">New ISP</button>
     </div>
     <p v-if="error" class="error-text" role="alert">{{ error }}</p>
-    <form v-if="showForm" class="card" @submit.prevent="create">
-      <div class="card-header"><h2>New ISP</h2><p class="description">Creates the organisation and invites its first owner. Access begins only after the recipient accepts.</p></div>
+    <AppDialog v-if="showForm || issued" :title="issued ? 'Invitation details' : 'New ISP'" :busy="busy" @close="showForm = false; issued = null">
+    <InvitationDelivery v-if="issued" :issued="issued" @dismiss="issued = null; showForm = false" />
+    <form v-else class="card" @submit.prevent="create">
+      <p v-if="error" class="error-text" role="alert">{{ error }}</p>
+      <p class="card-content description">Creates the organisation and invites its first owner. Access begins only after the recipient accepts.</p>
       <div class="card-content form-grid">
         <div class="field"><label for="dn">ISP name</label><input id="dn" v-model="form.display_name" class="input" required /></div>
         <div class="field"><label for="sl">Slug</label><input id="sl" v-model="form.slug" class="input mono" placeholder="oxywifi" required /></div>
@@ -84,6 +90,7 @@ onMounted(load)
         <button class="btn" type="submit" :disabled="busy">Create and invite owner</button>
       </div>
     </form>
+    </AppDialog>
     <form v-if="recoverId" class="card" @submit.prevent="recover">
       <div class="card-header"><h2>Recover owner invitation</h2><p class="description">For an ISP with no active owner. Revoke any previous pending owner invitation first, or use Resend to keep its recipient.</p></div>
       <div class="card-content form-grid">
@@ -93,7 +100,6 @@ onMounted(load)
         <button class="btn btn-outline" type="button" @click="recoverId = ''">Cancel</button>
       </div>
     </form>
-    <InvitationDelivery v-if="issued" :issued="issued" @dismiss="issued = null" />
     <InvitationList v-if="canManage" path="/platform/tenant-invitations" :revision="revision" :tenant-names="tenantNames" @issued="issued = $event" @changed="load" />
     <div class="card card-flush">
       <div class="table-wrap">

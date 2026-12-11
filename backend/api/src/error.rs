@@ -35,6 +35,8 @@ pub enum ApiError {
     /// Overloaded (for example no database connection free in time); retry.
     #[error("the service is busy; try again shortly")]
     Unavailable,
+    #[error("Invitation delivery is not configured.")]
+    InvitationDeliveryNotConfigured,
     #[error("request origin not allowed")]
     BadOrigin,
     #[error("internal error")]
@@ -64,6 +66,10 @@ impl ApiError {
             ApiError::RateLimited => (StatusCode::TOO_MANY_REQUESTS, "rate_limited"),
             ApiError::BadOrigin => (StatusCode::FORBIDDEN, "bad_origin"),
             ApiError::Unavailable => (StatusCode::SERVICE_UNAVAILABLE, "unavailable"),
+            ApiError::InvitationDeliveryNotConfigured => (
+                StatusCode::SERVICE_UNAVAILABLE,
+                "invitation_delivery_not_configured",
+            ),
             ApiError::Internal(_) => (StatusCode::INTERNAL_SERVER_ERROR, "internal"),
         }
     }
@@ -143,6 +149,23 @@ mod tests {
         let response = ApiError::from(sqlx::Error::PoolTimedOut).into_response();
         assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
         assert_eq!(response.headers()[header::RETRY_AFTER], "1");
+    }
+
+    #[tokio::test]
+    async fn missing_invitation_delivery_is_distinct_from_pool_exhaustion() {
+        let response = ApiError::InvitationDeliveryNotConfigured.into_response();
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert!(!response.headers().contains_key(header::RETRY_AFTER));
+        let bytes = axum::body::to_bytes(response.into_body(), 1024)
+            .await
+            .unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(body["error"], "invitation_delivery_not_configured");
+        assert_eq!(body["message"], "Invitation delivery is not configured.");
+        let busy = ApiError::from(sqlx::Error::PoolTimedOut).into_response();
+        let bytes = axum::body::to_bytes(busy.into_body(), 1024).await.unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(body["error"], "unavailable");
     }
 
     #[test]

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import AppDialog from './AppDialog.vue'
 import { onMounted, onUnmounted, ref, watch } from 'vue'
 import { api, type Customer, type RouterInventory, type Subscription } from '../api'
 import { can, session } from '../session'
@@ -71,8 +72,8 @@ async function save() {
 }
 </script>
 <template>
+  <AppDialog title="New support ticket" :busy="busy" @close="emit('cancel')">
   <form class="card" aria-label="Create support ticket" @submit.prevent="save">
-    <div class="card-header"><h2>New support ticket</h2></div>
     <div class="card-content stack">
       <p v-if="error" class="error-text" role="alert">{{ error }}</p>
       <p v-if="lookupError" class="error-text" role="alert">{{ lookupError }}</p>
@@ -100,6 +101,7 @@ async function save() {
       <div class="actions"><button class="btn" :disabled="busy || !customer || !category || !subject.trim() || !message.trim()" type="submit">{{ busy ? 'Creating…' : 'Create ticket' }}</button><button class="btn btn-outline" type="button" :disabled="busy" @click="emit('cancel')">Cancel</button></div>
     </div>
   </form>
+  </AppDialog>
 </template>
 <style scoped>
 .stack { display:grid; gap:12px; }

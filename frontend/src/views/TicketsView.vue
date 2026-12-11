@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { notify } from '../ui'
 import { onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { api, formatTime, type Member, type RouterInventory } from '../api'
@@ -32,7 +33,7 @@ async function load() {
     const result = await api<TicketPage>('GET', '/tickets?' + params)
     if (request !== generation || tenant !== session.me?.active_tenant?.id) return
     rows.value = result.items; total.value = result.total
-  } catch (e) { if (request === generation) { rows.value = []; total.value = 0; error.value = e instanceof Error ? e.message : String(e) } }
+  } catch (e) { if (request === generation) { error.value = e instanceof Error ? e.message : String(e) } }
   finally { if (request === generation) loading.value = false }
 }
 async function metadata() {
@@ -60,7 +61,7 @@ watch(() => route.query.create, value => { if (value === '1' && can('tickets.man
 function clearFilters() { Object.assign(filters, { search:'', status:'', priority:'', category:'', assignee:'', customer_id:'', router_id:'', source:'', sort:'updated' }); void router.replace('/tickets') }
 function page(delta: number) { clearTimeout(timer); offset.value = Math.max(0, offset.value + delta * pageSize.value); void load() }
 function name(id: string | null) { return id ? members.value.find(m => m.user_id === id)?.display_name ?? id : 'Unassigned' }
-function created(ticket: Ticket) { showCreate.value = false; void router.push('/tickets/' + ticket.id) }
+function created(ticket: Ticket) { notify('success','created'); showCreate.value = false; void router.push('/tickets/' + ticket.id) }
 function cancelCreate() { showCreate.value = false; if (route.query.create) void router.replace({ query: { ...route.query, create: undefined } }) }
 watch(() => session.me?.active_tenant?.id, () => { generation++; metadataGeneration++; rows.value = []; categories.value = []; members.value = []; routers.value = []; summary.value = null; showCreate.value = false; clearFilters(); refresh() })
 onMounted(refresh)
@@ -70,7 +71,7 @@ onUnmounted(() => { generation++; metadataGeneration++; clearTimeout(timer) })
   <div v-if="can('tickets.read')" class="page">
     <div class="page-head"><div><h1>Support tickets</h1><p class="muted">Track customer issues and support activity.</p></div><div class="actions"><button class="btn btn-outline" type="button" @click="refresh">Refresh</button><button v-if="can('tickets.manage')" class="btn" type="button" @click="showCreate = true">New ticket</button></div></div>
     <p v-if="error" class="error-text" role="alert">{{ error }}</p>
-    <div v-if="summary" class="summary"><button v-for="status in statuses" :key="status" class="card metric" type="button" @click="filters.status = status"><span>{{ label(status) }}</span><strong>{{ summary.by_status[status] ?? 0 }}</strong></button></div>
+    <div v-if="summary" class="summary"><button v-for="status in statuses" :key="status" class="card metric" :aria-pressed="filters.status === status" type="button" @click="filters.status = filters.status === status ? '' : status"><span>{{ label(status) }}</span><strong>{{ summary.by_status[status] ?? 0 }}</strong></button></div>
     <TicketCreate v-if="showCreate && can('tickets.manage')" :customer-id="filters.customer_id || undefined" :categories="categories" @cancel="cancelCreate" @created="created" />
     <div class="card">
       <div class="card-header"><h2>Ticket queue</h2><span class="muted">{{ total }} tickets</span></div>
@@ -99,6 +100,7 @@ onUnmounted(() => { generation++; metadataGeneration++; clearTimeout(timer) })
 .actions { display:flex; flex-wrap:wrap; align-items:center; gap:8px; }
 .summary { display:grid; grid-template-columns:repeat(auto-fit,minmax(120px,1fr)); gap:12px; }
 .metric { text-align:left; padding:16px; border:0; cursor:pointer; font:inherit; }
+.metric[aria-pressed=true]{outline:2px solid var(--ring);background:var(--accent)}
 .metric strong { font-size:26px; }
 td { overflow-wrap:anywhere; }
 </style>
