@@ -40,10 +40,15 @@ pub enum Permission {
     VouchersVoid,
     VouchersVoidApprove,
     PaymentsVerify,
+    TicketsRead,
+    TicketsManage,
+    TicketsAssign,
+    TicketsInternal,
+    TicketsSettings,
 }
 
 impl Permission {
-    pub const ALL: [Permission; 28] = [
+    pub const ALL: [Permission; 33] = [
         Permission::TenantRead,
         Permission::TenantManage,
         Permission::UsersRead,
@@ -72,6 +77,11 @@ impl Permission {
         Permission::VouchersVoid,
         Permission::VouchersVoidApprove,
         Permission::PaymentsVerify,
+        Permission::TicketsRead,
+        Permission::TicketsManage,
+        Permission::TicketsAssign,
+        Permission::TicketsInternal,
+        Permission::TicketsSettings,
     ];
 
     pub const fn key(self) -> &'static str {
@@ -104,6 +114,11 @@ impl Permission {
             Permission::VouchersVoid => "vouchers.void",
             Permission::VouchersVoidApprove => "vouchers.void_approve",
             Permission::PaymentsVerify => "payments.verify",
+            Permission::TicketsRead => "tickets.read",
+            Permission::TicketsManage => "tickets.manage",
+            Permission::TicketsAssign => "tickets.assign",
+            Permission::TicketsInternal => "tickets.internal",
+            Permission::TicketsSettings => "tickets.settings",
         }
     }
 
@@ -111,14 +126,14 @@ impl Permission {
         Self::ALL.into_iter().find(|p| p.key() == key)
     }
 
-    const fn bit(self) -> u32 {
-        1 << (self as u32)
+    const fn bit(self) -> u64 {
+        1u64 << (self as u32)
     }
 }
 
 /// A compact set of permissions (one bit each): no allocation per request.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct PermissionSet(u32);
+pub struct PermissionSet(u64);
 
 impl PermissionSet {
     pub fn insert(&mut self, permission: Permission) {
@@ -264,6 +279,20 @@ mod tests {
         keys.dedup();
         assert_eq!(keys.len(), Permission::ALL.len());
         assert_eq!(Permission::from_key("nope.nope"), None);
+    }
+
+    #[test]
+    fn permission_bits_are_distinct_and_all_permissions_fit() {
+        assert!(Permission::ALL.len() < 64);
+        let mut bits = std::collections::HashSet::new();
+        for permission in Permission::ALL {
+            assert!(bits.insert(permission.bit()));
+        }
+        let set: PermissionSet = Permission::ALL.into_iter().collect();
+        assert_eq!(set.iter().count(), Permission::ALL.len());
+        for permission in Permission::ALL {
+            assert!(set.contains(permission));
+        }
     }
 
     #[test]
