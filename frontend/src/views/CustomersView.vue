@@ -171,7 +171,7 @@ onUnmounted(() => { generation++; clearTimeout(timer) })
       </div>
       <div class="table-wrap">
         <table>
-          <thead><tr><th>Customer</th><th>Account</th><th>Mobile</th><th>Status</th><th>Updated</th><th v-if="canManage || canBilling">Actions</th></tr></thead>
+          <thead><tr><th>Customer</th><th>Account</th><th>Mobile</th><th>Status</th><th>Updated</th><th v-if="canManage || canBilling || can('tickets.read')">Actions</th></tr></thead>
           <tbody>
             <tr v-for="row in rows" :key="row.id">
               <td><div class="cell-primary">{{ row.name }}</div><div class="cell-secondary">{{ row.site || 'No location' }}</div></td>
@@ -179,8 +179,10 @@ onUnmounted(() => { generation++; clearTimeout(timer) })
               <td class="mono">{{ row.phone ?? '—' }}</td>
               <td><span class="badge badge-outline">{{ row.erased_at ? 'Erased' : row.status }}</span></td>
               <td>{{ formatTime(row.updated_at) }}</td>
-              <td v-if="canManage || canBilling">
+              <td v-if="canManage || canBilling || can('tickets.read')">
                 <div class="actions">
+                  <RouterLink v-if="can('tickets.read')" class="btn btn-outline btn-sm" :to="{ path: '/tickets', query: { customer_id: row.id } }">Tickets</RouterLink>
+                  <RouterLink v-if="can('tickets.manage') && row.status !== 'closed'" class="btn btn-outline btn-sm" :to="{ path: '/tickets', query: { customer_id: row.id, create: '1' } }">New ticket</RouterLink>
                   <RouterLink v-if="canBilling" class="btn btn-outline btn-sm" :to="`/customers/${row.id}/billing`">Billing</RouterLink>
                   <template v-if="canManage && row.status !== 'closed'">
                     <button class="btn btn-outline btn-sm" type="button" :disabled="busy" @click="openForm('edit', row)">Edit</button>

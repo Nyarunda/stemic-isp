@@ -213,7 +213,11 @@ onUnmounted(() => { generation++ })
         <h1>{{ customer?.name ?? 'Customer' }} billing</h1>
         <p class="description">Account <span class="mono">{{ customer?.account_number ?? '' }}</span>. Money is in the wallet; invoices are paid from it automatically.</p>
       </div>
-      <RouterLink class="btn btn-outline" to="/customers">Back to customers</RouterLink>
+      <div class="actions">
+        <RouterLink v-if="can('tickets.read')" class="btn btn-outline" :to="{ path: '/tickets', query: { customer_id: customerId } }">Tickets</RouterLink>
+        <RouterLink v-if="customer && customer.status !== 'closed' && can('tickets.manage')" class="btn" :to="{ path: '/tickets', query: { customer_id: customerId, create: '1' } }">New ticket</RouterLink>
+        <RouterLink class="btn btn-outline" to="/customers">Back to customers</RouterLink>
+      </div>
     </div>
     <p v-if="notice" class="notice" role="status">{{ notice }}</p>
     <p v-if="error" class="error-text" role="alert">{{ error }}</p>
