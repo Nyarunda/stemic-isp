@@ -1030,6 +1030,40 @@ async fn process_one(state: &AppState, tenant_id: Uuid, receipt_id: Uuid) -> Api
     // Sandbox is a dry run: note which customer a real receipt would have gone
     // to, and never create a payment, a journal entry or a wallet credit.
     if row.environment == "sandbox" {
+        // Receipt is already locked. Match only an exact checkout-linked receipt
+        // or the unique stored account reference, with the same order price.
+        // Late receipts remain eligible even after the request has expired.
+        if row.verification == "verified" {
+            let matched: Option<(Uuid, Uuid)> = sqlx::query_as(
+                "SELECT s.id,s.order_id FROM isp.mpesa_stk_requests s
+                 JOIN isp.hotspot_orders o ON (o.tenant_id,o.id)=(s.tenant_id,s.order_id)
+                 WHERE s.tenant_id=$1 AND s.amount_minor=$3 AND s.shortcode=$4
+                   AND o.gross_minor=$3 AND o.status='pending'
+                   AND (s.receipt_id=$2 OR (s.receipt_id IS NULL AND s.account_reference=$5
+                     AND s.state IN ('created','sent','expired')))
+                   AND NOT EXISTS (SELECT 1 FROM isp.mpesa_simulated_fulfilments f
+                     WHERE f.tenant_id=s.tenant_id AND (f.order_id=s.order_id OR f.receipt_id=$2))
+                 ORDER BY (s.receipt_id IS NOT NULL) DESC,s.id LIMIT 1 FOR UPDATE OF s"
+            ).bind(tenant_id).bind(receipt_id).bind(row.amount_minor)
+                .bind(&row.shortcode).bind(&row.bill_ref).fetch_optional(&mut *tx).await?;
+            if let Some((request_id, order_id)) = matched {
+                sqlx::query("UPDATE isp.mpesa_stk_requests SET receipt_id=$3,state='answered',updated_at=now()
+                             WHERE tenant_id=$1 AND id=$2")
+                    .bind(tenant_id).bind(request_id).bind(receipt_id).execute(&mut *tx).await?;
+                let inserted = sqlx::query(
+                    "INSERT INTO isp.mpesa_simulated_fulfilments (tenant_id,order_id,request_id,receipt_id)
+                     VALUES ($1,$2,$3,$4) ON CONFLICT DO NOTHING")
+                    .bind(tenant_id).bind(order_id).bind(request_id).bind(receipt_id)
+                    .execute(&mut *tx).await?;
+                if inserted.rows_affected() == 1 {
+                    audit_event(&mut tx, "mpesa.stk.simulated", tenant_id, Actor::default(),
+                        receipt_id, json!({"order_id":order_id})).await?;
+                }
+                reschedule(&mut tx, tenant_id, receipt_id, 1440).await?;
+                tx.commit().await?;
+                return Ok(Step::Waiting);
+            }
+        }
         if paybill.as_deref() == Some(row.shortcode.as_str()) {
             if let Some(account) = row.bill_ref.as_deref().and_then(normalize_account_ref) {
                 if let Some(customer) = customer_by_account(&mut tx, tenant_id, &account).await? {
