@@ -125,6 +125,12 @@ async fn main() -> Result<(), Box<dyn Error>> {
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
             tick.tick().await;
+            if isp_api::routes::portal::expire_stk(&receipt_state.pool)
+                .await
+                .is_err()
+            {
+                tracing::warn!("STK expiry sweep failed");
+            }
             if let Err(error) = isp_api::mpesa_receipts::run_once(&receipt_state).await {
                 tracing::warn!(%error, "M-Pesa receipt pass failed");
             }

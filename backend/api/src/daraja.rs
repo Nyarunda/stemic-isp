@@ -30,7 +30,7 @@ use uuid::Uuid;
 use crate::db::{begin_scoped, Scope};
 use crate::mpesa_status::{
     contract as status_contract, BoxFuture, DarajaTransport, RegisterRequest, StatusRequest,
-    TransportError,
+    StkAccepted, StkRequest, TransportError,
 };
 use crate::routes::mpesa::secret_name;
 use crate::secrets_store;
@@ -53,7 +53,28 @@ pub mod contract {
 
     pub const OAUTH_PATH: &str = "/oauth/v1/generate?grant_type=client_credentials";
     pub const REGISTER_PATH: &str = "/mpesa/c2b/v1/registerurl";
+    pub const STK_PATH: &str = "/mpesa/stkpush/v1/processrequest";
     pub const STATUS_PATH: &str = "/mpesa/transactionstatus/v1/query";
+
+    /// UNVERIFIED response format. An accepted prompt is not a payment.
+    pub fn parse_stk_accepted(bytes: &[u8]) -> Result<StkAccepted, TransportError> {
+        let value: Value = serde_json::from_slice(bytes).map_err(|_| failed("stk_unreadable"))?;
+        if value["ResponseCode"].as_str() != Some("0") {
+            return Err(failed("stk_not_accepted"));
+        }
+        let id = value["CheckoutRequestID"]
+            .as_str()
+            .filter(|s| {
+                !s.is_empty()
+                    && s.len() <= 128
+                    && s.bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+            })
+            .ok_or_else(|| failed("stk_unreadable"))?;
+        Ok(StkAccepted {
+            checkout_request_id: id.to_owned(),
+        })
+    }
 
     /// Only the confirmation address is registered: this system has no
     /// validation endpoint, and a payment must never be stored before it is
@@ -152,6 +173,8 @@ struct Credentials {
 struct StoredCredentials {
     consumer_key: String,
     consumer_secret: String,
+    #[serde(default)]
+    passkey: String,
 }
 
 struct CachedToken {
@@ -442,6 +465,112 @@ impl DarajaTransport for HttpTransport {
                 &body,
             )
             .await
+        })
+    }
+
+    fn send_stk_push<'a>(
+        &'a self,
+        request: &'a StkRequest,
+    ) -> BoxFuture<'a, Result<StkAccepted, TransportError>> {
+        Box::pin(async move {
+            use base64::Engine as _;
+            // STK remains sandbox-only even if other contracts are enabled.
+            if request.environment != "sandbox" {
+                return Err(failed("production_not_enabled"));
+            }
+            let base = self.base_for("sandbox")?;
+            if request.amount_minor <= 0
+                || request.amount_minor % 100 != 0
+                || request.phone.len() != 12
+                || !request.phone.starts_with("254")
+                || !request.phone.bytes().all(|b| b.is_ascii_digit())
+                || !(5..=7).contains(&request.shortcode.len())
+                || !request.shortcode.bytes().all(|b| b.is_ascii_digit())
+            {
+                return Err(failed("invalid_stk_request"));
+            }
+            let mut tx = begin_scoped(
+                &self.pool,
+                &Scope {
+                    tenant_id: Some(request.tenant_id),
+                    system_worker: true,
+                    ..Scope::default()
+                },
+            )
+            .await
+            .map_err(|_| failed("database"))?;
+            let raw = secrets_store::get(
+                &mut tx,
+                &self.keyring,
+                request.tenant_id,
+                &secret_name("sandbox"),
+            )
+            .await
+            .map_err(|_| failed("database"))?;
+            tx.rollback().await.map_err(|_| failed("database"))?;
+            let stored: StoredCredentials = raw
+                .and_then(|b| serde_json::from_slice(&b).ok())
+                .ok_or_else(|| failed("no_credentials"))?;
+            if stored.passkey.is_empty() {
+                return Err(failed("no_passkey"));
+            }
+            let now = time::OffsetDateTime::now_utc()
+                .to_offset(time::UtcOffset::from_hms(3, 0, 0).map_err(|_| failed("clock"))?);
+            let timestamp = format!(
+                "{:04}{:02}{:02}{:02}{:02}{:02}",
+                now.year(),
+                u8::from(now.month()),
+                now.day(),
+                now.hour(),
+                now.minute(),
+                now.second()
+            );
+            let password = base64::engine::general_purpose::STANDARD.encode(format!(
+                "{}{}{}",
+                request.shortcode, stored.passkey, timestamp
+            ));
+            let callback = self
+                .fill_token(
+                    request.tenant_id,
+                    "sandbox",
+                    format!(
+                        "{}/api/public/pay-callbacks/{}/{{token}}/stk/{}",
+                        self.config.public_base, request.tenant_id, request.request_id
+                    ),
+                )
+                .await?;
+            // UNVERIFIED Daraja STK wire contract; no receipt authority.
+            let body = json!({
+                "BusinessShortCode": request.shortcode,
+                "Password": password,
+                "Timestamp": timestamp,
+                "TransactionType": "CustomerPayBillOnline",
+                "Amount": request.amount_minor / 100,
+                "PartyA": request.phone,
+                "PartyB": request.shortcode,
+                "PhoneNumber": request.phone,
+                "CallBackURL": callback,
+                "AccountReference": &request.request_id.simple().to_string()[..12],
+                "TransactionDesc": "Internet payment"
+            });
+            let token = self.access_token(request.tenant_id, "sandbox").await?;
+            let response = self
+                .client
+                .post(format!("{base}{}", contract::STK_PATH))
+                .bearer_auth(token)
+                .json(&body)
+                .send()
+                .await
+                .map_err(map_error)?;
+            let status = response.status();
+            let bytes = Self::read_capped(response).await?;
+            if status.as_u16() == 401 {
+                self.forget_token(request.tenant_id, "sandbox");
+            }
+            if !status.is_success() {
+                return Err(failed("stk_http_failure"));
+            }
+            contract::parse_stk_accepted(&bytes)
         })
     }
 

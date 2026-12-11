@@ -195,6 +195,7 @@ pub fn app(state: AppState) -> Router {
             "/mpesa/callbacks/{environment}/register",
             post(mpesa_callbacks::register_urls),
         )
+        .route("/mpesa/stk", get(portal::list_stk))
         .route("/mpesa/receipts", get(mpesa_receipt_routes::list_receipts))
         .route(
             "/mpesa/receipts/{id}",
@@ -260,6 +261,10 @@ pub fn app(state: AppState) -> Router {
         )
         .route("/public/portal/{slug}/orders", post(portal::create_order))
         .route("/public/portal/{slug}/orders/{id}", get(portal::get_order))
+        .route(
+            "/public/portal/{slug}/orders/{id}/pay",
+            post(portal::pay).get(portal::stk_status),
+        )
         .route(
             "/public/portal/{slug}/orders/{id}/mock-pay",
             post(portal::mock_pay),
@@ -330,6 +335,11 @@ pub fn app(state: AppState) -> Router {
         .route(
             "/api/public/pay-callbacks/{tenant_id}/{token}/confirmation",
             post(mpesa_callbacks::confirmation)
+                .layer(DefaultBodyLimit::max(crate::mpesa_c2b::MAX_BODY_BYTES)),
+        )
+        .route(
+            "/api/public/pay-callbacks/{tenant_id}/{token}/stk/{request_id}",
+            post(mpesa_callbacks::stk_result)
                 .layer(DefaultBodyLimit::max(crate::mpesa_c2b::MAX_BODY_BYTES)),
         )
         .route(

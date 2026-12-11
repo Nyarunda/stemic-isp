@@ -2052,3 +2052,284 @@ async fn a_status_question_is_asked_once_and_only_a_gated_complete_answer_verifi
     // Nothing was credited by any of this.
     assert_eq!(payments(&app, isp.tenant).await, 0);
 }
+
+// STK fixtures use the normal plan API and worker-scoped order inserts.
+// No payment transport, verification shortcut, or real entitlement is used.
+async fn stk_fixture(app: &TestApp, isp: &Isp) -> (Uuid, Uuid, String) {
+    let services = app
+        .call(
+            Method::PUT,
+            "/api/services",
+            Some(&isp.owner),
+            Some(json!({"pppoe_enabled":false,"hotspot_enabled":true})),
+        )
+        .await;
+    assert_eq!(services.status, StatusCode::OK, "{:?}", services.body);
+    let plan = app
+        .post(
+            "/api/plans",
+            Some(&isp.owner),
+            json!({
+                "kind":"hotspot","terms":{"name":"STK test pass","price_minor":10000,
+                "duration_minutes":60,"down_kbps":1000,"up_kbps":1000}
+            }),
+        )
+        .await;
+    assert_eq!(plan.status, StatusCode::CREATED, "{:?}", plan.body);
+    let plan_id: Uuid = plan.body["id"].as_str().unwrap().parse().unwrap();
+    let order = Uuid::new_v4();
+    let request = Uuid::new_v4();
+    let mut tx = db::begin_scoped(&app.app_pool, &worker(isp.tenant))
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO isp.hotspot_orders
+        (tenant_id,id,plan_id,plan_name,duration_minutes,net_minor,tax_minor,gross_minor,phone,idempotency_key)
+        VALUES ($1,$2,$3,'STK test pass',60,10000,0,10000,'+254712345678',$4)")
+        .bind(isp.tenant).bind(order).bind(plan_id).bind(order.to_string())
+        .execute(&mut *tx).await.unwrap();
+    let reference: String = sqlx::query_scalar(
+        "INSERT INTO isp.mpesa_stk_requests
+         (tenant_id,id,order_id,amount_minor,phone_hint,shortcode,idempotency_key)
+         VALUES ($1,$2,$3,10000,'5678',$4,$5) RETURNING account_reference",
+    )
+    .bind(isp.tenant)
+    .bind(request)
+    .bind(order)
+    .bind(PAYBILL)
+    .bind(request.to_string())
+    .fetch_one(&mut *tx)
+    .await
+    .unwrap();
+    sqlx::query("UPDATE isp.mpesa_stk_requests SET state='expired' WHERE tenant_id=$1 AND id=$2")
+        .bind(isp.tenant)
+        .bind(request)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    (order, request, reference)
+}
+
+#[tokio::test]
+async fn stk_expired_verified_sandbox_receipt_simulates_once_without_money_or_pass() {
+    let Some(app) = common::setup().await else {
+        return;
+    };
+    let isp = isp(&app, false).await;
+    let (order, _, reference) = stk_fixture(&app, &isp).await;
+    let before = journal_entries(&app, isp.tenant).await;
+    let receipt = store(&app, &isp, "sandbox", PAYBILL, 10000, Some(&reference)).await;
+    verified(&app, &isp, &receipt).await;
+    for _ in 0..5 {
+        make_due(&app, &isp, &receipt).await;
+        mpesa_receipts::run_once(&app.state).await.unwrap();
+    }
+    assert_eq!(
+        count(
+            &app,
+            isp.tenant,
+            "SELECT count(*) FROM isp.mpesa_simulated_fulfilments WHERE tenant_id=$1"
+        )
+        .await,
+        1
+    );
+    assert_eq!(
+        count(
+            &app,
+            isp.tenant,
+            "SELECT count(*) FROM isp.hotspot_passes WHERE tenant_id=$1"
+        )
+        .await,
+        0
+    );
+    assert_eq!(journal_entries(&app, isp.tenant).await, before);
+    assert_eq!(payments(&app, isp.tenant).await, 0);
+    let mut tx = db::begin_scoped(&app.app_pool, &worker(isp.tenant))
+        .await
+        .unwrap();
+    let status: String =
+        sqlx::query_scalar("SELECT status FROM isp.hotspot_orders WHERE tenant_id=$1 AND id=$2")
+            .bind(isp.tenant)
+            .bind(order)
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap();
+    assert_eq!(status, "pending");
+}
+
+#[tokio::test]
+async fn stk_production_receipt_matching_reference_stays_on_production_path() {
+    let Some(app) = common::setup().await else {
+        return;
+    };
+    let isp = isp(&app, false).await;
+    let (order, request, reference) = stk_fixture(&app, &isp).await;
+    let receipt = store(&app, &isp, "production", PAYBILL, 10000, Some(&reference)).await;
+    verified(&app, &isp, &receipt).await;
+    work_until_settled(&app, &isp, &receipt, 5).await;
+    assert_eq!(state_of(&app, &isp, &receipt).await.1, "held");
+    assert_eq!(
+        state_of(&app, &isp, &receipt).await.2.as_deref(),
+        Some("integration_disabled")
+    );
+    assert_eq!(
+        count(
+            &app,
+            isp.tenant,
+            "SELECT count(*) FROM isp.mpesa_simulated_fulfilments WHERE tenant_id=$1"
+        )
+        .await,
+        0
+    );
+    let mut tx = db::begin_scoped(&app.app_pool, &worker(isp.tenant))
+        .await
+        .unwrap();
+    let untouched: (String, Option<Uuid>) = sqlx::query_as(
+        "SELECT state,receipt_id FROM isp.mpesa_stk_requests WHERE tenant_id=$1 AND id=$2",
+    )
+    .bind(isp.tenant)
+    .bind(request)
+    .fetch_one(&mut *tx)
+    .await
+    .unwrap();
+    assert_eq!(untouched, ("expired".into(), None));
+    // Arrange all other guard predicates, then challenge the database itself.
+    sqlx::query("UPDATE isp.mpesa_receipts SET allocation='unmatched',hold_reason=NULL WHERE tenant_id=$1 AND id=$2")
+        .bind(isp.tenant).bind(receipt.id).execute(&mut *tx).await.unwrap();
+    sqlx::query("UPDATE isp.mpesa_stk_requests SET state='answered',receipt_id=$3 WHERE tenant_id=$1 AND id=$2")
+        .bind(isp.tenant).bind(request).bind(receipt.id).execute(&mut *tx).await.unwrap();
+    let err = sqlx::query(
+        "INSERT INTO isp.mpesa_simulated_fulfilments (tenant_id,order_id,request_id,receipt_id)
+        VALUES ($1,$2,$3,$4)",
+    )
+    .bind(isp.tenant)
+    .bind(order)
+    .bind(request)
+    .bind(receipt.id)
+    .execute(&mut *tx)
+    .await
+    .unwrap_err();
+    assert_eq!(
+        err.as_database_error().and_then(|e| e.code()).as_deref(),
+        Some("23514")
+    );
+    tx.rollback().await.unwrap();
+}
+
+#[tokio::test]
+async fn stk_wrong_amount_shortcode_reference_and_pending_receipts_never_simulate() {
+    let Some(app) = common::setup().await else {
+        return;
+    };
+    let isp = isp(&app, false).await;
+    let (_, _, reference) = stk_fixture(&app, &isp).await;
+    let foreign = store(&app, &isp, "sandbox", PAYBILL, 10000, Some("000000000000")).await;
+    let wrong_amount = store(&app, &isp, "sandbox", PAYBILL, 9900, Some(&reference)).await;
+    let wrong_shortcode = store(&app, &isp, "sandbox", TILL, 10000, Some(&reference)).await;
+    let pending = store(&app, &isp, "sandbox", PAYBILL, 10000, Some(&reference)).await;
+    for receipt in [&foreign, &wrong_amount, &wrong_shortcode] {
+        verified(&app, &isp, receipt).await;
+    }
+    for _ in 0..5 {
+        for receipt in [&foreign, &wrong_amount, &wrong_shortcode, &pending] {
+            make_due(&app, &isp, receipt).await;
+        }
+        mpesa_receipts::run_once(&app.state).await.unwrap();
+    }
+    assert_eq!(
+        count(
+            &app,
+            isp.tenant,
+            "SELECT count(*) FROM isp.mpesa_simulated_fulfilments WHERE tenant_id=$1"
+        )
+        .await,
+        0
+    );
+    assert_eq!(
+        count(
+            &app,
+            isp.tenant,
+            "SELECT count(*) FROM isp.mpesa_receipts WHERE tenant_id=$1 AND allocation='unmatched'"
+        )
+        .await,
+        4
+    );
+}
+
+#[tokio::test]
+async fn stk_callback_requires_admission_and_never_verifies_by_itself() {
+    let Some(app) = common::setup().await else {
+        return;
+    };
+    let isp = isp(&app, false).await;
+    let (_, request, _) = stk_fixture(&app, &isp).await;
+    let sandbox = new_token(&app, &isp.owner, "sandbox").await;
+    let production = new_token(&app, &isp.owner, "production").await;
+    let path = format!(
+        "{}/stk/{request}",
+        sandbox.trim_end_matches("/confirmation")
+    );
+    let prod_path = format!(
+        "{}/stk/{request}",
+        production.trim_end_matches("/confirmation")
+    );
+    let token = sandbox.split('/').nth(5).unwrap();
+    let bad_path = path.replace(token, &"0".repeat(64));
+    let empty = json!({"Body":{"stkCallback":{
+        "CheckoutRequestID":"mock-checkout-1","ResultCode":0,
+        "CallbackMetadata":{"Item":[]}
+    }}})
+    .to_string();
+    let peer = "203.0.113.9";
+    assert_eq!(
+        callback(&app, &bad_path, peer, empty.clone()).await.0,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        callback(&app, &prod_path, peer, empty.clone()).await.0,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(callback(&app, &path, peer, empty).await.0, StatusCode::OK);
+    assert_eq!(
+        count(
+            &app,
+            isp.tenant,
+            "SELECT count(*) FROM isp.mpesa_receipts WHERE tenant_id=$1"
+        )
+        .await,
+        0
+    );
+    let claim = json!({"Body":{"stkCallback":{
+        "CheckoutRequestID":"mock-checkout-1","ResultCode":0,
+        "CallbackMetadata":{"Item":[
+            {"Name":"MpesaReceiptNumber","Value":"STK1234567"},
+            {"Name":"Amount","Value":100},
+            {"Name":"TransactionDate","Value":20260101123000_i64}
+        ]}
+    }}})
+    .to_string();
+    for _ in 0..2 {
+        assert_eq!(
+            callback(&app, &path, peer, claim.clone()).await.0,
+            StatusCode::OK
+        );
+    }
+    assert_eq!(
+        count(
+            &app,
+            isp.tenant,
+            "SELECT count(*) FROM isp.mpesa_receipts WHERE tenant_id=$1 AND verification='pending'"
+        )
+        .await,
+        1
+    );
+    assert_eq!(
+        count(
+            &app,
+            isp.tenant,
+            "SELECT count(*) FROM isp.mpesa_simulated_fulfilments WHERE tenant_id=$1"
+        )
+        .await,
+        0
+    );
+}

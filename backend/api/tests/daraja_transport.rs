@@ -20,7 +20,7 @@ use common::{TestApp, ORIGIN};
 use http_body_util::BodyExt;
 use isp_api::daraja::{CredentialSealer, HttpTransport};
 use isp_api::mpesa_status::{
-    BoxFuture, DarajaTransport, RegisterRequest, StatusRequest, TransportError,
+    BoxFuture, DarajaTransport, RegisterRequest, StatusRequest, StkRequest, TransportError,
 };
 use serde_json::{json, Value};
 use tokio::net::TcpListener;
@@ -111,6 +111,9 @@ async fn handle(State(mock): State<Arc<Mock>>, request: Request<Body>) -> Respon
         Mode::Slow => {
             tokio::time::sleep(Duration::from_secs(3)).await;
             axum::Json(json!({"ResponseDescription": "late"})).into_response()
+        }
+        _ if path == "/mpesa/stkpush/v1/processrequest" => {
+            axum::Json(json!({"ResponseCode":"0","CheckoutRequestID":"mock-stk-1"})).into_response()
         }
         _ => axum::Json(json!({"ResponseDescription": "ok"})).into_response(),
     }
@@ -504,4 +507,55 @@ async fn the_owner_registers_the_confirmation_address_and_it_is_audited_without_
         assert!(!details.contains(&token) && !details.contains(&production_token));
         assert!(!details.contains("isp.example"));
     }
+}
+
+#[tokio::test]
+async fn stk_transport_sandbox_only_and_single_attempt_on_failure() {
+    let Some(app) = common::setup().await else {
+        return;
+    };
+    let isp = isp(&app).await;
+    let rotated = app
+        .call(
+            Method::POST,
+            "/api/mpesa/callbacks/sandbox/token",
+            Some(&isp.owner),
+            None,
+        )
+        .await;
+    assert_eq!(rotated.status, StatusCode::OK);
+    let (base, mock) = spawn_mock().await;
+    let client = transport(&app, &base, Duration::from_secs(5), false);
+    let mut request = StkRequest {
+        tenant_id: isp.tenant,
+        environment: "production".into(),
+        request_id: Uuid::new_v4(),
+        shortcode: "123456".into(),
+        phone: "254712345678".into(),
+        amount_minor: 10000,
+    };
+    assert!(matches!(
+        client.send_stk_push(&request).await,
+        Err(TransportError::Failed(code)) if code == "production_not_enabled"
+    ));
+    assert_eq!(mock.total(), 0);
+    request.environment = "sandbox".into();
+    let accepted = client.send_stk_push(&request).await.unwrap();
+    assert_eq!(accepted.checkout_request_id, "mock-stk-1");
+    let path = "/mpesa/stkpush/v1/processrequest";
+    let call = mock.last(path);
+    let body: Value = serde_json::from_str(&call.body).unwrap();
+    assert_eq!(body["Amount"], 100);
+    assert_eq!(body["PhoneNumber"], request.phone);
+    assert_eq!(
+        body["AccountReference"],
+        &request.request_id.simple().to_string()[..12]
+    );
+    assert_eq!(mock.count("POST", path), 1);
+    mock.set(Mode::ServerError);
+    assert!(matches!(
+        client.send_stk_push(&request).await,
+        Err(TransportError::Failed(code)) if code == "stk_http_failure"
+    ));
+    assert_eq!(mock.count("POST", path), 2);
 }

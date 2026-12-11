@@ -63,6 +63,23 @@ const holdText: Record<string, string> = {
   retries_exhausted: 'Too many failed attempts; staff must look at it.',
 }
 
+interface StkRequest { id: string; order_id: string; state: string; amount_minor: number; phone_hint: string }
+const stkRequests = ref<StkRequest[]>([])
+const stkLoading = ref(false)
+const stkError = ref('')
+const stkLabels: Record<string, string> = {
+  created: 'Preparing prompt', sent: 'Prompt sent', answered: 'Awaiting verification',
+  expired: 'Expired — late receipts may arrive', failed: 'Prompt failed', simulated_paid: 'Test payment confirmed (sandbox)',
+}
+async function loadStk() {
+  if (stkLoading.value) return
+  stkLoading.value = true
+  stkError.value = ''
+  try { stkRequests.value = await api<StkRequest[]>('GET', '/mpesa/stk') }
+  catch { stkRequests.value = []; stkError.value = 'Could not load STK requests. Try refreshing.' }
+  finally { stkLoading.value = false }
+}
+
 const receipts = ref<Receipt[]>([])
 const conflicts = ref<Conflict[]>([])
 const summary = ref<Reconciliation | null>(null)
@@ -159,7 +176,7 @@ async function loadSide() {
 
 async function load() {
   error.value = ''
-  await Promise.all([loadList(), loadSide()])
+  await Promise.all([loadList(), loadSide(), loadStk()])
 }
 
 /** Any change of filter, search or page size starts again from the newest receipts. */
@@ -261,6 +278,30 @@ onBeforeUnmount(() => clearTimeout(searchTimer))
     </div>
     <p v-if="notice" class="notice" role="status">{{ notice }}</p>
     <p v-if="error" class="error-text" role="alert">{{ error }}</p>
+
+    <div class="card">
+      <div class="card-header">
+        <h2>Hotspot STK requests (sandbox)</h2>
+        <p class="description">Latest 100 requests. Test confirmations do not credit wallets, create financial entries or activate internet access.</p>
+        <button type="button" :disabled="stkLoading" @click="loadStk">{{ stkLoading ? 'Loading…' : 'Refresh STK requests' }}</button>
+      </div>
+      <div class="card-content">
+        <p v-if="stkError" class="error-text" role="alert">{{ stkError }}</p>
+        <p v-else-if="!stkLoading && !stkRequests.length" class="description">No STK requests yet.</p>
+        <div v-else class="table-wrap">
+          <table>
+            <thead><tr><th>Request</th><th>Order</th><th>Phone ending</th><th>Amount</th><th>Status</th></tr></thead>
+            <tbody>
+              <tr v-for="request in stkRequests" :key="request.id">
+                <td>{{ request.id }}</td><td>{{ request.order_id }}</td>
+                <td>••••{{ request.phone_hint }}</td><td>{{ formatKes(request.amount_minor) }}</td>
+                <td>{{ stkLabels[request.state] ?? 'Unknown status' }}</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
 
     <div v-if="summary" class="card">
       <div class="card-header"><h2>Reconciliation, last 30 days</h2></div>

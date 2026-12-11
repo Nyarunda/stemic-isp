@@ -513,6 +513,219 @@ pub async fn mock_pay(
     Ok(Json(view))
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StkPay {
+    pub idempotency_key: String,
+}
+
+#[derive(Serialize, sqlx::FromRow)]
+pub struct StkView {
+    pub id: Uuid,
+    pub order_id: Uuid,
+    pub state: String,
+    pub amount_minor: i64,
+    pub phone_hint: String,
+}
+
+const STK_FIELDS: &str = "id, order_id, state, amount_minor, phone_hint";
+const STK_PER_ORDER: i64 = 3;
+const STK_PER_PHONE: i64 = 5;
+
+/// The order UUID is the capability. No caller-supplied amount or phone.
+pub async fn pay(
+    State(state): State<AppState>,
+    meta: ClientMeta,
+    Path((slug, order_id)): Path<(String, Uuid)>,
+    Json(request): Json<StkPay>,
+) -> ApiResult<Json<StkView>> {
+    let tenant_id = resolve(&state, &meta, &slug).await?;
+    let key = request.idempotency_key.trim();
+    if !(8..=64).contains(&key.len()) {
+        return Err(ApiError::BadRequest("invalid request key".into()));
+    }
+    let mut tx = db::begin_scoped(&state.pool, &system(Some(tenant_id))).await?;
+    // Serialize admission across all orders of this ISP, including a shared phone.
+    // No locks are held across outbound HTTP. Hash collisions only serialize.
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('stk:' || $1::text, 0))")
+        .bind(tenant_id.to_string())
+        .execute(&mut *tx)
+        .await?;
+    let row: (String, i64, String, bool) = sqlx::query_as(
+        "SELECT phone, gross_minor, status, expires_at <= now() FROM isp.hotspot_orders
+         WHERE tenant_id = $1 AND id = $2",
+    )
+    .bind(tenant_id)
+    .bind(order_id)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or(ApiError::NotFound)?;
+    if row.2 != "pending" || row.3 {
+        return Err(ApiError::Conflict("order is not payable".into()));
+    }
+    let shortcode: String = sqlx::query_scalar(
+        "SELECT paybill_shortcode FROM isp.mpesa_settings WHERE tenant_id = $1
+         AND enabled AND environment = 'sandbox' AND paybill_shortcode IS NOT NULL",
+    )
+    .bind(tenant_id)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or_else(|| ApiError::Conflict("sandbox payment is not configured".into()))?;
+    if let Some(existing) = sqlx::query_as::<_, StkView>(&format!(
+        "SELECT {STK_FIELDS} FROM isp.mpesa_stk_requests WHERE tenant_id=$1 AND idempotency_key=$2"
+    ))
+    .bind(tenant_id)
+    .bind(key)
+    .fetch_optional(&mut *tx)
+    .await?
+    {
+        if existing.order_id != order_id {
+            return Err(ApiError::Conflict("request key already used".into()));
+        }
+        tx.commit().await?;
+        return Ok(Json(existing));
+    }
+    let simulated: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM isp.mpesa_simulated_fulfilments WHERE tenant_id=$1 AND order_id=$2)")
+        .bind(tenant_id).bind(order_id).fetch_one(&mut *tx).await?;
+    if simulated {
+        return Err(ApiError::Conflict("test payment already confirmed".into()));
+    }
+    // Never resend an ambiguous created request. Expiry is not proof of failure.
+    let (order_count, phone_count): (i64, i64) = sqlx::query_as(
+        "SELECT count(*) FILTER (WHERE s.order_id=$2), count(*)
+         FROM isp.mpesa_stk_requests s JOIN isp.hotspot_orders o
+         ON (o.tenant_id,o.id)=(s.tenant_id,s.order_id)
+         WHERE s.tenant_id=$1 AND o.phone=$3 AND s.created_at > now()-interval '1 hour'",
+    )
+    .bind(tenant_id)
+    .bind(order_id)
+    .bind(&row.0)
+    .fetch_one(&mut *tx)
+    .await?;
+    if order_count >= STK_PER_ORDER || phone_count >= STK_PER_PHONE {
+        return Err(ApiError::RateLimited);
+    }
+    if row.1 <= 0 || row.1 % 100 != 0 {
+        return Err(ApiError::BadRequest(
+            "payment must be a whole shilling amount".into(),
+        ));
+    }
+    let hint = row
+        .0
+        .get(row.0.len().saturating_sub(4)..)
+        .filter(|hint| hint.len() == 4 && hint.bytes().all(|b| b.is_ascii_digit()))
+        .ok_or_else(|| ApiError::Internal("invalid stored phone".into()))?;
+    let inserted = sqlx::query_as::<_, StkView>(&format!(
+        "INSERT INTO isp.mpesa_stk_requests (tenant_id,order_id,amount_minor,phone_hint,shortcode,idempotency_key)
+         VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT DO NOTHING RETURNING {STK_FIELDS}"))
+        .bind(tenant_id).bind(order_id).bind(row.1).bind(hint).bind(&shortcode).bind(key)
+        .fetch_optional(&mut *tx).await?
+        .ok_or_else(|| ApiError::Conflict("payment already requested".into()))?;
+    audit::record(
+        &mut tx,
+        &AuditEvent::new("mpesa.stk.created", Outcome::Success)
+            .tenant(tenant_id)
+            .target("hotspot_order", order_id)
+            .ip(meta.ip.as_deref()),
+    )
+    .await?;
+    tx.commit().await?;
+    let result = state
+        .daraja
+        .send_stk_push(&crate::mpesa_status::StkRequest {
+            tenant_id,
+            environment: "sandbox".into(),
+            request_id: inserted.id,
+            shortcode,
+            phone: row.0.trim_start_matches('+').to_owned(),
+            amount_minor: row.1,
+        })
+        .await;
+    let mut tx = db::begin_scoped(&state.pool, &system(Some(tenant_id))).await?;
+    // Transport errors are ambiguous; retain the open request and never retry it.
+    if let Ok(accepted) = result {
+        sqlx::query(
+            "UPDATE isp.mpesa_stk_requests SET state='sent',checkout_request_id=$3,updated_at=now()
+                     WHERE tenant_id=$1 AND id=$2 AND state='created'",
+        )
+        .bind(tenant_id)
+        .bind(inserted.id)
+        .bind(accepted.checkout_request_id)
+        .execute(&mut *tx)
+        .await?;
+    }
+    let view = sqlx::query_as::<_, StkView>(&format!(
+        "SELECT {STK_FIELDS} FROM isp.mpesa_stk_requests WHERE tenant_id=$1 AND id=$2"
+    ))
+    .bind(tenant_id)
+    .bind(inserted.id)
+    .fetch_one(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(Json(view))
+}
+
+pub async fn stk_status(
+    State(state): State<AppState>,
+    meta: ClientMeta,
+    Path((slug, order_id)): Path<(String, Uuid)>,
+) -> ApiResult<Json<Option<StkView>>> {
+    let tenant_id = resolve(&state, &meta, &slug).await?;
+    let mut tx = db::begin_scoped(&state.pool, &system(Some(tenant_id))).await?;
+    fetch_order(&mut tx, tenant_id, order_id).await?;
+    let view = sqlx::query_as::<_, StkView>(
+        "SELECT s.id,s.order_id,CASE WHEN f.id IS NOT NULL THEN 'simulated_paid' ELSE s.state END AS state,
+                s.amount_minor,s.phone_hint FROM isp.mpesa_stk_requests s
+         LEFT JOIN isp.mpesa_simulated_fulfilments f ON (f.tenant_id,f.request_id)=(s.tenant_id,s.id)
+         WHERE s.tenant_id=$1 AND s.order_id=$2
+         ORDER BY (f.id IS NOT NULL) DESC,s.created_at DESC,s.id DESC LIMIT 1"
+    )
+    .bind(tenant_id)
+    .bind(order_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(Json(view))
+}
+
+pub async fn list_stk(
+    State(state): State<AppState>,
+    ctx: AuthContext,
+) -> ApiResult<Json<Vec<StkView>>> {
+    let tenant = ctx.require_tenant(Permission::BillingRead)?;
+    let mut tx = db::begin_scoped(&state.pool, &ctx.tenant_scope(tenant)).await?;
+    let rows = sqlx::query_as::<_, StkView>(
+        "SELECT s.id,s.order_id,CASE WHEN f.id IS NOT NULL THEN 'simulated_paid' ELSE s.state END AS state,
+                s.amount_minor,s.phone_hint FROM isp.mpesa_stk_requests s
+         LEFT JOIN isp.mpesa_simulated_fulfilments f ON (f.tenant_id,f.request_id)=(s.tenant_id,s.id)
+         WHERE s.tenant_id=$1 ORDER BY s.created_at DESC,s.id DESC LIMIT 100"
+    )
+    .bind(tenant.tenant_id)
+    .fetch_all(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(Json(rows))
+}
+
+/// Bounded expiry sweep; never sends or retries payment requests.
+pub async fn expire_stk(pool: &sqlx::PgPool) -> ApiResult<()> {
+    let mut tx = db::begin_scoped(pool, &system(None)).await?;
+    sqlx::query(
+        "WITH due AS (
+            SELECT tenant_id,id FROM isp.mpesa_stk_requests
+            WHERE state IN ('created','sent') AND expires_at <= now()
+            ORDER BY expires_at,tenant_id,id LIMIT 200 FOR UPDATE SKIP LOCKED
+         )
+         UPDATE isp.mpesa_stk_requests s SET state='expired',updated_at=now()
+         FROM due WHERE (s.tenant_id,s.id)=(due.tenant_id,due.id)",
+    )
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::kenyan_mobile;
