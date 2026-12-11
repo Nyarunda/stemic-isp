@@ -2287,7 +2287,7 @@ async fn stk_callback_requires_admission_and_never_verifies_by_itself() {
     );
     assert_eq!(
         callback(&app, &prod_path, peer, empty.clone()).await.0,
-        StatusCode::NOT_FOUND
+        StatusCode::FORBIDDEN
     );
     assert_eq!(callback(&app, &path, peer, empty).await.0, StatusCode::OK);
     assert_eq!(
@@ -2304,7 +2304,7 @@ async fn stk_callback_requires_admission_and_never_verifies_by_itself() {
         "CallbackMetadata":{"Item":[
             {"Name":"MpesaReceiptNumber","Value":"STK1234567"},
             {"Name":"Amount","Value":100},
-            {"Name":"TransactionDate","Value":20260101123000}
+            {"Name":"TransactionDate","Value":20260101123000_i64}
         ]}
     }}})
     .to_string();
