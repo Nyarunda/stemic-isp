@@ -74,7 +74,6 @@ async function save() {
 <template>
   <AppDialog title="New support ticket" :busy="busy" @close="emit('cancel')">
   <form class="card" aria-label="Create support ticket" @submit.prevent="save">
-    <div class="card-header"><h2>New support ticket</h2></div>
     <div class="card-content stack">
       <p v-if="error" class="error-text" role="alert">{{ error }}</p>
       <p v-if="lookupError" class="error-text" role="alert">{{ lookupError }}</p>

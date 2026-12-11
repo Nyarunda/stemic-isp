@@ -68,7 +68,7 @@ onMounted(load)
         <h1>Staff and roles</h1>
         <p class="muted">Who can sign in to this ISP, and what they can do.</p>
       </div>
-      <button v-if="manage" class="btn" type="button" @click="showForm = true; issued = null">{{ showForm ? 'Cancel' : 'Invite staff' }}</button>
+      <button v-if="manage" class="btn" type="button" @click="showForm = true; issued = null">Invite staff</button>
     </div>
     <p v-if="error" class="error-text" role="alert">{{ error }}</p>
 
@@ -76,10 +76,7 @@ onMounted(load)
     <InvitationDelivery v-if="issued" :issued="issued" @dismiss="issued = null; showForm = false" />
     <form v-else class="card" @submit.prevent="create">
       <p v-if="error" class="error-text" role="alert">{{ error }}</p>
-      <div class="card-header">
-        <h2>Invite staff</h2>
-        <p class="description">Recipients choose their own password or sign in to consent. Owners and Finance must set up two-step sign-in.</p>
-      </div>
+      <p class="card-content description">Recipients choose their own password or sign in to consent. Owners and Finance must set up two-step sign-in.</p>
       <div class="card-content form-grid">
         <div class="field"><label for="n">Name</label><input id="n" v-model="form.display_name" class="input" required /></div>
         <div class="field"><label for="e">Email</label><input id="e" v-model="form.email" class="input" type="email" required /></div>

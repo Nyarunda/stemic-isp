@@ -9,7 +9,7 @@ const route = useRoute()
 const menuOpen = ref(false)
 const menuRoot = ref<HTMLElement|null>(null)
 const menuButton = ref<HTMLButtonElement|null>(null)
-function items(){return Array.from(menuRoot.value?.querySelectorAll<HTMLElement>('[role="menuitem"]')??[])}
+function items(){return Array.from(menuRoot.value?.querySelectorAll<HTMLElement>('[role="menuitem"], [role="menuitemcheckbox"]')??[])}
 function closeMenu(restore=false){menuOpen.value=false;if(restore)menuButton.value?.focus()}
 async function openMenu(last=false){menuOpen.value=true;await nextTick();const list=items();(last?list[list.length-1]:list[0])?.focus()}
 function menuKey(event:KeyboardEvent){
@@ -135,8 +135,8 @@ async function signOut() {
             <RouterLink role="menuitem" tabindex="-1" to="/invite">Accept invitation</RouterLink>
             <span class="muted menu-status">Two-step sign-in: {{ me?.mfa_enabled ? 'on' : 'off' }}</span>
             <RouterLink v-if="!me?.mfa_enabled" role="menuitem" tabindex="-1" to="/profile">Set up two-step sign-in</RouterLink>
-            <button role="menuitem" tabindex="-1" type="button" @click="toggleTheme">Theme: {{ ui.theme }} (switch)</button>
-            <button role="menuitem" tabindex="-1" type="button" @click="toggleSound">Sound: {{ ui.sound ? 'on' : 'off' }} (switch)</button>
+            <button role="menuitemcheckbox" :aria-checked="ui.theme === 'dark'" tabindex="-1" type="button" @click="toggleTheme">{{ ui.theme === 'dark' ? '✓' : '○' }} Dark mode</button>
+            <button role="menuitemcheckbox" :aria-checked="ui.sound" tabindex="-1" type="button" @click="toggleSound">{{ ui.sound ? '✓' : '○' }} Sound</button>
             <hr /><button role="menuitem" tabindex="-1" type="button" @click="signOut">Sign out</button>
           </div>
         </div>
@@ -194,5 +194,5 @@ async function signOut() {
   .sidebar { width: 100%; height: auto; position: static; }
   .content { padding: 16px; }
 }
- .account-menu{position:relative;min-width:0}.account-button{height:auto;min-height:40px;padding:4px 8px;max-width:100%}.account-label{display:grid;text-align:left;min-width:0}.account-label strong,.account-label small{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:220px}.account-label small{color:var(--muted-foreground);font-size:11px}.account-popover{position:absolute;right:0;top:calc(100% + 8px);width:min(280px,calc(100vw - 32px));display:grid;padding:6px;background:var(--popover);border:1px solid var(--border);border-radius:var(--radius-lg);box-shadow:var(--shadow-md);z-index:4}.account-popover [role=menuitem]{border:0;background:transparent;color:var(--foreground);padding:10px;text-align:left;text-decoration:none;font:inherit;border-radius:var(--radius-sm);cursor:pointer}.account-popover [role=menuitem]:hover,.account-popover [role=menuitem]:focus{background:var(--accent);outline:2px solid var(--ring)}.menu-status{padding:8px 10px}.account-popover hr{width:100%;border:0;border-top:1px solid var(--border)}.header{min-height:56px;height:auto}.avatar{color:var(--foreground)}@media(max-width:600px){.header-login{display:none}.account-label strong,.account-label small{max-width:190px}.content{padding:12px}}
+ .account-menu{position:relative;min-width:0}.account-button{height:auto;min-height:40px;padding:4px 8px;max-width:100%}.account-label{display:grid;text-align:left;min-width:0}.account-label strong,.account-label small{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:220px}.account-label small{color:var(--muted-foreground);font-size:11px}.account-popover{position:absolute;right:0;top:calc(100% + 8px);width:min(280px,calc(100vw - 32px));display:grid;padding:6px;background:var(--popover);border:1px solid var(--border);border-radius:var(--radius-lg);box-shadow:var(--shadow-md);z-index:4}.account-popover :is([role=menuitem],[role=menuitemcheckbox]){border:0;background:transparent;color:var(--foreground);padding:10px;text-align:left;text-decoration:none;font:inherit;border-radius:var(--radius-sm);cursor:pointer}.account-popover :is([role=menuitem],[role=menuitemcheckbox]):hover,.account-popover :is([role=menuitem],[role=menuitemcheckbox]):focus{background:var(--accent);outline:2px solid var(--ring)}.menu-status{padding:8px 10px}.account-popover hr{width:100%;border:0;border-top:1px solid var(--border)}.header{min-height:56px;height:auto}.avatar{color:var(--foreground)}@media(max-width:600px){.header-login{display:none}.account-label strong,.account-label small{max-width:190px}.content{padding:12px}}
 </style>

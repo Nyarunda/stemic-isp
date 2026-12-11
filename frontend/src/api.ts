@@ -21,8 +21,7 @@ export async function api<T>(method: string, path: string, body?: unknown): Prom
   const payload: unknown = await response.json().catch(() => null)
   if (!response.ok) {
     const error = payload as { error?: string; message?: string } | null
-    const invitation = /^\/(?:platform\/)?(?:tenant-invitations|invitations)(?:\/|$)/.test(path) || /\/owner-invitation$/.test(path)
-    const notConfigured = invitation && /invitation delivery (?:is )?not configured/i.test(error?.message ?? '')
+    const notConfigured = error?.error === 'invitation_delivery_not_configured'
     const text = notConfigured ? 'Invitation delivery is not configured.' : response.status === 503 ? 'The server is busy. Try again in a moment.' : error?.message ?? response.statusText
     if (notConfigured) notify('error','invitationConfig')
     else if (response.status === 503) notify('error','busy')

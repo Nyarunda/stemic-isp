@@ -12,9 +12,11 @@ onMounted(async()=>{
   await nextTick()
   if(dialog.value && !dialog.value.open)dialog.value.showModal()
   dialog.value?.focus()
+  document.dispatchEvent(new Event('stemic-dialog-change'))
 })
 onBeforeUnmount(()=>{
   dialog.value?.close()
+  document.dispatchEvent(new Event('stemic-dialog-change'))
   document.body.style.overflow=overflow
   if(opener?.isConnected)opener.focus()
 })

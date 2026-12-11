@@ -148,7 +148,6 @@ onUnmounted(() => { generation++; clearTimeout(timer) })
     <AppDialog v-if="mode" :title="mode === 'create' ? 'Add customer' : 'Edit customer'" :busy="busy" @close="clearForm">
     <form class="card" @submit.prevent="save">
       <p v-if="error" class="error-text" role="alert">{{ error }}</p>
-      <div class="card-header"><h2>{{ mode === 'create' ? 'Add customer' : 'Edit customer' }}</h2></div>
       <div class="card-content form-grid">
         <div class="field"><label for="c-name">Name</label><input id="c-name" v-model="form.name" class="input" maxlength="120" required /></div>
         <div class="field"><label for="c-phone">Mobile number</label><input id="c-phone" v-model="form.phone" class="input" type="tel" inputmode="tel" placeholder="0712 345 678" required /></div>
