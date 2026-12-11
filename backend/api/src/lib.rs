@@ -261,7 +261,10 @@ pub fn app(state: AppState) -> Router {
         )
         .route("/public/portal/{slug}/orders", post(portal::create_order))
         .route("/public/portal/{slug}/orders/{id}", get(portal::get_order))
-        .route("/public/portal/{slug}/orders/{id}/pay", post(portal::pay).get(portal::stk_status))
+        .route(
+            "/public/portal/{slug}/orders/{id}/pay",
+            post(portal::pay).get(portal::stk_status),
+        )
         .route(
             "/public/portal/{slug}/orders/{id}/mock-pay",
             post(portal::mock_pay),

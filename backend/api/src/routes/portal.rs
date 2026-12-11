@@ -513,7 +513,6 @@ pub async fn mock_pay(
     Ok(Json(view))
 }
 
-
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct StkPay {
@@ -554,20 +553,32 @@ pub async fn pay(
         .await?;
     let row: (String, i64, String, bool) = sqlx::query_as(
         "SELECT phone, gross_minor, status, expires_at <= now() FROM isp.hotspot_orders
-         WHERE tenant_id = $1 AND id = $2")
-        .bind(tenant_id).bind(order_id).fetch_optional(&mut *tx).await?
-        .ok_or(ApiError::NotFound)?;
+         WHERE tenant_id = $1 AND id = $2",
+    )
+    .bind(tenant_id)
+    .bind(order_id)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or(ApiError::NotFound)?;
     if row.2 != "pending" || row.3 {
         return Err(ApiError::Conflict("order is not payable".into()));
     }
     let shortcode: String = sqlx::query_scalar(
         "SELECT paybill_shortcode FROM isp.mpesa_settings WHERE tenant_id = $1
-         AND enabled AND environment = 'sandbox' AND paybill_shortcode IS NOT NULL")
-        .bind(tenant_id).fetch_optional(&mut *tx).await?
-        .ok_or_else(|| ApiError::Conflict("sandbox payment is not configured".into()))?;
+         AND enabled AND environment = 'sandbox' AND paybill_shortcode IS NOT NULL",
+    )
+    .bind(tenant_id)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or_else(|| ApiError::Conflict("sandbox payment is not configured".into()))?;
     if let Some(existing) = sqlx::query_as::<_, StkView>(&format!(
-        "SELECT {STK_FIELDS} FROM isp.mpesa_stk_requests WHERE tenant_id=$1 AND idempotency_key=$2"))
-        .bind(tenant_id).bind(key).fetch_optional(&mut *tx).await? {
+        "SELECT {STK_FIELDS} FROM isp.mpesa_stk_requests WHERE tenant_id=$1 AND idempotency_key=$2"
+    ))
+    .bind(tenant_id)
+    .bind(key)
+    .fetch_optional(&mut *tx)
+    .await?
+    {
         if existing.order_id != order_id {
             return Err(ApiError::Conflict("request key already used".into()));
         }
@@ -579,40 +590,68 @@ pub async fn pay(
         "SELECT count(*) FILTER (WHERE s.order_id=$2), count(*)
          FROM isp.mpesa_stk_requests s JOIN isp.hotspot_orders o
          ON (o.tenant_id,o.id)=(s.tenant_id,s.order_id)
-         WHERE s.tenant_id=$1 AND o.phone=$3 AND s.created_at > now()-interval '1 hour'")
-        .bind(tenant_id).bind(order_id).bind(&row.0).fetch_one(&mut *tx).await?;
+         WHERE s.tenant_id=$1 AND o.phone=$3 AND s.created_at > now()-interval '1 hour'",
+    )
+    .bind(tenant_id)
+    .bind(order_id)
+    .bind(&row.0)
+    .fetch_one(&mut *tx)
+    .await?;
     if order_count >= STK_PER_ORDER || phone_count >= STK_PER_PHONE {
         return Err(ApiError::RateLimited);
     }
     if row.1 <= 0 || row.1 % 100 != 0 {
-        return Err(ApiError::BadRequest("payment must be a whole shilling amount".into()));
+        return Err(ApiError::BadRequest(
+            "payment must be a whole shilling amount".into(),
+        ));
     }
-    let hint = &row.0[row.0.len()-4..];
+    let hint = &row.0[row.0.len() - 4..];
     let inserted = sqlx::query_as::<_, StkView>(&format!(
         "INSERT INTO isp.mpesa_stk_requests (tenant_id,order_id,amount_minor,phone_hint,shortcode,idempotency_key)
          VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT DO NOTHING RETURNING {STK_FIELDS}"))
         .bind(tenant_id).bind(order_id).bind(row.1).bind(hint).bind(&shortcode).bind(key)
         .fetch_optional(&mut *tx).await?
         .ok_or_else(|| ApiError::Conflict("payment already requested".into()))?;
-    audit::record(&mut tx, &AuditEvent::new("mpesa.stk.created", Outcome::Success)
-        .tenant(tenant_id).target("hotspot_order", order_id)
-        .ip(meta.ip.as_deref())).await?;
+    audit::record(
+        &mut tx,
+        &AuditEvent::new("mpesa.stk.created", Outcome::Success)
+            .tenant(tenant_id)
+            .target("hotspot_order", order_id)
+            .ip(meta.ip.as_deref()),
+    )
+    .await?;
     tx.commit().await?;
-    let result = state.daraja.send_stk_push(&crate::mpesa_status::StkRequest {
-        tenant_id, environment: "sandbox".into(), request_id: inserted.id,
-        shortcode, phone: row.0.trim_start_matches('+').to_owned(), amount_minor: row.1,
-    }).await;
+    let result = state
+        .daraja
+        .send_stk_push(&crate::mpesa_status::StkRequest {
+            tenant_id,
+            environment: "sandbox".into(),
+            request_id: inserted.id,
+            shortcode,
+            phone: row.0.trim_start_matches('+').to_owned(),
+            amount_minor: row.1,
+        })
+        .await;
     let mut tx = db::begin_scoped(&state.pool, &system(Some(tenant_id))).await?;
     // Transport errors are ambiguous; retain the open request and never retry it.
     if let Ok(accepted) = result {
-        sqlx::query("UPDATE isp.mpesa_stk_requests SET state='sent',checkout_request_id=$3,updated_at=now()
-                     WHERE tenant_id=$1 AND id=$2 AND state='created'")
-            .bind(tenant_id).bind(inserted.id).bind(accepted.checkout_request_id)
-            .execute(&mut *tx).await?;
+        sqlx::query(
+            "UPDATE isp.mpesa_stk_requests SET state='sent',checkout_request_id=$3,updated_at=now()
+                     WHERE tenant_id=$1 AND id=$2 AND state='created'",
+        )
+        .bind(tenant_id)
+        .bind(inserted.id)
+        .bind(accepted.checkout_request_id)
+        .execute(&mut *tx)
+        .await?;
     }
     let view = sqlx::query_as::<_, StkView>(&format!(
-        "SELECT {STK_FIELDS} FROM isp.mpesa_stk_requests WHERE tenant_id=$1 AND id=$2"))
-        .bind(tenant_id).bind(inserted.id).fetch_one(&mut *tx).await?;
+        "SELECT {STK_FIELDS} FROM isp.mpesa_stk_requests WHERE tenant_id=$1 AND id=$2"
+    ))
+    .bind(tenant_id)
+    .bind(inserted.id)
+    .fetch_one(&mut *tx)
+    .await?;
     tx.commit().await?;
     Ok(Json(view))
 }
@@ -627,8 +666,12 @@ pub async fn stk_status(
     fetch_order(&mut tx, tenant_id, order_id).await?;
     let view = sqlx::query_as::<_, StkView>(&format!(
         "SELECT {STK_FIELDS} FROM isp.mpesa_stk_requests WHERE tenant_id=$1 AND order_id=$2
-         ORDER BY created_at DESC,id DESC LIMIT 1"))
-        .bind(tenant_id).bind(order_id).fetch_optional(&mut *tx).await?;
+         ORDER BY created_at DESC,id DESC LIMIT 1"
+    ))
+    .bind(tenant_id)
+    .bind(order_id)
+    .fetch_optional(&mut *tx)
+    .await?;
     tx.commit().await?;
     Ok(Json(view))
 }
@@ -641,8 +684,11 @@ pub async fn list_stk(
     let mut tx = db::begin_scoped(&state.pool, &ctx.tenant_scope(tenant)).await?;
     let rows = sqlx::query_as::<_, StkView>(&format!(
         "SELECT {STK_FIELDS} FROM isp.mpesa_stk_requests WHERE tenant_id=$1
-         ORDER BY created_at DESC,id DESC LIMIT 100"))
-        .bind(tenant.tenant_id).fetch_all(&mut *tx).await?;
+         ORDER BY created_at DESC,id DESC LIMIT 100"
+    ))
+    .bind(tenant.tenant_id)
+    .fetch_all(&mut *tx)
+    .await?;
     tx.commit().await?;
     Ok(Json(rows))
 }
