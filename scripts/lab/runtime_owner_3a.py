@@ -17,6 +17,11 @@ import external_containment_3a as ext
 import fixture_network_3a as network
 import provision_3a as provision
 import readback_stream_3a as stream
+import trace_writer_3a as writer_model
+import tracee_lifecycle_3a as lifecycle_model
+import watchdog_3a as watchdog_model
+import confinement_plan_3a as plan_model
+import phase_handoff_3a as handoff_model
 
 EXECUTION_READY = False
 BASE = {"event", "monotonic_ns", "owner_self_review"}
@@ -317,6 +322,68 @@ class DrainInspector:
         return False
 
 
+def require_trace_contracts():
+    """Additional unconditional admission barriers; no model can waive them."""
+    # Lazy import: owned_witness reaches this module through owned_process.
+    import confined_trace_3a as trace
+
+    trace.require_phase_handoff()
+    trace.require_kernel_confinement()
+    trace.require_exclusive_writer()
+    handoff_model.require_phase_handoff()
+
+
+def review_trace_contracts(*, writer, descriptors, lifecycle, transitions,
+                           watchdog, plan, handoff, frames):
+    """Owner-side contract composition, reachable only behind all refusals.
+
+    Inputs are offline model instances and injected observations, never
+    authenticated kernel evidence. Tests may substitute the gates solely
+    to exercise this otherwise unreachable composition. No OS action is
+    implemented here, and even a clean result cannot authorize start.
+    """
+    require_trace_contracts()
+    gate()
+    require(type(writer) is writer_model.TraceWriter
+            and type(lifecycle) is lifecycle_model.TraceeLifecycle
+            and type(watchdog) is watchdog_model.Watchdog
+            and type(plan) is plan_model.Plan
+            and type(handoff) is handoff_model.HandoffLedger,
+            "invalid_owner_contract_types")
+    require(plan.writer == writer, "owner_contract_writer_mismatch")
+    require(writer.audit(descriptors) == (), "owner_writer_audit_failed")
+    require(plan_model.validate_plan(plan) == (), "owner_confinement_plan_failed")
+    # This is a bounded offline transcript, not a runtime process adapter.
+    require(type(transitions) is tuple and len(transitions) <= 6
+            and type(frames) is tuple and len(frames) == len(handoff_model.PHASES),
+            "invalid_owner_contract_transcript")
+    require(lifecycle.state is lifecycle_model.State.SPAWNED
+            and handoff.sequence == 0 and not handoff.failed,
+            "owner_contract_already_used")
+    for target, observed in transitions:
+        lifecycle.transition(target, observed=observed)
+    require(lifecycle.state is lifecycle_model.State.RUNNING,
+            "owner_tracee_not_running_candidate")
+    require(watchdog.tick() == "ok", "owner_watchdog_not_pending")
+    for frame, tag in frames:
+        require(handoff.accept(frame, tag) == "offline_handoff_candidate_not_permission",
+                "owner_handoff_failed")
+    require(handoff.sequence == len(handoff_model.PHASES) and not handoff.failed,
+            "owner_handoff_incomplete")
+    return "offline_owner_contracts_not_permission"
+
+
+def start_trace_owner(contracts):
+    """Future trace-owner admission path; never starts an actual process."""
+    require_trace_contracts()
+    gate()
+    require(type(contracts) is dict, "invalid_owner_contracts")
+    review_trace_contracts(**contracts)
+    # Even a clean model transcript cannot create runtime authority.
+    require_trace_contracts()
+    raise lab.Blocked("owner_trace_runtime_not_proven")
+
+
 def bind_runtime_owner(a, group, allowed, operation_state):
     """Bind the actual read-only inspector, not an arbitrary pass callback.
 
@@ -324,6 +391,7 @@ def bind_runtime_owner(a, group, allowed, operation_state):
     pending kernel-reference and operation provenance integration.
     """
     gate()
+    require_trace_contracts()
     contain.context(a)
     path = Path(__file__)
     info = path.lstat()
@@ -336,6 +404,8 @@ def bind_runtime_owner(a, group, allowed, operation_state):
 
 
 def run():
+    gate()
+    require_trace_contracts()
     raise lab.Blocked("preparation_only_execution_blocked")
 
 
