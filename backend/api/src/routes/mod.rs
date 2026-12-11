@@ -26,3 +26,4 @@ pub mod validate;
 pub mod voucher_voids;
 pub mod vouchers;
 pub mod wireguard;
+pub mod tickets;
