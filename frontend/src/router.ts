@@ -1,5 +1,5 @@
 import { createRouter, createWebHistory } from 'vue-router'
-import { loadSession, nextStep, session } from './session'
+import { can, loadSession, nextStep, session } from './session'
 
 const router = createRouter({
   history: createWebHistory(),
@@ -15,6 +15,8 @@ const router = createRouter({
       component: () => import('./layouts/AppShell.vue'),
       children: [
         { path: '', component: () => import('./views/DashboardView.vue') },
+        { path: 'tickets', component: () => import('./views/TicketsView.vue'), meta: { permission: 'tickets.read' } },
+        { path: 'tickets/:id', component: () => import('./views/TicketDetailView.vue'), meta: { permission: 'tickets.read' } },
         { path: 'customers', component: () => import('./views/CustomersView.vue') },
         { path: 'customers/:id/billing', component: () => import('./views/CustomerBillingView.vue') },
         { path: 'reports/billing', component: () => import('./views/BillingReportView.vue') },
@@ -48,6 +50,7 @@ router.beforeEach(async (to) => {
   if (!me) return { path: '/login', query: { next: to.fullPath } }
   const step = nextStep(me)
   if (step && to.path !== step && !(step === '/select-isp' && to.path === '/mfa')) return step
+  if (typeof to.meta.permission === 'string' && !can(to.meta.permission)) return '/'
   return true
 })
 
