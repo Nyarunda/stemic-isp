@@ -68,6 +68,13 @@ pub trait DarajaTransport: Send + Sync {
         &'a self,
         request: &'a StatusRequest,
     ) -> BoxFuture<'a, Result<(), TransportError>>;
+    /// One attempt only. An ambiguous outcome must not be automatically retried.
+    fn send_stk_push<'a>(
+        &'a self,
+        _request: &'a StkRequest,
+    ) -> BoxFuture<'a, Result<StkAccepted, TransportError>> {
+        Box::pin(async { Err(TransportError::NotWired) })
+    }
     /// A one-off owner action: never repeated automatically.
     fn register_urls<'a>(
         &'a self,
@@ -75,6 +82,20 @@ pub trait DarajaTransport: Send + Sync {
     ) -> BoxFuture<'a, Result<(), TransportError>> {
         Box::pin(async { Err(TransportError::NotWired) })
     }
+}
+
+/// Sandbox STK initiation. Phone is transient and must never be formatted or logged.
+pub struct StkRequest {
+    pub tenant_id: Uuid,
+    pub environment: String,
+    pub request_id: Uuid,
+    pub shortcode: String,
+    pub phone: String,
+    pub amount_minor: i64,
+}
+
+pub struct StkAccepted {
+    pub checkout_request_id: String,
 }
 
 pub struct NotWired;
