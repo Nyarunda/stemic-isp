@@ -2216,7 +2216,6 @@ async fn stk_production_receipt_matching_reference_stays_on_production_path() {
     tx.rollback().await.unwrap();
 }
 
-
 #[tokio::test]
 async fn stk_wrong_amount_shortcode_reference_and_pending_receipts_never_simulate() {
     let Some(app) = common::setup().await else {
@@ -2238,13 +2237,21 @@ async fn stk_wrong_amount_shortcode_reference_and_pending_receipts_never_simulat
         mpesa_receipts::run_once(&app.state).await.unwrap();
     }
     assert_eq!(
-        count(&app, isp.tenant,
-            "SELECT count(*) FROM isp.mpesa_simulated_fulfilments WHERE tenant_id=$1").await,
+        count(
+            &app,
+            isp.tenant,
+            "SELECT count(*) FROM isp.mpesa_simulated_fulfilments WHERE tenant_id=$1"
+        )
+        .await,
         0
     );
     assert_eq!(
-        count(&app, isp.tenant,
-            "SELECT count(*) FROM isp.mpesa_receipts WHERE tenant_id=$1 AND allocation='unmatched'").await,
+        count(
+            &app,
+            isp.tenant,
+            "SELECT count(*) FROM isp.mpesa_receipts WHERE tenant_id=$1 AND allocation='unmatched'"
+        )
+        .await,
         4
     );
 }
