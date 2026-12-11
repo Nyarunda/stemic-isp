@@ -67,7 +67,7 @@ CREATE POLICY simulated_insert ON isp.mpesa_simulated_fulfilments FOR INSERT TO 
 GRANT SELECT, INSERT ON isp.mpesa_simulated_fulfilments TO isp_app;
 
 CREATE FUNCTION isp.guard_simulated_stk() RETURNS trigger
-LANGUAGE plpgsql SET search_path = pg_catalog, isp AS $
+LANGUAGE plpgsql SET search_path = pg_catalog, isp AS $$
 BEGIN
     IF NOT EXISTS (
         SELECT 1 FROM isp.mpesa_receipts r
@@ -83,7 +83,7 @@ BEGIN
         RAISE EXCEPTION 'invalid sandbox fulfilment' USING ERRCODE='23514';
     END IF;
     RETURN NEW;
-END $;
+END $$;
 REVOKE ALL ON FUNCTION isp.guard_simulated_stk() FROM PUBLIC;
 CREATE TRIGGER simulated_stk_guard BEFORE INSERT ON isp.mpesa_simulated_fulfilments
     FOR EACH ROW EXECUTE FUNCTION isp.guard_simulated_stk();
