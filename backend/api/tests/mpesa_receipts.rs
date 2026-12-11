@@ -2215,3 +2215,36 @@ async fn stk_production_receipt_matching_reference_stays_on_production_path() {
     );
     tx.rollback().await.unwrap();
 }
+
+
+#[tokio::test]
+async fn stk_wrong_amount_shortcode_reference_and_pending_receipts_never_simulate() {
+    let Some(app) = common::setup().await else {
+        return;
+    };
+    let isp = isp(&app, false).await;
+    let (_, _, reference) = stk_fixture(&app, &isp).await;
+    let foreign = store(&app, &isp, "sandbox", PAYBILL, 10000, Some("000000000000")).await;
+    let wrong_amount = store(&app, &isp, "sandbox", PAYBILL, 9900, Some(&reference)).await;
+    let wrong_shortcode = store(&app, &isp, "sandbox", TILL, 10000, Some(&reference)).await;
+    let pending = store(&app, &isp, "sandbox", PAYBILL, 10000, Some(&reference)).await;
+    for receipt in [&foreign, &wrong_amount, &wrong_shortcode] {
+        verified(&app, &isp, receipt).await;
+    }
+    for _ in 0..5 {
+        for receipt in [&foreign, &wrong_amount, &wrong_shortcode, &pending] {
+            make_due(&app, &isp, receipt).await;
+        }
+        mpesa_receipts::run_once(&app.state).await.unwrap();
+    }
+    assert_eq!(
+        count(&app, isp.tenant,
+            "SELECT count(*) FROM isp.mpesa_simulated_fulfilments WHERE tenant_id=$1").await,
+        0
+    );
+    assert_eq!(
+        count(&app, isp.tenant,
+            "SELECT count(*) FROM isp.mpesa_receipts WHERE tenant_id=$1 AND allocation='unmatched'").await,
+        4
+    );
+}
