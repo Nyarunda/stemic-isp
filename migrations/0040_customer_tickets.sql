@@ -115,30 +115,30 @@ GRANT EXECUTE ON FUNCTION isp.ticket_has_permission(text) TO isp_app;
 ALTER TABLE isp.ticket_categories ENABLE ROW LEVEL SECURITY;
 ALTER TABLE isp.ticket_categories FORCE ROW LEVEL SECURITY;
 CREATE POLICY ticket_categories_read ON isp.ticket_categories FOR SELECT TO isp_app USING (tenant_id=isp.current_tenant_id() AND isp.ticket_has_permission('tickets.read'));
-CREATE POLICY ticket_categories_insert ON isp.ticket_categories FOR INSERT TO isp_app WITH CHECK (tenant_id=isp.current_tenant_id() AND isp.ticket_has_permission('tickets.read'));
+CREATE POLICY ticket_categories_insert ON isp.ticket_categories FOR INSERT TO isp_app WITH CHECK (tenant_id=isp.current_tenant_id() AND isp.ticket_has_permission('tickets.settings'));
 GRANT SELECT, INSERT ON isp.ticket_categories TO isp_app;
-CREATE POLICY ticket_categories_update ON isp.ticket_categories FOR UPDATE TO isp_app USING (tenant_id=isp.current_tenant_id() AND isp.ticket_has_permission('tickets.read')) WITH CHECK (tenant_id=isp.current_tenant_id() AND isp.ticket_has_permission('tickets.read'));
+CREATE POLICY ticket_categories_update ON isp.ticket_categories FOR UPDATE TO isp_app USING (tenant_id=isp.current_tenant_id() AND isp.ticket_has_permission('tickets.settings')) WITH CHECK (tenant_id=isp.current_tenant_id() AND isp.ticket_has_permission('tickets.settings'));
 ALTER TABLE isp.ticket_counters ENABLE ROW LEVEL SECURITY;
 ALTER TABLE isp.ticket_counters FORCE ROW LEVEL SECURITY;
 CREATE POLICY ticket_counters_read ON isp.ticket_counters FOR SELECT TO isp_app USING (tenant_id=isp.current_tenant_id() AND isp.ticket_has_permission('tickets.read'));
-CREATE POLICY ticket_counters_insert ON isp.ticket_counters FOR INSERT TO isp_app WITH CHECK (tenant_id=isp.current_tenant_id() AND isp.ticket_has_permission('tickets.read'));
+CREATE POLICY ticket_counters_insert ON isp.ticket_counters FOR INSERT TO isp_app WITH CHECK (tenant_id=isp.current_tenant_id() AND isp.ticket_has_permission('tickets.manage'));
 GRANT SELECT, INSERT ON isp.ticket_counters TO isp_app;
-CREATE POLICY ticket_counters_update ON isp.ticket_counters FOR UPDATE TO isp_app USING (tenant_id=isp.current_tenant_id() AND isp.ticket_has_permission('tickets.read')) WITH CHECK (tenant_id=isp.current_tenant_id() AND isp.ticket_has_permission('tickets.read'));
+CREATE POLICY ticket_counters_update ON isp.ticket_counters FOR UPDATE TO isp_app USING (tenant_id=isp.current_tenant_id() AND isp.ticket_has_permission('tickets.manage')) WITH CHECK (tenant_id=isp.current_tenant_id() AND isp.ticket_has_permission('tickets.manage'));
 ALTER TABLE isp.tickets ENABLE ROW LEVEL SECURITY;
 ALTER TABLE isp.tickets FORCE ROW LEVEL SECURITY;
 CREATE POLICY tickets_read ON isp.tickets FOR SELECT TO isp_app USING (tenant_id=isp.current_tenant_id() AND isp.ticket_has_permission('tickets.read'));
-CREATE POLICY tickets_insert ON isp.tickets FOR INSERT TO isp_app WITH CHECK (tenant_id=isp.current_tenant_id() AND isp.ticket_has_permission('tickets.read'));
+CREATE POLICY tickets_insert ON isp.tickets FOR INSERT TO isp_app WITH CHECK (tenant_id=isp.current_tenant_id() AND isp.ticket_has_permission('tickets.manage') AND source='staff' AND created_by_user_id=isp.current_user_id() AND assignee_user_id IS NULL);
 GRANT SELECT, INSERT ON isp.tickets TO isp_app;
-CREATE POLICY tickets_update ON isp.tickets FOR UPDATE TO isp_app USING (tenant_id=isp.current_tenant_id() AND isp.ticket_has_permission('tickets.read')) WITH CHECK (tenant_id=isp.current_tenant_id() AND isp.ticket_has_permission('tickets.read'));
+CREATE POLICY tickets_update ON isp.tickets FOR UPDATE TO isp_app USING (tenant_id=isp.current_tenant_id() AND ((isp.ticket_has_permission('tickets.manage') OR (assignee_user_id=isp.current_user_id() AND isp.ticket_has_permission('tickets.internal'))) OR isp.ticket_has_permission('tickets.assign'))) WITH CHECK (tenant_id=isp.current_tenant_id() AND ((isp.ticket_has_permission('tickets.manage') OR (assignee_user_id=isp.current_user_id() AND isp.ticket_has_permission('tickets.internal'))) OR isp.ticket_has_permission('tickets.assign')));
 ALTER TABLE isp.ticket_messages ENABLE ROW LEVEL SECURITY;
 ALTER TABLE isp.ticket_messages FORCE ROW LEVEL SECURITY;
 CREATE POLICY ticket_messages_read ON isp.ticket_messages FOR SELECT TO isp_app USING (tenant_id=isp.current_tenant_id() AND isp.ticket_has_permission('tickets.read') AND (visibility='public' OR isp.ticket_has_permission('tickets.internal')));
-CREATE POLICY ticket_messages_insert ON isp.ticket_messages FOR INSERT TO isp_app WITH CHECK (tenant_id=isp.current_tenant_id() AND isp.ticket_has_permission('tickets.read'));
+CREATE POLICY ticket_messages_insert ON isp.ticket_messages FOR INSERT TO isp_app WITH CHECK (tenant_id=isp.current_tenant_id() AND (isp.ticket_has_permission('tickets.manage') OR (isp.ticket_has_permission('tickets.internal') AND EXISTS (SELECT 1 FROM isp.tickets t WHERE t.tenant_id=ticket_messages.tenant_id AND t.id=ticket_messages.ticket_id AND t.assignee_user_id=isp.current_user_id()))) AND author_kind='staff' AND author_user_id=isp.current_user_id() AND (visibility='public' OR isp.ticket_has_permission('tickets.internal')));
 GRANT SELECT, INSERT ON isp.ticket_messages TO isp_app;
 ALTER TABLE isp.ticket_events ENABLE ROW LEVEL SECURITY;
 ALTER TABLE isp.ticket_events FORCE ROW LEVEL SECURITY;
 CREATE POLICY ticket_events_read ON isp.ticket_events FOR SELECT TO isp_app USING (tenant_id=isp.current_tenant_id() AND isp.ticket_has_permission('tickets.read') AND (kind<>'note_added' OR isp.ticket_has_permission('tickets.internal')));
-CREATE POLICY ticket_events_insert ON isp.ticket_events FOR INSERT TO isp_app WITH CHECK (tenant_id=isp.current_tenant_id() AND isp.ticket_has_permission('tickets.read'));
+CREATE POLICY ticket_events_insert ON isp.ticket_events FOR INSERT TO isp_app WITH CHECK (tenant_id=isp.current_tenant_id() AND actor_user_id=isp.current_user_id() AND ((kind='assigned' AND isp.ticket_has_permission('tickets.assign')) OR (kind='note_added' AND isp.ticket_has_permission('tickets.internal') AND (isp.ticket_has_permission('tickets.manage') OR (isp.ticket_has_permission('tickets.internal') AND EXISTS (SELECT 1 FROM isp.tickets t WHERE t.tenant_id=ticket_events.tenant_id AND t.id=ticket_events.ticket_id AND t.assignee_user_id=isp.current_user_id())))) OR (kind IN ('created','priority_changed','category_changed') AND isp.ticket_has_permission('tickets.manage')) OR (kind IN ('status_changed','reopened','replied') AND (isp.ticket_has_permission('tickets.manage') OR (isp.ticket_has_permission('tickets.internal') AND EXISTS (SELECT 1 FROM isp.tickets t WHERE t.tenant_id=ticket_events.tenant_id AND t.id=ticket_events.ticket_id AND t.assignee_user_id=isp.current_user_id()))))));
 GRANT SELECT, INSERT ON isp.ticket_events TO isp_app;
 GRANT UPDATE (name,active,default_priority,sort_order) ON isp.ticket_categories TO isp_app;
 GRANT UPDATE (next_number) ON isp.ticket_counters TO isp_app;
@@ -152,6 +152,34 @@ BEGIN
             RAISE EXCEPTION 'invalid initial ticket status' USING ERRCODE='23514';
         END IF;
         RETURN NEW;
+    END IF;
+    -- Staff authorization is separate from the state machine. Future portal
+    -- and worker paths must introduce their own explicit policies and guards.
+    IF NEW.assignee_user_id IS DISTINCT FROM OLD.assignee_user_id THEN
+        IF NOT isp.ticket_has_permission('tickets.assign') THEN
+            RAISE EXCEPTION 'assignment not allowed' USING ERRCODE='42501';
+        END IF;
+        IF NEW.assignee_user_id IS NOT NULL AND NOT EXISTS (
+            SELECT 1 FROM isp.memberships m
+            JOIN isp.users u ON u.id=m.user_id
+            JOIN isp.role_permissions rp ON rp.role_key=m.role_key
+            WHERE m.tenant_id=NEW.tenant_id AND m.user_id=NEW.assignee_user_id
+              AND m.status='active' AND u.status='active' AND rp.permission_key='tickets.read'
+        ) THEN
+            RAISE EXCEPTION 'assignee not available' USING ERRCODE='23514';
+        END IF;
+    END IF;
+    IF NOT isp.ticket_has_permission('tickets.manage') THEN
+        IF OLD.assignee_user_id IS DISTINCT FROM isp.current_user_id()
+           OR NOT isp.ticket_has_permission('tickets.internal')
+           OR NEW.priority IS DISTINCT FROM OLD.priority
+           OR NEW.category_id IS DISTINCT FROM OLD.category_id
+           OR NEW.assignee_user_id IS DISTINCT FROM OLD.assignee_user_id
+           OR NEW.reopened_count IS DISTINCT FROM OLD.reopened_count
+           OR NEW.resolved_at IS DISTINCT FROM OLD.resolved_at
+           OR NEW.closed_at IS DISTINCT FROM OLD.closed_at THEN
+            RAISE EXCEPTION 'ticket change not allowed' USING ERRCODE='42501';
+        END IF;
     END IF;
     IF NEW.status=OLD.status THEN RETURN NEW; END IF;
     IF NOT (
@@ -183,4 +211,43 @@ CREATE TRIGGER ticket_messages_immutable BEFORE UPDATE OR DELETE ON isp.ticket_m
     FOR EACH ROW EXECUTE FUNCTION isp.reject_mutation();
 CREATE TRIGGER ticket_events_immutable BEFORE UPDATE OR DELETE ON isp.ticket_events
     FOR EACH ROW EXECUTE FUNCTION isp.reject_mutation();
+-- Only this fixed initializer may insert defaults for a staff reader.
+-- FORCE RLS also applies to the function owner, so its policy is explicit.
+CREATE POLICY ticket_categories_seed ON isp.ticket_categories FOR INSERT TO isp_migrator
+    WITH CHECK (tenant_id=isp.current_tenant_id() AND isp.ticket_has_permission('tickets.read'));
+CREATE POLICY ticket_categories_seed_read ON isp.ticket_categories FOR SELECT TO isp_migrator
+    USING (tenant_id=isp.current_tenant_id() AND isp.ticket_has_permission('tickets.read'));
+CREATE FUNCTION isp.seed_ticket_categories() RETURNS void
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, isp AS $$
+BEGIN
+    IF NOT isp.ticket_has_permission('tickets.read') THEN
+        RAISE EXCEPTION 'ticket access not allowed' USING ERRCODE='42501';
+    END IF;
+    INSERT INTO isp.ticket_categories(tenant_id,name,sort_order)
+    SELECT isp.current_tenant_id(), v.name, v.position
+    FROM (VALUES ('Billing',1),('Connection',2),('Speed',3),('Hotspot',4),('Installation',5),('Other',6)) v(name,position)
+    WHERE NOT EXISTS (
+        SELECT 1 FROM isp.ticket_categories WHERE tenant_id=isp.current_tenant_id()
+    )
+    ON CONFLICT (tenant_id,name) DO NOTHING;
+END $$;
+REVOKE ALL ON FUNCTION isp.seed_ticket_categories() FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION isp.seed_ticket_categories() TO isp_app;
+
+-- Allocate within the same transaction as the ticket insert. Rollback
+-- restores the counter, and UPDATE locks the tenant's single counter row.
+CREATE FUNCTION isp.next_ticket_number() RETURNS bigint
+LANGUAGE plpgsql SET search_path = pg_catalog, isp AS $$
+DECLARE allocated bigint;
+BEGIN
+    INSERT INTO isp.ticket_counters(tenant_id) VALUES (isp.current_tenant_id())
+    ON CONFLICT (tenant_id) DO NOTHING;
+    UPDATE isp.ticket_counters SET next_number=next_number+1
+    WHERE tenant_id=isp.current_tenant_id()
+    RETURNING next_number-1 INTO STRICT allocated;
+    RETURN allocated;
+END $$;
+REVOKE ALL ON FUNCTION isp.next_ticket_number() FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION isp.next_ticket_number() TO isp_app;
+
 INSERT INTO isp.schema_version(version) VALUES (40);
