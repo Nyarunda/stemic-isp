@@ -145,7 +145,9 @@ async fn real_roles_assignment_privacy_and_direct_sql() {
         return;
     };
     let (tenant, owner, payload) = fixture(&app).await;
-    let created = app.post("/api/tickets", Some(&owner), payload.clone()).await;
+    let created = app
+        .post("/api/tickets", Some(&owner), payload.clone())
+        .await;
     assert_eq!(created.status, StatusCode::CREATED);
     let id: uuid::Uuid = created.body["id"].as_str().unwrap().parse().unwrap();
     let path = format!("/api/tickets/{id}");
@@ -158,7 +160,10 @@ async fn real_roles_assignment_privacy_and_direct_sql() {
         )
         .await;
     // SELECT FOR UPDATE may hide the unassigned row under RLS.
-    assert!(matches!(denied.status, StatusCode::FORBIDDEN | StatusCode::NOT_FOUND));
+    assert!(matches!(
+        denied.status,
+        StatusCode::FORBIDDEN | StatusCode::NOT_FOUND
+    ));
     let assigned = app
         .post(
             &format!("{path}/assign"),
@@ -187,12 +192,17 @@ async fn real_roles_assignment_privacy_and_direct_sql() {
         )
         .await
         .unwrap();
-        let changed = sqlx::query("UPDATE isp.tickets SET priority='high' WHERE tenant_id=$1 AND id=$2")
-            .bind(tenant)
-            .bind(id)
-            .execute(&mut *tx)
-            .await;
-        assert_eq!(changed.map(|r| r.rows_affected() == 1).unwrap_or(false), manager, "{role}");
+        let changed =
+            sqlx::query("UPDATE isp.tickets SET priority='high' WHERE tenant_id=$1 AND id=$2")
+                .bind(tenant)
+                .bind(id)
+                .execute(&mut *tx)
+                .await;
+        assert_eq!(
+            changed.map(|r| r.rows_affected() == 1).unwrap_or(false),
+            manager,
+            "{role}"
+        );
         tx.rollback().await.unwrap();
         let note = app
             .post(
@@ -201,9 +211,21 @@ async fn real_roles_assignment_privacy_and_direct_sql() {
                 json!({"visibility":"internal","body":"private matrix note"}),
             )
             .await;
-        assert_eq!(note.status, if actor { StatusCode::CREATED } else { StatusCode::FORBIDDEN }, "{role}");
+        assert_eq!(
+            note.status,
+            if actor {
+                StatusCode::CREATED
+            } else {
+                StatusCode::FORBIDDEN
+            },
+            "{role}"
+        );
         let view = app.get(&path, &cookie).await;
-        assert_eq!(view.body.to_string().contains("private matrix note"), actor, "{role}");
+        assert_eq!(
+            view.body.to_string().contains("private matrix note"),
+            actor,
+            "{role}"
+        );
         let mut tx = isp_api::db::begin_scoped(
             &app.app_pool,
             &isp_api::db::Scope {
@@ -249,7 +271,14 @@ async fn lifecycle_and_validation() {
     assert_eq!(created.status, StatusCode::CREATED);
     let path = format!("/api/tickets/{}", created.body["id"].as_str().unwrap());
     let mut revision = 1;
-    for status in ["in_progress", "pending_customer", "in_progress", "resolved", "closed", "open"] {
+    for status in [
+        "in_progress",
+        "pending_customer",
+        "in_progress",
+        "resolved",
+        "closed",
+        "open",
+    ] {
         let result = app
             .call(
                 Method::PATCH,
@@ -281,5 +310,9 @@ async fn lifecycle_and_validation() {
     assert_eq!(too_long.status, StatusCode::BAD_REQUEST);
     let detail = app.get(&path, &owner).await;
     assert_eq!(detail.body["ticket"]["reopened_count"], 1);
-    assert!(detail.body["events"].as_array().unwrap().iter().any(|e| e["kind"] == "reopened"));
+    assert!(detail.body["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|e| e["kind"] == "reopened"));
 }
