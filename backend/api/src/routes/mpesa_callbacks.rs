@@ -489,6 +489,94 @@ pub async fn confirmation(
     Ok(Json(contract::acknowledgement()))
 }
 
+/// UNVERIFIED STK callback contract. A success is only a receipt claim.
+pub async fn stk_result(
+    State(state): State<AppState>,
+    meta: ClientMeta,
+    Path((tenant_id, token, request_id)): Path<(Uuid, String, Uuid)>,
+    body: Bytes,
+) -> ApiResult<Json<Value>> {
+    let environment = admit(&state, &meta, tenant_id, &token, body.len()).await?;
+    if environment != "sandbox" {
+        return Err(ApiError::Forbidden);
+    }
+    let value: Value = serde_json::from_slice(&body)
+        .map_err(|_| bad("unreadable STK result"))?;
+    let result = &value["Body"]["stkCallback"];
+    let checkout = result["CheckoutRequestID"].as_str()
+        .filter(|s| !s.is_empty() && s.len() <= 128
+            && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-'))
+        .ok_or_else(|| bad("unreadable STK result"))?;
+    let code = result["ResultCode"].as_i64()
+        .ok_or_else(|| bad("unreadable STK result"))?;
+    let mut tx = db::begin_scoped(&state.pool, &worker(tenant_id)).await?;
+    let known: Option<(Uuid, String, String)> = sqlx::query_as(
+        "SELECT id, shortcode, account_reference FROM isp.mpesa_stk_requests
+         WHERE tenant_id=$1 AND id=$2 AND state IN ('created','sent','expired','answered')
+         AND (checkout_request_id=$3 OR checkout_request_id IS NULL) FOR UPDATE"
+    ).bind(tenant_id).bind(request_id).bind(checkout).fetch_optional(&mut *tx).await?;
+    if code != 0 {
+        if let Some((id, _, _)) = known {
+            sqlx::query("UPDATE isp.mpesa_stk_requests SET state='failed',updated_at=now()
+                         WHERE tenant_id=$1 AND id=$2 AND state IN ('created','sent')")
+                .bind(tenant_id).bind(id).execute(&mut *tx).await?;
+        }
+        tx.commit().await?;
+        return Ok(Json(contract::acknowledgement()));
+    }
+    let items = result["CallbackMetadata"]["Item"].as_array()
+        .ok_or_else(|| bad("unreadable STK result"))?;
+    let field = |name: &str| -> Option<String> {
+        let mut matching = items.iter().filter(|v| v["Name"].as_str() == Some(name));
+        let first = matching.next()?;
+        if matching.next().is_some() { return None; }
+        match &first["Value"] {
+            Value::String(s) => Some(s.clone()),
+            Value::Number(n) => Some(n.to_string()),
+            _ => None,
+        }
+    };
+    // Missing receipt facts never pay an order. The original C2B callback
+    // can still deliver a complete receipt independently.
+    let (Some(trans_id), Some(amount), Some(raw_time)) =
+        (field("MpesaReceiptNumber"), field("Amount"), field("TransactionDate")) else {
+        tx.commit().await?;
+        return Ok(Json(contract::acknowledgement()));
+    };
+    let shortcode = match &known {
+        Some((_, shortcode, _)) => shortcode.clone(),
+        None => sqlx::query_scalar::<_, String>(
+            "SELECT paybill_shortcode FROM isp.mpesa_settings WHERE tenant_id=$1
+             AND environment='sandbox' AND paybill_shortcode IS NOT NULL")
+            .bind(tenant_id).fetch_optional(&mut *tx).await?
+            .ok_or_else(|| bad("receiving shortcode unavailable"))?,
+    };
+    // STK metadata does not independently establish shortcode. Store the
+    // expected shortcode as a claim only; independent verification is required.
+    let synthetic = json!({
+        "TransID": trans_id, "TransAmount": amount, "TransTime": raw_time,
+        "BusinessShortCode": shortcode,
+        "BillRefNumber": known.as_ref().map(|(_, _, reference)| reference)
+    });
+    let bytes = serde_json::to_vec(&synthetic).map_err(|_| bad("unreadable STK result"))?;
+    let receipt = contract::parse_confirmation(&bytes)
+        .map_err(|_| bad("unreadable STK result"))?.into_receipt(environment);
+    let outcome = receipts::ingest(&mut tx, tenant_id, &receipt).await?;
+    if let (Some((id, _, _)), Ingested::Stored(receipt_id) | Ingested::Duplicate(receipt_id)) =
+        (known, outcome) {
+        sqlx::query(
+            "UPDATE isp.mpesa_stk_requests SET state='answered',checkout_request_id=$3,
+             receipt_id=$4,updated_at=now()
+             WHERE tenant_id=$1 AND id=$2 AND amount_minor=$5 AND shortcode=$6
+               AND receipt_id IS NULL AND NOT EXISTS (
+                   SELECT 1 FROM isp.mpesa_stk_requests WHERE tenant_id=$1 AND receipt_id=$4)"
+        ).bind(tenant_id).bind(id).bind(checkout).bind(receipt_id)
+        .bind(receipt.amount_minor).bind(&receipt.shortcode).execute(&mut *tx).await?;
+    }
+    tx.commit().await?;
+    Ok(Json(contract::acknowledgement()))
+}
+
 /// Safaricom's answer to a Transaction Status question. The address carries the
 /// id of the question, so the answer is tied to one receipt by us, not by
 /// anything Safaricom echoes. It can verify a receipt only if it establishes all
