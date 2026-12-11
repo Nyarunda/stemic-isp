@@ -2,10 +2,14 @@
 from contextlib import ExitStack
 import hashlib
 import hmac
+from pathlib import Path
+import subprocess
+import sys
 import unittest
 from unittest.mock import patch
 
 import runtime_owner_3a as owner
+import confined_trace_3a as trace
 
 
 class OwnerContractTests(unittest.TestCase):
@@ -84,7 +88,7 @@ class OwnerContractTests(unittest.TestCase):
         for index, (name, code) in enumerate(cases):
             with self.subTest(name=name), ExitStack() as stack:
                 for earlier, _ in cases[:index]:
-                    stack.enter_context(patch.object(owner.trace, earlier))
+                    stack.enter_context(patch.object(trace, earlier))
                 review = stack.enter_context(patch.object(owner, "review_trace_contracts"))
                 with self.assertRaisesRegex(owner.lab.Blocked, code):
                     owner.start_trace_owner({})
@@ -99,3 +103,37 @@ class OwnerContractTests(unittest.TestCase):
                 owner.start_trace_owner(data)
         self.assertIs(data["lifecycle"].state, owner.lifecycle_model.State.SPAWNED)
         self.assertEqual(data["handoff"].sequence, 0)
+
+    def test_standalone_imports_in_fresh_interpreters(self):
+        # Spawn Python only to import modules; no lab action or entrypoint.
+        lab_dir = Path(__file__).resolve().parent
+        modules = sorted(lab_dir.glob("*_3a.py"))
+        self.assertTrue(modules)
+        for module in modules:
+            with self.subTest(module=module.stem):
+                result = subprocess.run(
+                    [sys.executable, "-B", "-c",
+                     "import importlib; importlib.import_module(" + repr(module.stem) + ")"],
+                    cwd=lab_dir, capture_output=True, text=True, timeout=30,
+                    check=False)
+                self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_existing_owner_entrypoints_refuse_before_os_access(self):
+        # Keep the original freeze assertions and check the new barriers
+        # separately, with only the pre-existing gate mocked.
+        with patch.object(owner.os, "fstat") as fstat, \
+                patch.object(owner.os, "listdir") as listing, \
+                patch.object(owner.contain, "context") as context:
+            for fn, args in ((owner.run, ()),
+                             (owner.bind_runtime_owner, ({}, None, (), None))):
+                with self.subTest(fn=fn.__name__):
+                    with self.assertRaisesRegex(owner.lab.Blocked,
+                                                "preparation_only_execution_blocked"):
+                        fn(*args)
+                    with patch.object(owner, "gate"):
+                        with self.assertRaisesRegex(owner.lab.Blocked,
+                                                    "trace_phase_handoff_not_implemented"):
+                            fn(*args)
+            fstat.assert_not_called()
+            listing.assert_not_called()
+            context.assert_not_called()
