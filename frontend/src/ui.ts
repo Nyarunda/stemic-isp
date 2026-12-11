@@ -1,12 +1,13 @@
 import { reactive } from 'vue'
 type Kind = 'success' | 'error' | 'warning'
-type Notice = 'saved' | 'created' | 'invited' | 'updated' | 'failed' | 'busy' | 'invitationConfig' | 'rateLimit'
+type Notice = 'saved' | 'created' | 'invited' | 'updated' | 'failed' | 'busy' | 'invitationConfig' | 'rateLimit' | 'invitationRevoked' | 'invitationFailed'
 const messages: Record<Notice, string> = {
   saved:'Changes saved.', created:'Record created.', invited:'Invitation recorded.', updated:'Update completed.',
   failed:'The action could not be completed. Check the form and try again.',
   busy:'The server is busy. Try again in a moment.',
   invitationConfig:'Invitation delivery is not configured.',
   rateLimit:'Too many requests. Try again later.',
+  invitationRevoked:'Invitation revoked.', invitationFailed:'Invitation recorded, but delivery failed.',
 }
 function preference(key: string, fallback: string) { try { return localStorage.getItem(key) ?? fallback } catch { return fallback } }
 function persist(key: string, value: string) { try { localStorage.setItem(key,value) } catch { /* Optional preference. */ } }
