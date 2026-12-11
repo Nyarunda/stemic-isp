@@ -46,6 +46,7 @@ fn transition(old: &str, new: &str, manager: bool) -> bool {
         }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn event(
     conn: &mut PgConnection,
     tenant: Uuid,
