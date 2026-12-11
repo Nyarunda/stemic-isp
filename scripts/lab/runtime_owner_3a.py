@@ -17,7 +17,6 @@ import external_containment_3a as ext
 import fixture_network_3a as network
 import provision_3a as provision
 import readback_stream_3a as stream
-import confined_trace_3a as trace
 import trace_writer_3a as writer_model
 import tracee_lifecycle_3a as lifecycle_model
 import watchdog_3a as watchdog_model
@@ -325,6 +324,9 @@ class DrainInspector:
 
 def require_trace_contracts():
     """Additional unconditional admission barriers; no model can waive them."""
+    # Lazy import: owned_witness reaches this module through owned_process.
+    import confined_trace_3a as trace
+
     trace.require_phase_handoff()
     trace.require_kernel_confinement()
     trace.require_exclusive_writer()
