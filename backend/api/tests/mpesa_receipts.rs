@@ -2129,7 +2129,8 @@ async fn stk_expired_verified_sandbox_receipt_simulates_once_without_money_or_pa
             &app,
             isp.tenant,
             "SELECT count(*) FROM isp.mpesa_simulated_fulfilments WHERE tenant_id=$1"
-        ),
+        )
+        .await,
         1
     );
     assert_eq!(
@@ -2137,7 +2138,8 @@ async fn stk_expired_verified_sandbox_receipt_simulates_once_without_money_or_pa
             &app,
             isp.tenant,
             "SELECT count(*) FROM isp.hotspot_passes WHERE tenant_id=$1"
-        ),
+        )
+        .await,
         0
     );
     assert_eq!(journal_entries(&app, isp.tenant).await, before);
@@ -2175,7 +2177,8 @@ async fn stk_production_receipt_matching_reference_stays_on_production_path() {
             &app,
             isp.tenant,
             "SELECT count(*) FROM isp.mpesa_simulated_fulfilments WHERE tenant_id=$1"
-        ),
+        )
+        .await,
         0
     );
     let mut tx = db::begin_scoped(&app.app_pool, &worker(isp.tenant))
