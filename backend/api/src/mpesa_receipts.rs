@@ -1043,9 +1043,15 @@ async fn process_one(state: &AppState, tenant_id: Uuid, receipt_id: Uuid) -> Api
                      AND s.state IN ('created','sent','expired')))
                    AND NOT EXISTS (SELECT 1 FROM isp.mpesa_simulated_fulfilments f
                      WHERE f.tenant_id=s.tenant_id AND (f.order_id=s.order_id OR f.receipt_id=$2))
-                 ORDER BY (s.receipt_id IS NOT NULL) DESC,s.id LIMIT 1 FOR UPDATE OF s"
-            ).bind(tenant_id).bind(receipt_id).bind(row.amount_minor)
-                .bind(&row.shortcode).bind(&row.bill_ref).fetch_optional(&mut *tx).await?;
+                 ORDER BY (s.receipt_id IS NOT NULL) DESC,s.id LIMIT 1 FOR UPDATE OF s",
+            )
+            .bind(tenant_id)
+            .bind(receipt_id)
+            .bind(row.amount_minor)
+            .bind(&row.shortcode)
+            .bind(&row.bill_ref)
+            .fetch_optional(&mut *tx)
+            .await?;
             if let Some((request_id, order_id)) = matched {
                 sqlx::query("UPDATE isp.mpesa_stk_requests SET receipt_id=$3,state='answered',updated_at=now()
                              WHERE tenant_id=$1 AND id=$2")
@@ -1056,8 +1062,15 @@ async fn process_one(state: &AppState, tenant_id: Uuid, receipt_id: Uuid) -> Api
                     .bind(tenant_id).bind(order_id).bind(request_id).bind(receipt_id)
                     .execute(&mut *tx).await?;
                 if inserted.rows_affected() == 1 {
-                    audit_event(&mut tx, "mpesa.stk.simulated", tenant_id, Actor::default(),
-                        receipt_id, json!({"order_id":order_id})).await?;
+                    audit_event(
+                        &mut tx,
+                        "mpesa.stk.simulated",
+                        tenant_id,
+                        Actor::default(),
+                        receipt_id,
+                        json!({"order_id":order_id}),
+                    )
+                    .await?;
                 }
                 reschedule(&mut tx, tenant_id, receipt_id, 1440).await?;
                 tx.commit().await?;
