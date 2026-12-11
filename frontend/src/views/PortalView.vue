@@ -20,7 +20,11 @@ const redeemed = ref<{ plan_name: string; duration_minutes: number } | null>(nul
 interface StkView { id: string; order_id: string; state: string; amount_minor: number; phone_hint: string }
 const stk = ref<StkView | null>(null)
 let payKey = newKey()
-let checking = false
+const checking = ref(false)
+const polling = ref(false)
+const clock = ref(Date.now())
+let pollDeadline = 0
+let disposed = false
 let orderKey = newKey()
 let poll: ReturnType<typeof setInterval> | undefined
 
@@ -61,32 +65,38 @@ function pick(offer: PassOffer) {
 
 function stopPolling() {
   if (poll) { clearInterval(poll); poll = undefined }
+  polling.value = false
 }
 
 const retryable = computed(() => !stk.value || ['expired', 'failed'].includes(stk.value.state))
-const orderExpired = computed(() => !!order.value && Date.parse(order.value.expires_at) <= Date.now())
+const orderExpired = computed(() => !!order.value && Date.parse(order.value.expires_at) <= clock.value)
 
 async function refreshOrder() {
-  if (!order.value || checking) return
+  clock.value = Date.now()
+  if (polling.value && clock.value >= pollDeadline) { stopPolling(); return }
+  if (!order.value || checking.value || disposed || busy.value) return
   const id = order.value.id
   const base = `/public/portal/${encodeURIComponent(slug.value)}/orders/${id}`
-  checking = true
+  checking.value = true
   try {
     const current = await api<HotspotOrder>('GET', base)
     const payment = await api<StkView | null>('GET', `${base}/pay`)
-    if (order.value?.id !== id) return
+    if (disposed || order.value?.id !== id || busy.value) return
     order.value = current
     stk.value = payment
-    if (current.status === 'paid' || payment?.state === 'simulated_paid') stopPolling()
+    if (current.status === 'paid' || payment?.state === 'simulated_paid' || payment?.state === 'failed'
+      || (orderExpired.value && (!payment || payment.state === 'expired'))) stopPolling()
   } catch {
     // A failed poll is not proof that payment failed.
   } finally {
-    checking = false
+    checking.value = false
   }
 }
 
 async function buy() {
-  if (!choice.value || busy.value || !retryable.value) return
+  clock.value = Date.now()
+  if (!choice.value || busy.value || checking.value || !retryable.value) return
+  stopPolling()
   if (!phone.value.trim()) { error.value = 'Enter your M-Pesa phone number.'; return }
   if (orderExpired.value) { error.value = 'Order expired. Select a pass again.'; return }
   busy.value = true
@@ -108,8 +118,10 @@ async function buy() {
       : e instanceof Error ? e.message : String(e)
   } finally {
     busy.value = false
-    if (order.value) {
+    if (order.value && !disposed) {
       stopPolling()
+      pollDeadline = Date.now() + 15 * 60 * 1000
+      polling.value = true
       poll = setInterval(() => void refreshOrder(), 3000)
       void refreshOrder()
     }
@@ -134,7 +146,7 @@ async function redeemVoucher() {
 }
 
 onMounted(load)
-onUnmounted(stopPolling)
+onUnmounted(() => { disposed = true; stopPolling() })
 </script>
 
 <template>
@@ -172,7 +184,8 @@ onUnmounted(stopPolling)
         <form v-if="choice" class="card" @submit.prevent="buy">
           <label for="phone">M-Pesa phone number</label>
           <input id="phone" v-model="phone" inputmode="tel" autocomplete="tel" placeholder="0712 345 678" :disabled="!!order || busy" required />
-          <button class="pay" type="submit" :disabled="busy || !retryable || orderExpired">
+          <p v-if="order" class="muted">To change your phone number, select a pass again. If you already approved payment, check its status first.</p>
+          <button class="pay" type="submit" :disabled="busy || checking || !retryable || orderExpired">
             {{ busy ? 'Please wait…' : `Test pay ${formatKes(order?.gross_minor ?? choice.price_minor)}` }}
           </button>
           <p v-if="stk?.state === 'created' || stk?.state === 'sent'" class="muted" role="status">Waiting for your M-Pesa prompt or confirmation…</p>
@@ -180,6 +193,7 @@ onUnmounted(stopPolling)
           <p v-else-if="stk?.state === 'expired'" class="muted" role="status">Prompt timed out. A late payment can still be checked. Do not pay again if you already approved it.</p>
           <p v-else-if="stk?.state === 'failed'" class="muted" role="status">Prompt failed. You may try again.</p>
           <p v-if="orderExpired" class="muted">Order expired; late receipts can still be reconciled.</p>
+          <button v-if="order && !polling" type="button" :disabled="busy || checking" @click="refreshOrder">Check again</button>
         </form>
         <details v-if="!choice || !order" class="card voucher">
           <summary>Have a voucher?</summary>
