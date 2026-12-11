@@ -91,7 +91,7 @@ onMounted(load)
     </form>
     </AppDialog>
 
-    <InvitationList v-if="manage" path="/invitations" :revision="revision" @issued="issued = $event" @changed="load" />
+    <InvitationList v-if="manage" path="/invitations" :revision="revision" @changed="load" />
 
     <div class="card card-flush">
       <div class="table-wrap">
