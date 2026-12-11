@@ -1,0 +1,45 @@
+import { reactive } from 'vue'
+type Kind = 'success' | 'error' | 'warning'
+type Notice = 'saved' | 'created' | 'invited' | 'updated' | 'failed' | 'busy' | 'invitationConfig' | 'rateLimit'
+const messages: Record<Notice, string> = {
+  saved:'Changes saved.', created:'Record created.', invited:'Invitation recorded.', updated:'Update completed.',
+  failed:'The action could not be completed. Check the form and try again.',
+  busy:'The server is busy. Try again in a moment.',
+  invitationConfig:'Invitation delivery is not configured.',
+  rateLimit:'Too many requests. Try again later.',
+}
+function preference(key: string, fallback: string) { try { return localStorage.getItem(key) ?? fallback } catch { return fallback } }
+function persist(key: string, value: string) { try { localStorage.setItem(key,value) } catch { /* Optional preference. */ } }
+export const ui = reactive({ theme: preference('stemic-theme','light') === 'dark' ? 'dark' : 'light', sound: preference('stemic-sound','on') !== 'off', toasts: [] as { id:number; kind:Kind; text:string }[] })
+export function applyTheme() { document.documentElement.dataset.theme = ui.theme }
+export function toggleTheme() { ui.theme = ui.theme === 'light' ? 'dark' : 'light'; persist('stemic-theme',ui.theme); applyTheme() }
+export function toggleSound() { ui.sound = !ui.sound; persist('stemic-sound',ui.sound ? 'on':'off') }
+let audio: AudioContext | undefined
+let activated = false
+export function activateAudio(event: Event) {
+  if (!event.isTrusted) return
+  activated = true
+  if (!ui.sound) return
+  try { audio ??= new AudioContext(); void audio.resume().catch(() => {}) } catch { /* Audio unavailable. */ }
+}
+function tone(kind: Kind) {
+  if (!activated || !ui.sound || !audio || audio.state !== 'running') return
+  try {
+    const oscillator = audio.createOscillator(); const gain = audio.createGain(); const now = audio.currentTime
+    oscillator.type = 'sine'; oscillator.frequency.setValueAtTime(kind === 'success' ? 660 : 330,now)
+    oscillator.frequency.setValueAtTime(kind === 'success' ? 880 : 220,now + .075)
+    gain.gain.setValueAtTime(.0001,now); gain.gain.exponentialRampToValueAtTime(.035,now+.015); gain.gain.exponentialRampToValueAtTime(.0001,now+.16)
+    oscillator.connect(gain); gain.connect(audio.destination); oscillator.start(now); oscillator.stop(now+.17)
+  } catch { /* Audio is optional. */ }
+}
+let sequence=0
+export function dismiss(id:number) { const index=ui.toasts.findIndex(t=>t.id===id); if(index>=0)ui.toasts.splice(index,1) }
+// Only fixed catalogue messages are accepted. Never pass server bodies or user data.
+export function notify(kind:Kind, notice:Notice) {
+  const text=messages[notice]
+  if (!text || ui.toasts.some(t=>t.text===text)) return
+  const id=++sequence
+  if(ui.toasts.length>=4)ui.toasts.shift()
+  ui.toasts.push({id,kind,text}); tone(kind)
+  window.setTimeout(()=>dismiss(id),kind==='error'?9000:4500)
+}
