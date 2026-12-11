@@ -2255,3 +2255,52 @@ async fn stk_wrong_amount_shortcode_reference_and_pending_receipts_never_simulat
         4
     );
 }
+
+
+#[tokio::test]
+async fn stk_callback_requires_admission_and_never_verifies_by_itself() {
+    let Some(app) = common::setup().await else {
+        return;
+    };
+    let isp = isp(&app, false).await;
+    let (_, request, _) = stk_fixture(&app, &isp).await;
+    let sandbox = new_token(&app, &isp.owner, "sandbox").await;
+    let production = new_token(&app, &isp.owner, "production").await;
+    let path = format!("{}/stk/{request}", sandbox.trim_end_matches("/confirmation"));
+    let prod_path = format!("{}/stk/{request}", production.trim_end_matches("/confirmation"));
+    let token = sandbox.split('/').nth(5).unwrap();
+    let bad_path = path.replace(token, &"0".repeat(64));
+    let empty = json!({"Body":{"stkCallback":{
+        "CheckoutRequestID":"mock-checkout-1","ResultCode":0,
+        "CallbackMetadata":{"Item":[]}
+    }}}).to_string();
+    let peer = "203.0.113.9";
+    assert_eq!(callback(&app, &bad_path, peer, empty.clone()).await.0, StatusCode::NOT_FOUND);
+    assert_eq!(callback(&app, &prod_path, peer, empty.clone()).await.0, StatusCode::NOT_FOUND);
+    assert_eq!(callback(&app, &path, peer, empty).await.0, StatusCode::OK);
+    assert_eq!(
+        count(&app, isp.tenant, "SELECT count(*) FROM isp.mpesa_receipts WHERE tenant_id=$1").await,
+        0
+    );
+    let claim = json!({"Body":{"stkCallback":{
+        "CheckoutRequestID":"mock-checkout-1","ResultCode":0,
+        "CallbackMetadata":{"Item":[
+            {"Name":"MpesaReceiptNumber","Value":"STK1234567"},
+            {"Name":"Amount","Value":100},
+            {"Name":"TransactionDate","Value":20260101123000}
+        ]}
+    }}}).to_string();
+    for _ in 0..2 {
+        assert_eq!(callback(&app, &path, peer, claim.clone()).await.0, StatusCode::OK);
+    }
+    assert_eq!(
+        count(&app, isp.tenant,
+            "SELECT count(*) FROM isp.mpesa_receipts WHERE tenant_id=$1 AND verification='pending'").await,
+        1
+    );
+    assert_eq!(
+        count(&app, isp.tenant,
+            "SELECT count(*) FROM isp.mpesa_simulated_fulfilments WHERE tenant_id=$1").await,
+        0
+    );
+}
