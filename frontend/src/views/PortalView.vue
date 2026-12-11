@@ -17,6 +17,10 @@ const order = ref<HotspotOrder | null>(null)
 const voucher = ref('')
 const voucherPhone = ref('')
 const redeemed = ref<{ plan_name: string; duration_minutes: number } | null>(null)
+interface StkView { id: string; order_id: string; state: string; amount_minor: number; phone_hint: string }
+const stk = ref<StkView | null>(null)
+let payKey = newKey()
+let checking = false
 let orderKey = newKey()
 let poll: ReturnType<typeof setInterval> | undefined
 
@@ -45,6 +49,10 @@ async function load() {
 }
 
 function pick(offer: PassOffer) {
+  if (busy.value) return
+  stopPolling()
+  stk.value = null
+  payKey = newKey()
   choice.value = offer
   order.value = null
   error.value = ''
@@ -55,37 +63,56 @@ function stopPolling() {
   if (poll) { clearInterval(poll); poll = undefined }
 }
 
+const retryable = computed(() => !stk.value || ['expired', 'failed'].includes(stk.value.state))
+const orderExpired = computed(() => !!order.value && Date.parse(order.value.expires_at) <= Date.now())
+
 async function refreshOrder() {
-  if (!order.value) return
+  if (!order.value || checking) return
+  const id = order.value.id
+  const base = `/public/portal/${encodeURIComponent(slug.value)}/orders/${id}`
+  checking = true
   try {
-    order.value = await api<HotspotOrder>('GET', `/public/portal/${encodeURIComponent(slug.value)}/orders/${order.value.id}`)
-    if (order.value.status === 'paid' || Date.parse(order.value.expires_at) < Date.now()) stopPolling()
+    const current = await api<HotspotOrder>('GET', base)
+    const payment = await api<StkView | null>('GET', `${base}/pay`)
+    if (order.value?.id !== id) return
+    order.value = current
+    stk.value = payment
+    if (current.status === 'paid' || payment?.state === 'simulated_paid') stopPolling()
   } catch {
-    // Keep waiting; the next check may succeed.
+    // A failed poll is not proof that payment failed.
+  } finally {
+    checking = false
   }
 }
 
 async function buy() {
-  if (!choice.value || busy.value) return
+  if (!choice.value || busy.value || !retryable.value) return
   if (!phone.value.trim()) { error.value = 'Enter your M-Pesa phone number.'; return }
+  if (orderExpired.value) { error.value = 'Order expired. Select a pass again.'; return }
   busy.value = true
   error.value = ''
   try {
     const base = `/public/portal/${encodeURIComponent(slug.value)}/orders`
-    order.value = await api<HotspotOrder>('POST', base, {
-      plan_id: choice.value.id, phone: phone.value, idempotency_key: orderKey,
-    })
-    // Development only: confirms the payment when the mock is switched on. With
-    // real M-Pesa this address does not exist and the page just waits.
-    try { order.value = await api<HotspotOrder>('POST', `${base}/${order.value.id}/mock-pay`) } catch { /* not enabled */ }
-    stopPolling()
-    if (order.value.status !== 'paid') poll = setInterval(() => void refreshOrder(), 3000)
+    if (!order.value) {
+      order.value = await api<HotspotOrder>('POST', base, {
+        plan_id: choice.value.id, phone: phone.value, idempotency_key: orderKey,
+      })
+    }
+    // A new attempt is explicit; reuse the key after an ambiguous HTTP error.
+    if (stk.value && ['expired', 'failed'].includes(stk.value.state)) payKey = newKey()
+    stk.value = null
+    stk.value = await api<StkView>('POST', `${base}/${order.value.id}/pay`, { idempotency_key: payKey })
   } catch (e) {
     error.value = e instanceof ApiError && e.status === 429
-      ? 'Too many attempts. Please wait a few minutes and try again.'
+      ? 'Too many attempts. Please wait and try again.'
       : e instanceof Error ? e.message : String(e)
   } finally {
     busy.value = false
+    if (order.value) {
+      stopPolling()
+      poll = setInterval(() => void refreshOrder(), 3000)
+      void refreshOrder()
+    }
   }
 }
 
@@ -125,6 +152,10 @@ onUnmounted(stopPolling)
         <h2>Voucher accepted</h2>
         <p>Your {{ formatDuration(redeemed.duration_minutes) }} pass is recorded. Keep this page open while we connect you.</p>
       </section>
+      <section v-else-if="stk?.state === 'simulated_paid'" class="card done" role="status">
+        <h2>Test payment confirmed (sandbox)</h2>
+        <p>No real internet access or financial entry was created.</p>
+      </section>
       <section v-else-if="order?.status === 'paid'" class="card done" role="status">
         <h2>Payment received</h2>
         <p>Your {{ formatDuration(order.duration_minutes) }} pass is recorded. Keep this page open while we connect you.</p>
@@ -133,18 +164,22 @@ onUnmounted(stopPolling)
         <p v-if="!page.plans.length" class="msg">No passes are on sale right now.</p>
         <div class="offers">
           <button v-for="offer in page.plans" :key="offer.id" type="button" class="offer"
-            :class="{ chosen: choice?.id === offer.id }" @click="pick(offer)">
+            :class="{ chosen: choice?.id === offer.id }" @click="pick(offer)" :disabled="busy">
             <span class="time">{{ formatDuration(offer.duration_minutes) }}</span>
             <span class="price">{{ formatKes(offer.price_minor) }}</span>
           </button>
         </div>
         <form v-if="choice" class="card" @submit.prevent="buy">
           <label for="phone">M-Pesa phone number</label>
-          <input id="phone" v-model="phone" inputmode="tel" autocomplete="tel" placeholder="0712 345 678" required />
-          <button class="pay" type="submit" :disabled="busy || order?.status === 'pending'">
-            {{ busy ? 'Please wait…' : `Pay ${formatKes(choice.price_minor)}` }}
+          <input id="phone" v-model="phone" inputmode="tel" autocomplete="tel" placeholder="0712 345 678" :disabled="!!order || busy" required />
+          <button class="pay" type="submit" :disabled="busy || !retryable || orderExpired">
+            {{ busy ? 'Please wait…' : `Test pay ${formatKes(order?.gross_minor ?? choice.price_minor)}` }}
           </button>
-          <p v-if="order?.status === 'pending'" class="muted" role="status">Waiting for your M-Pesa confirmation…</p>
+          <p v-if="stk?.state === 'created' || stk?.state === 'sent'" class="muted" role="status">Waiting for your M-Pesa prompt or confirmation…</p>
+          <p v-else-if="stk?.state === 'answered'" class="muted" role="status">Receipt received. Awaiting independent verification.</p>
+          <p v-else-if="stk?.state === 'expired'" class="muted" role="status">Prompt timed out. A late payment can still be checked. Do not pay again if you already approved it.</p>
+          <p v-else-if="stk?.state === 'failed'" class="muted" role="status">Prompt failed. You may try again.</p>
+          <p v-if="orderExpired" class="muted">Order expired; late receipts can still be reconciled.</p>
         </form>
         <details v-if="!choice || !order" class="card voucher">
           <summary>Have a voucher?</summary>
