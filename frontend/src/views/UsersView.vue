@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import AppDialog from '../components/AppDialog.vue'
+import { notify } from '../ui'
 import { computed, onMounted, reactive, ref } from 'vue'
 import { api, ApiError, formatTime, type Member, type Role, type IssuedInvitation } from '../api'
 import { can, session } from '../session'
@@ -35,6 +37,7 @@ async function create() {
     issued.value = await api<IssuedInvitation>('POST', '/invitations', { ...form })
     Object.assign(form, { email: '', display_name: '', role: 'support' })
     showForm.value = false
+    notify('success','invited')
     revision.value++
     await load()
   } catch (e) {
@@ -65,11 +68,14 @@ onMounted(load)
         <h1>Staff and roles</h1>
         <p class="muted">Who can sign in to this ISP, and what they can do.</p>
       </div>
-      <button v-if="manage" class="btn" type="button" @click="showForm = !showForm">{{ showForm ? 'Cancel' : 'Invite staff' }}</button>
+      <button v-if="manage" class="btn" type="button" @click="showForm = true; issued = null">{{ showForm ? 'Cancel' : 'Invite staff' }}</button>
     </div>
     <p v-if="error" class="error-text" role="alert">{{ error }}</p>
 
-    <form v-if="showForm" class="card" @submit.prevent="create">
+    <AppDialog v-if="showForm || issued" :title="issued ? 'Invitation details' : 'Invite staff'" :busy="issuing" @close="showForm = false; issued = null">
+    <InvitationDelivery v-if="issued" :issued="issued" @dismiss="issued = null; showForm = false" />
+    <form v-else class="card" @submit.prevent="create">
+      <p v-if="error" class="error-text" role="alert">{{ error }}</p>
       <div class="card-header">
         <h2>Invite staff</h2>
         <p class="description">Recipients choose their own password or sign in to consent. Owners and Finance must set up two-step sign-in.</p>
@@ -86,8 +92,8 @@ onMounted(load)
         <button class="btn" type="submit" :disabled="issuing">Send invitation</button>
       </div>
     </form>
+    </AppDialog>
 
-    <InvitationDelivery v-if="issued" :issued="issued" @dismiss="issued = null" />
     <InvitationList v-if="manage" path="/invitations" :revision="revision" @issued="issued = $event" @changed="load" />
 
     <div class="card card-flush">

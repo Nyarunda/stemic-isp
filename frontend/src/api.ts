@@ -2,6 +2,8 @@
 // cannot read; requests are same-origin through the Vite proxy (dev) or the
 // reverse proxy (production).
 
+import { notify } from './ui'
+
 export class ApiError extends Error {
   constructor(public status: number, public code: string, message: string) {
     super(message)
@@ -19,7 +21,14 @@ export async function api<T>(method: string, path: string, body?: unknown): Prom
   const payload: unknown = await response.json().catch(() => null)
   if (!response.ok) {
     const error = payload as { error?: string; message?: string } | null
-    throw new ApiError(response.status, error?.error ?? 'error', error?.message ?? response.statusText)
+    const invitation = /^\/(?:platform\/)?(?:tenant-invitations|invitations)(?:\/|$)/.test(path) || /\/owner-invitation$/.test(path)
+    const notConfigured = invitation && /invitation delivery (?:is )?not configured/i.test(error?.message ?? '')
+    const text = notConfigured ? 'Invitation delivery is not configured.' : response.status === 503 ? 'The server is busy. Try again in a moment.' : error?.message ?? response.statusText
+    if (notConfigured) notify('error','invitationConfig')
+    else if (response.status === 503) notify('error','busy')
+    else if (response.status === 429) notify('warning','rateLimit')
+    else if (method !== 'GET' && response.status >= 500) notify('error','failed')
+    throw new ApiError(response.status, error?.error ?? 'error', text)
   }
   return payload as T
 }

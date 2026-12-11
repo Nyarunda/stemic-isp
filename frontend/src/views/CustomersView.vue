@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import AppDialog from '../components/AppDialog.vue'
+import { notify } from '../ui'
 import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { api, formatTime, type Customer } from '../api'
 import { can, session } from '../session'
@@ -79,6 +81,7 @@ async function save() {
       notice.value = 'Customer saved.'
     }
     if (session.me?.active_tenant?.id !== tenantId) return
+    notify('success','saved')
     clearForm()
     await load()
   } catch (e) {
@@ -113,6 +116,7 @@ async function act(row: Customer, name: keyof typeof actions) {
   try {
     await api<Customer>('POST', `/customers/${row.id}/${action.path}`, { revision: row.revision })
     if (session.me?.active_tenant?.id === tenantId) {
+      notify('success','updated')
       notice.value = action.done
       await load()
     }
@@ -141,7 +145,9 @@ onUnmounted(() => { generation++; clearTimeout(timer) })
     <p v-if="notice" class="notice" role="status">{{ notice }}</p>
     <p v-if="error" class="error-text" role="alert">{{ error }}</p>
 
-    <form v-if="mode" class="card" @submit.prevent="save">
+    <AppDialog v-if="mode" :title="mode === 'create' ? 'Add customer' : 'Edit customer'" :busy="busy" @close="clearForm">
+    <form class="card" @submit.prevent="save">
+      <p v-if="error" class="error-text" role="alert">{{ error }}</p>
       <div class="card-header"><h2>{{ mode === 'create' ? 'Add customer' : 'Edit customer' }}</h2></div>
       <div class="card-content form-grid">
         <div class="field"><label for="c-name">Name</label><input id="c-name" v-model="form.name" class="input" maxlength="120" required /></div>
@@ -155,6 +161,7 @@ onUnmounted(() => { generation++; clearTimeout(timer) })
         </div>
       </div>
     </form>
+    </AppDialog>
 
     <div class="card card-flush">
       <div class="card-header">

@@ -1,9 +1,31 @@
 <script setup lang="ts">
-import { computed } from 'vue'
-import { useRouter } from 'vue-router'
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import { can, canPlatform, loginLabel, logout, selectTenant, session } from '../session'
 
+import { ui, toggleTheme, toggleSound } from '../ui'
 const router = useRouter()
+const route = useRoute()
+const menuOpen = ref(false)
+const menuRoot = ref<HTMLElement|null>(null)
+const menuButton = ref<HTMLButtonElement|null>(null)
+function items(){return Array.from(menuRoot.value?.querySelectorAll<HTMLElement>('[role="menuitem"]')??[])}
+function closeMenu(restore=false){menuOpen.value=false;if(restore)menuButton.value?.focus()}
+async function openMenu(last=false){menuOpen.value=true;await nextTick();const list=items();(last?list[list.length-1]:list[0])?.focus()}
+function menuKey(event:KeyboardEvent){
+  if(event.key==='Escape'){event.preventDefault();closeMenu(true);return}
+  if(event.key==='Tab'){closeMenu();return}
+  if(!['ArrowDown','ArrowUp','Home','End'].includes(event.key))return
+  event.preventDefault()
+  if(!menuOpen.value){void openMenu(event.key==='ArrowUp');return}
+  const list=items();const index=list.indexOf(document.activeElement as HTMLElement)
+  if(list.length)list[event.key==='Home'?0:event.key==='End'?list.length-1:(index+(event.key==='ArrowUp'?-1:1)+list.length)%list.length]?.focus()
+}
+function outside(event:PointerEvent){if(event.target instanceof Node&&!menuRoot.value?.contains(event.target))closeMenu()}
+onMounted(()=>document.addEventListener('pointerdown',outside))
+onUnmounted(()=>document.removeEventListener('pointerdown',outside))
+watch(()=>route.fullPath,()=>closeMenu())
+
 const me = computed(() => session.me)
 const initials = computed(() =>
   (me.value?.display_name ?? '?')
@@ -54,10 +76,6 @@ const groups = computed<{ label: string; items: NavItem[] }[]>(() => [
       { to: '/platform/staff', label: 'Support team', show: canPlatform('platform.staff.manage') },
     ],
   },
-  {
-    label: 'Account',
-    items: [{ to: '/profile', label: 'Profile and sign-in', show: true }],
-  },
 ])
 
 async function switchTenant(event: Event) {
@@ -103,23 +121,25 @@ async function signOut() {
           </div>
         </template>
       </nav>
-      <div class="sidebar-footer">
-        <div class="user">
-          <span class="avatar">{{ initials }}</span>
-          <div class="user-text">
-            <div class="cell-primary">{{ me?.display_name }}</div>
-            <div class="cell-secondary">{{ me?.active_tenant?.role ?? (me?.platform_staff ? 'platform staff' : '') }}</div>
-          </div>
-        </div>
-      </div>
     </aside>
     <div class="inset">
       <header class="header">
-        <span class="muted">{{ loginLabel(me) }}</span>
+        <span class="muted header-login">{{ loginLabel(me) }}</span>
         <span class="spacer" />
-        <RouterLink class="btn btn-outline btn-sm" to="/invite">Accept invitation</RouterLink>
-        <span v-if="me?.mfa_enabled" class="badge badge-success">Two-step on</span>
-        <button class="btn btn-outline btn-sm" type="button" @click="signOut">Sign out</button>
+        <div ref="menuRoot" class="account-menu" @keydown="menuKey">
+          <button ref="menuButton" class="btn btn-outline account-button" type="button" aria-haspopup="menu" :aria-expanded="menuOpen" aria-controls="account-menu" @click="menuOpen ? closeMenu(true) : openMenu()">
+            <span class="avatar">{{ initials }}</span><span class="account-label"><strong>{{ me?.display_name }}</strong><small>{{ me?.active_tenant?.name ?? 'Platform' }} · {{ me?.active_tenant?.role ?? 'platform staff' }}</small></span><span aria-hidden="true">▾</span>
+          </button>
+          <div v-if="menuOpen" id="account-menu" class="account-popover" role="menu" aria-label="Account">
+            <RouterLink role="menuitem" tabindex="-1" to="/profile">Profile and sign-in</RouterLink>
+            <RouterLink role="menuitem" tabindex="-1" to="/invite">Accept invitation</RouterLink>
+            <span class="muted menu-status">Two-step sign-in: {{ me?.mfa_enabled ? 'on' : 'off' }}</span>
+            <RouterLink v-if="!me?.mfa_enabled" role="menuitem" tabindex="-1" to="/profile">Set up two-step sign-in</RouterLink>
+            <button role="menuitem" tabindex="-1" type="button" @click="toggleTheme">Theme: {{ ui.theme }} (switch)</button>
+            <button role="menuitem" tabindex="-1" type="button" @click="toggleSound">Sound: {{ ui.sound ? 'on' : 'off' }} (switch)</button>
+            <hr /><button role="menuitem" tabindex="-1" type="button" @click="signOut">Sign out</button>
+          </div>
+        </div>
       </header>
       <main class="content">
         <RouterView />
@@ -174,4 +194,5 @@ async function signOut() {
   .sidebar { width: 100%; height: auto; position: static; }
   .content { padding: 16px; }
 }
+ .account-menu{position:relative;min-width:0}.account-button{height:auto;min-height:40px;padding:4px 8px;max-width:100%}.account-label{display:grid;text-align:left;min-width:0}.account-label strong,.account-label small{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:220px}.account-label small{color:var(--muted-foreground);font-size:11px}.account-popover{position:absolute;right:0;top:calc(100% + 8px);width:min(280px,calc(100vw - 32px));display:grid;padding:6px;background:var(--popover);border:1px solid var(--border);border-radius:var(--radius-lg);box-shadow:var(--shadow-md);z-index:4}.account-popover [role=menuitem]{border:0;background:transparent;color:var(--foreground);padding:10px;text-align:left;text-decoration:none;font:inherit;border-radius:var(--radius-sm);cursor:pointer}.account-popover [role=menuitem]:hover,.account-popover [role=menuitem]:focus{background:var(--accent);outline:2px solid var(--ring)}.menu-status{padding:8px 10px}.account-popover hr{width:100%;border:0;border-top:1px solid var(--border)}.header{min-height:56px;height:auto}.avatar{color:var(--foreground)}@media(max-width:600px){.header-login{display:none}.account-label strong,.account-label small{max-width:190px}.content{padding:12px}}
 </style>
