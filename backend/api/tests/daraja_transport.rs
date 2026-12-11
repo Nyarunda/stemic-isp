@@ -509,7 +509,6 @@ async fn the_owner_registers_the_confirmation_address_and_it_is_audited_without_
     }
 }
 
-
 #[tokio::test]
 async fn stk_transport_sandbox_only_and_single_attempt_on_failure() {
     let Some(app) = common::setup().await else {
