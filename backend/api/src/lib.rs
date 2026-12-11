@@ -142,10 +142,19 @@ pub fn app(state: AppState) -> Router {
             "/plans/{id}/routers",
             get(plans::get_routers).put(plans::put_routers),
         )
-        .route("/tickets", get(routes::tickets::list).post(routes::tickets::create))
-        .route("/tickets/categories", get(routes::tickets::categories).put(routes::tickets::save_category))
+        .route(
+            "/tickets",
+            get(routes::tickets::list).post(routes::tickets::create),
+        )
+        .route(
+            "/tickets/categories",
+            get(routes::tickets::categories).put(routes::tickets::save_category),
+        )
         .route("/tickets/summary", get(routes::tickets::summary))
-        .route("/tickets/{id}", get(routes::tickets::detail).patch(routes::tickets::update))
+        .route(
+            "/tickets/{id}",
+            get(routes::tickets::detail).patch(routes::tickets::update),
+        )
         .route("/tickets/{id}/messages", post(routes::tickets::message))
         .route("/tickets/{id}/assign", post(routes::tickets::assign))
         .route("/customers", get(customers::list).post(customers::create))
