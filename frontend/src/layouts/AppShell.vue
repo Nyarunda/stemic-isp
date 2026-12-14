@@ -73,6 +73,7 @@ const groups = computed<{ label: string; items: NavItem[] }[]>(() => [
   {
     label: 'Platform',
     items: [
+      { to: '/platform/overview', label: 'Platform overview', show: canPlatform('platform.tenants.read') },
       { to: '/platform/tenants', label: 'ISP organisations', show: canPlatform('platform.tenants.read') },
       { to: '/platform/staff', label: 'Support team', show: canPlatform('platform.staff.manage') },
     ],
