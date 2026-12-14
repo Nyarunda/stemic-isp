@@ -115,6 +115,23 @@ async fn main() -> Result<(), Box<dyn Error>> {
             }
         }
     });
+    // SLA escalation: raises tickets past their target, once per level; a bounded
+    // pass every five minutes.
+    let sla_state = state.clone();
+    let sla_worker = tokio::spawn(async move {
+        let period = Duration::from_secs(300);
+        let mut tick = tokio::time::interval_at(
+            tokio::time::Instant::now() + Duration::from_secs(90),
+            period,
+        );
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        loop {
+            tick.tick().await;
+            if let Err(error) = isp_api::ticket_escalation::run(&sla_state).await {
+                tracing::warn!(%error, "ticket escalation pass failed");
+            }
+        }
+    });
     // Public support security records (codes, grants, rate and request keys) are
     // removed after their retention; one bounded pass every hour.
     let support_state = state.clone();
@@ -178,6 +195,8 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let _ = voucher_worker.await;
     support_worker.abort();
     let _ = support_worker.await;
+    sla_worker.abort();
+    let _ = sla_worker.await;
     sms_worker.abort();
     let _ = sms_worker.await;
     receipt_worker.abort();

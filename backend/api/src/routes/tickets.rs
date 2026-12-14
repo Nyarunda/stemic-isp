@@ -14,6 +14,19 @@ use crate::db;
 use crate::error::{ApiError, ApiResult};
 use crate::state::AppState;
 
+/// How a ticket stands against its targets, worked out when read so it cannot
+/// go stale: done (resolved or closed), paused (waiting for the customer),
+/// breached, at_risk (under a fifth of a target left) or ok.
+pub(crate) const SLA_STATE: &str = "CASE \
+    WHEN t.status IN ('resolved','closed') THEN 'done' \
+    WHEN t.status = 'pending_customer' THEN 'paused' \
+    WHEN (t.first_responded_at IS NULL AND t.first_response_due_at < now()) \
+         OR t.resolution_due_at < now() THEN 'breached' \
+    WHEN (t.first_responded_at IS NULL \
+          AND now() > t.first_response_due_at - (t.first_response_due_at - t.created_at) * 0.2) \
+         OR now() > t.resolution_due_at - (t.resolution_due_at - t.created_at) * 0.2 THEN 'at_risk' \
+    ELSE 'ok' END";
+
 fn bad(message: &str) -> ApiError {
     ApiError::BadRequest(message.into())
 }
@@ -75,12 +88,12 @@ async fn event(
 }
 
 async fn row(conn: &mut PgConnection, tenant: Uuid, id: Uuid, lock: bool) -> ApiResult<Value> {
-    let statement = if lock {
-        "SELECT to_jsonb(t) - 'tenant_id' FROM isp.tickets t WHERE tenant_id=$1 AND id=$2 FOR UPDATE"
-    } else {
-        "SELECT to_jsonb(t) - 'tenant_id' FROM isp.tickets t WHERE tenant_id=$1 AND id=$2"
-    };
-    sqlx::query_scalar(statement)
+    let statement = format!(
+        "SELECT (to_jsonb(t) - 'tenant_id') || jsonb_build_object('sla_state', {SLA_STATE}) \
+         FROM isp.tickets t WHERE tenant_id=$1 AND id=$2{}",
+        if lock { " FOR UPDATE" } else { "" }
+    );
+    sqlx::query_scalar(&statement)
         .bind(tenant)
         .bind(id)
         .fetch_optional(conn)
@@ -134,9 +147,6 @@ pub async fn list(
     {
         return Err(bad("invalid source"));
     }
-    if q.overdue == Some(true) || q.sort.as_deref() == Some("due") {
-        return Err(bad("SLA filters are not available yet"));
-    }
     let search = q.search.as_deref().unwrap_or("").trim();
     if search.chars().count() > 64 {
         return Err(bad("search too long"));
@@ -160,16 +170,24 @@ pub async fn list(
     let order = match q.sort.as_deref().unwrap_or("updated") {
         "updated" => "t.updated_at DESC,t.id DESC",
         "created" => "t.created_at DESC,t.id DESC",
+        "due" => "CASE WHEN t.status IN ('open','in_progress') THEN 0 ELSE 1 END,LEAST(CASE WHEN t.first_responded_at IS NULL THEN t.first_response_due_at END,t.resolution_due_at),t.id",
         "priority" => "CASE t.priority WHEN 'urgent' THEN 4 WHEN 'high' THEN 3 WHEN 'normal' THEN 2 ELSE 1 END DESC,t.updated_at DESC,t.id DESC",
         _ => return Err(bad("invalid sort")),
     };
     let limit = q.limit.unwrap_or(50).clamp(1, 100);
     let offset = q.offset.unwrap_or(0).max(0);
+    let late = if q.overdue == Some(true) {
+        format!(" AND {SLA_STATE} = 'breached'")
+    } else {
+        String::new()
+    };
     let filter = "FROM isp.tickets t LEFT JOIN isp.customers c ON (c.tenant_id,c.id)=(t.tenant_id,t.customer_id) WHERE t.tenant_id=$1 AND ($2::text IS NULL OR t.status=$2) AND ($3::text IS NULL OR t.priority=$3) AND ($4::uuid IS NULL OR t.category_id=$4) AND ($5::uuid IS NULL OR t.assignee_user_id=$5) AND (NOT $6 OR t.assignee_user_id IS NULL) AND ($7::uuid IS NULL OR t.customer_id=$7) AND ($8::uuid IS NULL OR t.router_id=$8) AND ($9::text IS NULL OR t.source=$9) AND (t.number::text ILIKE $10 OR t.subject ILIKE $10 OR c.name ILIKE $10 OR c.account_number ILIKE $10)";
+    let filter = format!("{filter}{late}");
     let mut tx = db::begin_scoped(&state.pool, &ctx.tenant_scope(tenant)).await?;
     let count_sql = format!("SELECT count(*) {filter}");
-    let page_sql =
-        format!("SELECT to_jsonb(t)-'tenant_id' {filter} ORDER BY {order} LIMIT $11 OFFSET $12");
+    let page_sql = format!(
+        "SELECT (to_jsonb(t)-'tenant_id') || jsonb_build_object('sla_state', {SLA_STATE}) {filter} ORDER BY {order} LIMIT $11 OFFSET $12"
+    );
     let total: i64 = sqlx::query_scalar(&count_sql)
         .bind(tenant.tenant_id)
         .bind(&q.status)
@@ -533,7 +551,7 @@ pub async fn save_category(
 pub async fn summary(State(state): State<AppState>, ctx: AuthContext) -> ApiResult<Json<Value>> {
     let tenant = ctx.require_tenant(Permission::TicketsRead)?;
     let mut tx = db::begin_scoped(&state.pool, &ctx.tenant_scope(tenant)).await?;
-    let result:Value=sqlx::query_scalar("SELECT jsonb_build_object('by_status',(SELECT coalesce(jsonb_object_agg(status,n),'{}'::jsonb) FROM (SELECT status,count(*) n FROM isp.tickets WHERE tenant_id=$1 GROUP BY status) s),'by_priority',(SELECT coalesce(jsonb_object_agg(priority,n),'{}'::jsonb) FROM (SELECT priority,count(*) n FROM isp.tickets WHERE tenant_id=$1 GROUP BY priority) p),'by_assignee',(SELECT coalesce(jsonb_object_agg(assignee,n),'{}'::jsonb) FROM (SELECT coalesce(assignee_user_id::text,'unassigned') assignee,count(*) n FROM isp.tickets WHERE tenant_id=$1 GROUP BY assignee) a),'overdue',0,'sla_available',false)")
+    let result:Value=sqlx::query_scalar("SELECT jsonb_build_object('by_status',(SELECT coalesce(jsonb_object_agg(status,n),'{}'::jsonb) FROM (SELECT status,count(*) n FROM isp.tickets WHERE tenant_id=$1 GROUP BY status) s),'by_priority',(SELECT coalesce(jsonb_object_agg(priority,n),'{}'::jsonb) FROM (SELECT priority,count(*) n FROM isp.tickets WHERE tenant_id=$1 GROUP BY priority) p),'by_assignee',(SELECT coalesce(jsonb_object_agg(assignee,n),'{}'::jsonb) FROM (SELECT coalesce(assignee_user_id::text,'unassigned') assignee,count(*) n FROM isp.tickets WHERE tenant_id=$1 GROUP BY assignee) a),'overdue',(SELECT count(*) FROM isp.tickets t WHERE t.tenant_id=$1 AND t.status IN ('open','in_progress') AND ((t.first_responded_at IS NULL AND t.first_response_due_at < now()) OR t.resolution_due_at < now())),'sla_available',true)")
         .bind(tenant.tenant_id).fetch_one(&mut *tx).await?;
     tx.commit().await?;
     Ok(Json(result))

@@ -44,13 +44,16 @@ pub async fn summary(State(state): State<AppState>, ctx: AuthContext) -> ApiResu
     }
 
     if can(Permission::TicketsRead) {
-        let (open, in_progress, pending, unassigned, urgent): (i64, i64, i64, i64, i64) =
+        let (open, in_progress, pending, unassigned, urgent, late): (i64, i64, i64, i64, i64, i64) =
             sqlx::query_as(
                 "SELECT count(*) FILTER (WHERE status = 'open'), \
                         count(*) FILTER (WHERE status = 'in_progress'), \
                         count(*) FILTER (WHERE status = 'pending_customer'), \
                         count(*) FILTER (WHERE status IN ('open','in_progress') AND assignee_user_id IS NULL), \
-                        count(*) FILTER (WHERE status IN ('open','in_progress') AND priority IN ('high','urgent')) \
+                        count(*) FILTER (WHERE status IN ('open','in_progress') AND priority IN ('high','urgent')), \
+                        count(*) FILTER (WHERE status IN ('open','in_progress') \
+                            AND ((first_responded_at IS NULL AND first_response_due_at < now()) \
+                                 OR resolution_due_at < now())) \
                    FROM isp.tickets WHERE tenant_id = $1",
             )
             .bind(tenant.tenant_id)
@@ -58,10 +61,13 @@ pub async fn summary(State(state): State<AppState>, ctx: AuthContext) -> ApiResu
             .await?;
         let attention: Vec<Value> = sqlx::query_scalar(
             "SELECT jsonb_build_object('id', t.id, 'number', t.number, 'subject', t.subject, \
-                    'status', t.status, 'priority', t.priority, 'created_at', t.created_at) \
+                    'status', t.status, 'priority', t.priority, 'created_at', t.created_at, \
+                    'sla_state', CASE WHEN (t.first_responded_at IS NULL AND t.first_response_due_at < now()) \
+                                       OR t.resolution_due_at < now() THEN 'breached' ELSE 'ok' END) \
                FROM isp.tickets t \
               WHERE t.tenant_id = $1 AND t.status IN ('open','in_progress') \
-              ORDER BY (t.priority = 'urgent') DESC, (t.priority = 'high') DESC, t.created_at ASC, t.id \
+              ORDER BY ((t.first_responded_at IS NULL AND t.first_response_due_at < now()) \
+                        OR t.resolution_due_at < now()) DESC, (t.priority = 'urgent') DESC, (t.priority = 'high') DESC, t.created_at ASC, t.id \
               LIMIT 5",
         )
         .bind(tenant.tenant_id)
@@ -70,7 +76,8 @@ pub async fn summary(State(state): State<AppState>, ctx: AuthContext) -> ApiResu
         out.insert(
             "tickets".into(),
             json!({ "open": open, "in_progress": in_progress, "pending_customer": pending,
-                    "unassigned": unassigned, "high_priority": urgent, "attention": attention }),
+                    "unassigned": unassigned, "high_priority": urgent, "late": late,
+                    "attention": attention }),
         );
     }
 

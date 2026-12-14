@@ -25,6 +25,7 @@ pub mod sms;
 pub mod subscriptions;
 pub mod support_portal;
 pub mod tenant;
+pub mod ticket_sla;
 pub mod tickets;
 pub mod validate;
 pub mod voucher_voids;
