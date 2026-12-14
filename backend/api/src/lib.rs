@@ -24,6 +24,7 @@ pub mod secrets_store;
 pub mod sms;
 pub mod sms_notices;
 pub mod state;
+pub mod ticket_escalation;
 pub mod voucher_expiry;
 
 use axum::extract::DefaultBodyLimit;
@@ -153,6 +154,10 @@ pub fn app(state: AppState) -> Router {
             get(routes::tickets::categories).put(routes::tickets::save_category),
         )
         .route("/tickets/summary", get(routes::tickets::summary))
+        .route(
+            "/tickets/sla",
+            get(routes::ticket_sla::get).put(routes::ticket_sla::put),
+        )
         .route(
             "/tickets/portal-settings",
             get(support_portal::get_settings).put(support_portal::put_settings),
