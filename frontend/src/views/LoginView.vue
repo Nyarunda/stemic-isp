@@ -2,17 +2,16 @@
 import { ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ApiError } from '../api'
+import { notify } from '../ui'
 import { login, nextStep } from '../session'
 
 const router = useRouter()
 const route = useRoute()
 const identifier = ref('')
 const password = ref('')
-const error = ref('')
 const busy = ref(false)
 
 async function submit() {
-  error.value = ''
   busy.value = true
   try {
     const me = await login(identifier.value, password.value)
@@ -20,7 +19,9 @@ async function submit() {
     const next = typeof route.query.next === 'string' && route.query.next.startsWith('/') ? route.query.next : '/'
     await router.push(nextStep(me) ?? next)
   } catch (e) {
-    error.value = e instanceof ApiError ? e.message : 'Could not reach the server.'
+    if (!(e instanceof ApiError)) notify('error', 'unreachable')
+    else if (e.code === 'bad_origin') notify('error', 'originBlocked')
+    else if (e.status !== 429 && e.status < 500) notify('error', 'signInFailed')
   } finally {
     busy.value = false
   }
@@ -43,7 +44,6 @@ async function submit() {
           <label for="password">Password</label>
           <input id="password" v-model="password" class="input" type="password" autocomplete="current-password" required />
         </div>
-        <p v-if="error" class="error-text" role="alert">{{ error }}</p>
         <button class="btn" type="submit" :disabled="busy">{{ busy ? 'Signing in…' : 'Sign in' }}</button>
         <RouterLink class="btn btn-outline" to="/invite">I have an invitation</RouterLink>
       </div>

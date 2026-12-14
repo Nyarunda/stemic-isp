@@ -3,6 +3,7 @@ type Kind = 'success' | 'error' | 'warning'
 type Notice = 'saved' | 'created' | 'invited' | 'updated' | 'failed' | 'busy' | 'invitationConfig' | 'rateLimit' | 'invitationRevoked' | 'invitationFailed'
   | 'codeSent' | 'verified' | 'codeInvalid' | 'verificationExpired' | 'smsUnavailable' | 'requestSent' | 'replySent' | 'keyIssued'
   | 'requestClosed' | 'openLimit' | 'copied' | 'copyFailed' | 'removedFromDevice' | 'accessKeyInvalid'
+  | 'signInFailed' | 'originBlocked' | 'unreachable'
 const messages: Record<Notice, string> = {
   saved:'Changes saved.', created:'Record created.', invited:'Invitation recorded.', updated:'Update completed.',
   failed:'The action could not be completed. Check the form and try again.',
@@ -16,6 +17,9 @@ const messages: Record<Notice, string> = {
   requestClosed:'This request is closed. Open a new one.', openLimit:'You already have the maximum number of open requests.',
   copied:'Copied.', copyFailed:'Could not copy. Select the text and copy it.', removedFromDevice:'Removed from this device.',
   accessKeyInvalid:'That access key is not valid for this request.',
+  signInFailed:'Sign-in failed. Check your details and try again.',
+  originBlocked:'This address is not allowed to sign in. Open the app at its configured address.',
+  unreachable:'Could not reach the server. Check your connection and try again.',
 }
 function preference(key: string, fallback: string) { try { return localStorage.getItem(key) ?? fallback } catch { return fallback } }
 function persist(key: string, value: string) { try { localStorage.setItem(key,value) } catch { /* Optional preference. */ } }
