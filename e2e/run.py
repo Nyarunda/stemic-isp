@@ -139,6 +139,11 @@ def seed_isp_a(isp):
             "name": label, "price_minor": price, "period_months": 1, "down_kbps": speed,
             "up_kbps": speed // 2, "grace_days": 3}})
         plans[label] = plan["id"]
+    # The portal's Pay button starts a sandbox M-Pesa prompt, which the ISP must have switched on.
+    owner.ok("PUT", "/api/mpesa/credentials/sandbox", {
+        "consumer_key": "E2E-KEY-abc123", "consumer_secret": "E2E-SECRET-xyz789", "passkey": "E2E-PASSKEY-q1w2e3"})
+    owner.ok("PUT", "/api/mpesa/settings", {
+        "environment": "sandbox", "enabled": True, "paybill_shortcode": "123456", "till_number": None})
     admin.ok("PUT", "/api/portal-settings", {
         "display_name": "OxyWiFi Hotspot", "theme": "clean", "accent_color": "#0f766e",
         "care_phone": "0700 000 000", "notice": "Be kind to the WiFi.", "enabled": True})
@@ -344,8 +349,13 @@ def browser_tests(playwright, state):
             page.locator(".offer").nth(1).click()
             page.fill("#phone", sale_phone)
             snap(page, viewport, "portal-pass-chosen")
-            page.click(".pay")
-            page.wait_for_selector(".done", timeout=15000)
+            with page.expect_response(lambda r: r.request.method == "POST" and r.url.endswith(f"/public/portal/{a['slug']}/orders")) as created:
+                page.click(".pay")
+            order_id = created.value.json()["id"]
+            # No Safaricom in this run: the prompt stays pending until the order is marked paid.
+            page.wait_for_selector("text=Waiting for your M-Pesa prompt", timeout=15000)
+            Client().ok("POST", f"/api/public/portal/{a['slug']}/orders/{order_id}/mock-pay")
+            page.wait_for_selector(".done", timeout=20000)
             expect("Payment received" in visible_text(page), "no payment confirmation")
             no_overflow(page)
             snap(page, viewport, "portal-paid")
@@ -496,7 +506,7 @@ def browser_tests(playwright, state):
             page.locator("tbody tr", has_text="Ruaka Kiosk").get_by_role("button", name="Open").click()
             page.wait_for_selector("#batch-plan", timeout=15000)
             expect(page.get_by_text("Voided").count() >= 1, "Voided column missing")
-            page.locator("button:has-text('Void…'):not([disabled])").first.click()
+            centre_click(page.locator("button:has-text('Void…'):not([disabled])").first)
             page.wait_for_selector("[data-testid=void-form]", timeout=15000)
             page.select_option("#void-mode", "count")
             page.fill("#void-count", "1")
