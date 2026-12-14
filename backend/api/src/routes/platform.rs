@@ -127,3 +127,73 @@ pub async fn list_tenants(
         json!({ "items": rows, "total": total, "next_cursor": next }),
     ))
 }
+
+/// Months of ISP sign-ups shown in the chart, this month included.
+const OVERVIEW_MONTHS: i32 = 6;
+
+/// Platform overview for our own staff: how many ISP organisations there are, how
+/// they are doing and how fast the list grows. Only counts the platform may already
+/// read; no customer, payment or message data from any ISP is touched.
+pub async fn overview(State(state): State<AppState>, ctx: AuthContext) -> ApiResult<Json<Value>> {
+    ctx.require_platform(PlatformPermission::TenantsRead)?;
+    let mut tx = db::begin_scoped(&state.pool, &ctx.platform_scope()).await?;
+    let (total, active, paused, closed, pending_owner, new_30): (i64, i64, i64, i64, i64, i64) =
+        sqlx::query_as(
+            "SELECT count(*), \
+                    count(*) FILTER (WHERE status = 'active'), \
+                    count(*) FILTER (WHERE status = 'paused'), \
+                    count(*) FILTER (WHERE status = 'closed'), \
+                    count(*) FILTER (WHERE status = 'pending_owner'), \
+                    count(*) FILTER (WHERE created_at > now() - interval '30 days') \
+               FROM isp.tenants",
+        )
+        .fetch_one(&mut *tx)
+        .await?;
+    // Organisations that are live but have nobody who can sign in.
+    let without_staff: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM isp.tenants t WHERE t.status = 'active' \
+            AND NOT EXISTS (SELECT 1 FROM isp.memberships m WHERE m.tenant_id = t.id)",
+    )
+    .fetch_one(&mut *tx)
+    .await?;
+    let (open_invites, expiring_soon): (i64, i64) = sqlx::query_as(
+        "SELECT count(*), count(*) FILTER (WHERE expires_at < now() + interval '24 hours') \
+           FROM isp.invitations \
+          WHERE issued_as_platform AND accepted_at IS NULL AND revoked_at IS NULL \
+            AND expires_at > now()",
+    )
+    .fetch_one(&mut *tx)
+    .await?;
+    let platform_staff: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM isp.users WHERE is_platform_staff AND status = 'active'",
+    )
+    .fetch_one(&mut *tx)
+    .await?;
+    // One row per calendar month in Nairobi time, zero-filled, oldest first.
+    let months: Vec<(String, i64)> = sqlx::query_as(
+        "WITH m AS ( \
+            SELECT generate_series( \
+                     date_trunc('month', now() AT TIME ZONE 'Africa/Nairobi') \
+                       - make_interval(months => $1 - 1), \
+                     date_trunc('month', now() AT TIME ZONE 'Africa/Nairobi'), \
+                     interval '1 month') AS month) \
+         SELECT to_char(m.month, 'YYYY-MM'), \
+                (SELECT count(*) FROM isp.tenants t \
+                  WHERE date_trunc('month', t.created_at AT TIME ZONE 'Africa/Nairobi') = m.month) \
+           FROM m ORDER BY m.month",
+    )
+    .bind(OVERVIEW_MONTHS)
+    .fetch_all(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(Json(json!({
+        "tenants": { "total": total, "active": active, "paused": paused, "closed": closed,
+                     "pending_owner": pending_owner, "new_30_days": new_30,
+                     "active_without_staff": without_staff },
+        "invitations": { "open": open_invites, "expiring_24h": expiring_soon },
+        "platform_staff": platform_staff,
+        "signups": months.into_iter()
+            .map(|(month, count)| json!({ "month": month, "count": count }))
+            .collect::<Vec<_>>(),
+    })))
+}

@@ -74,6 +74,12 @@ export interface StaffMember {
   mfa_enabled: boolean; must_change_password: boolean; permissions: string[]; created_at: string
 }
 export interface StaffCredentials { staff: StaffMember; temporary_password?: string; temporary_password_expires_at: string }
+export interface PlatformOverview {
+  tenants: { total: number; active: number; paused: number; closed: number; pending_owner: number; new_30_days: number; active_without_staff: number }
+  invitations: { open: number; expiring_24h: number }
+  platform_staff: number
+  signups: { month: string; count: number }[]
+}
 export interface TenantPage { items: TenantSummary[]; total: number; next_cursor: string | null }
 export interface TenantSummary { id: string; slug: string; display_name: string; status: string; created_at: string; members: number }
 
