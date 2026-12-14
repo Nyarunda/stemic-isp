@@ -14,7 +14,14 @@ against a RADIUS server or a router. Live work waits for the owner's own test.
 - The authorization answer now also carries `Mikrotik-Rate-Limit` as `up/down` from the plan.
 - A lost code after first use cannot be shown again (only a hash is kept); the ISP would have to deal with that case by hand. A staff re-issue tool is not built.
 
-## The rules
+## Slice 3 (roadmap 21): monthly customers, usage and the clock rule
+- **Monthly (PPPoE) customers.** Staff press "issue secret" for a customer (`POST /api/customers/{id}/access-secret`, owners and admins). The user name is the seven-digit account number; the secret is shown once and only its keyed hash is kept; issuing again replaces it. Migration 0046.
+- **Enable and suspend with no router command.** A login is accepted only when the existing billing rule (`isp.access_intent`) says `full` or `grace`: customer active, a paid period running, or inside the plan's grace days. Suspending a customer, a payment reversal, or a period running out stops the next login. Every answer carries Session-Timeout (at most one hour, sooner near the end of the paid period), so a session already running is re-checked at least hourly and cut by the router itself when the answer changes.
+- **Speeds.** The period's own speeds (snapshotted when it was paid) are sent as `Mikrotik-Rate-Limit` up/down; grace uses the plan's grace speeds, or full speed if none are set.
+- **Data cap (FUP).** `POST /api/internal/radius/account` (FreeRADIUS accounting) stores the latest counters per session; they only go up and a closed session never reopens. Usage in the current period is the sum of the customer's sessions since the period started (decimal megabytes). At the cap the customer gets the plan's slower FUP speeds at the next login or hourly re-check. A cap with no slower speeds is a hard stop. A running session is slowed at its next re-check, not instantly (instant change needs a RADIUS change-of-authorisation message to the router, which is not built).
+- **Clock rule (resolves a conflict in the docs).** Pre-printed vouchers start at the first login. Portal purchases start at payment (as `decisions.md` says), and if the first login is late up to 15 minutes of delay is given back. A pass left unused for hours has therefore already run out. Change `ADD_BACK_MINUTES` in `radius.rs` if you want a different cap.
+
+## The rules (hotspot passes)
 1. Login uses the voucher code as user name and password. Only a redeemed voucher with a pass counts; the code is checked by its keyed hash, per ISP.
 2. The first accepted login starts the clock: end = start + the minutes that were bought. The answer is Session-Timeout, cut by 30 seconds so the router always stops first.
 3. A later login by the same device gets only what is left. The stored end never moves, so reconnecting cannot reset or extend time.
@@ -25,7 +32,7 @@ against a RADIUS server or a router. Live work waits for the owner's own test.
 8. If the API, database or token is unavailable the answer is a refusal. There is no fallback grant. A running session ends on its own at the router when its timeout runs out.
 
 ## Not built yet (stated plainly)
-- Accounting (Acct-Session-Time and data used) is not read; the timeout is the only limit enforced.
+- Instant speed or disconnect changes mid-session (change-of-authorisation) are not built; changes take effect at the next hourly re-check.
 - Router-to-ISP mapping is by NAS-Identifier only. A router that lies about its identifier could try another ISP's codes; it still needs a valid code and the first-device rule. Per-router client secrets (see the clients template) and later a router table lookup close this.
 - RadSec (encrypted RADIUS) between router and server; today's templates use plain RADIUS over the private WireGuard link.
 - Proof on real hardware: bounded delay, clock and reboot behaviour, cutoff of an existing session, and no bypass by reconnecting. These are the tests you will run on your server and router. This code makes none of those claims.

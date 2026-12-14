@@ -17,6 +17,7 @@ pub mod platform_staff;
 pub mod platform_support;
 pub mod portal;
 pub mod radius;
+pub mod radius_service;
 pub mod readiness;
 pub mod refunds;
 pub mod report_export;

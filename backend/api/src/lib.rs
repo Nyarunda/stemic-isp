@@ -156,6 +156,10 @@ pub fn app(state: AppState) -> Router {
             get(routes::tickets::categories).put(routes::tickets::save_category),
         )
         .route("/readiness", get(routes::readiness::get))
+        .route(
+            "/customers/{id}/access-secret",
+            post(routes::radius_service::issue_secret),
+        )
         .route("/network/incidents", get(routes::network_incidents::list))
         .route(
             "/network/incidents/{id}/acknowledge",
@@ -415,6 +419,10 @@ pub fn app(state: AppState) -> Router {
             "/api/public/pay-callbacks/{tenant_id}/{token}/stk/{request_id}",
             post(mpesa_callbacks::stk_result)
                 .layer(DefaultBodyLimit::max(crate::mpesa_c2b::MAX_BODY_BYTES)),
+        )
+        .route(
+            "/api/internal/radius/account",
+            post(routes::radius_service::account).layer(DefaultBodyLimit::max(4096)),
         )
         .route(
             "/api/internal/radius/authorize",

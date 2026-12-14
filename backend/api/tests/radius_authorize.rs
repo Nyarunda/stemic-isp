@@ -425,7 +425,10 @@ async fn a_paid_portal_order_gets_a_code_that_logs_in_with_the_plan_speeds() {
     assert_eq!(s, StatusCode::UNAUTHORIZED);
     let (s, body) = ask(&app, Some(RADIUS_TOKEN), login(isp.tenant, &code2, mac)).await;
     assert_eq!(s, StatusCode::OK, "{body:?}");
-    assert_eq!(body["reply:Session-Timeout"]["value"][0], 5 * 60 - 30);
+    // Time starts at payment for a portal order, so a login moments after paying gets
+    // the full five minutes less the margin (give or take rounding).
+    let t = body["reply:Session-Timeout"]["value"][0].as_i64().unwrap();
+    assert!((268..=272).contains(&t), "{t}");
     assert_eq!(body["reply:Mikrotik-Rate-Limit"]["value"][0], "2000k/5000k");
     // The same code does not work for another ISP's routers.
     let (s, _) = ask(
