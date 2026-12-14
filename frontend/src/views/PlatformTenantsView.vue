@@ -3,8 +3,8 @@ import { useRouter } from 'vue-router'
 import RowActions, { type Action } from '../components/RowActions.vue'
 import AppDialog from '../components/AppDialog.vue'
 import { notify } from '../ui'
-import { computed, onMounted, reactive, ref } from 'vue'
-import { api, ApiError, formatTime, type TenantSummary, type IssuedInvitation } from '../api'
+import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import { api, ApiError, formatTime, type TenantPage, type TenantSummary, type IssuedInvitation } from '../api'
 import InvitationList from '../components/InvitationList.vue'
 import InvitationDelivery from '../components/InvitationDelivery.vue'
 import { canPlatform } from '../session'
@@ -23,7 +23,17 @@ const canManage = computed(() => canPlatform('platform.tenants.manage'))
 const supportViews = computed(() =>
   ['platform.members.read', 'platform.audit.read', 'platform.transactions.read'].some(canPlatform),
 )
-const tenantNames = computed(() => Object.fromEntries(rows.value.map(t => [t.id, t.display_name])))
+// Names of every organisation loaded so far, so invitations for organisations on other pages still show a name.
+const known = reactive<Record<string, string>>({})
+const tenantNames = computed(() => known)
+const total = ref(0)
+const next = ref<string | null>(null)
+const loading = ref(false)
+const loadingMore = ref(false)
+const search = ref('')
+const statusFilter = ref('')
+let generation = 0
+let searchTimer: ReturnType<typeof setTimeout> | undefined
 
 // The summary has no active-owner count. The recovery API decides eligibility.
 function canAttemptRecovery(t: TenantSummary) { return t.status === 'pending_owner' || t.status === 'active' }
@@ -42,13 +52,51 @@ function rowAction(t: TenantSummary, key: string) {
   }
 }
 function closeDialog() { if (busy.value) return; showForm.value = false; issued.value = null; recoverId.value = ''; error.value = '' }
+function query(cursor?: string | null) {
+  const params = new URLSearchParams({ limit: '25' })
+  if (search.value.trim()) params.set('q', search.value.trim())
+  if (statusFilter.value) params.set('status', statusFilter.value)
+  if (cursor) params.set('cursor', cursor)
+  return '/platform/tenants?' + params.toString()
+}
+// Always the first page: a new search, a filter change, or a refresh after a change.
 async function load() {
+  const mine = ++generation
+  loading.value = true
+  error.value = ''
   try {
-    rows.value = await api<TenantSummary[]>('GET', '/platform/tenants')
+    const page = await api<TenantPage>('GET', query())
+    if (mine !== generation) return
+    rows.value = page.items
+    total.value = page.total
+    next.value = page.next_cursor
+    for (const t of page.items) known[t.id] = t.display_name
   } catch (e) {
-    error.value = e instanceof ApiError ? e.message : String(e)
+    if (mine === generation) error.value = e instanceof ApiError ? e.message : String(e)
+  } finally {
+    if (mine === generation) loading.value = false
   }
 }
+async function more() {
+  if (!next.value || loadingMore.value || loading.value) return
+  const mine = generation
+  loadingMore.value = true
+  try {
+    const page = await api<TenantPage>('GET', query(next.value))
+    if (mine !== generation) return
+    const seen = new Set(rows.value.map(t => t.id))
+    rows.value = [...rows.value, ...page.items.filter(t => !seen.has(t.id))]
+    total.value = page.total
+    next.value = page.next_cursor
+    for (const t of page.items) known[t.id] = t.display_name
+  } catch (e) {
+    if (mine === generation) error.value = e instanceof ApiError ? e.message : String(e)
+  } finally { loadingMore.value = false }
+}
+function clearFilters() { search.value = ''; statusFilter.value = '' }
+watch(search, () => { if (searchTimer) clearTimeout(searchTimer); searchTimer = setTimeout(() => { void load() }, 300) })
+watch(statusFilter, () => { void load() })
+onBeforeUnmount(() => { if (searchTimer) clearTimeout(searchTimer); generation++ })
 
 async function create() {
   error.value = ''
@@ -123,6 +171,15 @@ onMounted(load)
     </form>
     </AppDialog>
     <InvitationList v-if="canManage" path="/platform/tenant-invitations" :revision="revision" :tenant-names="tenantNames" @changed="load" />
+    <div class="toolbar" role="search">
+      <div class="field grow"><label for="t-search">Search</label><input id="t-search" v-model="search" class="input" type="search" maxlength="60" autocomplete="off" placeholder="Name or slug" /></div>
+      <div class="field"><label for="t-status">Status</label>
+        <select id="t-status" v-model="statusFilter" class="input">
+          <option value="">All</option><option value="active">Active</option><option value="pending_owner">Awaiting owner</option><option value="paused">Paused</option><option value="closed">Closed</option>
+        </select>
+      </div>
+    </div>
+    <p class="muted summary" role="status" aria-live="polite">{{ loading ? 'Loading…' : total === 1 ? '1 organisation' : total.toLocaleString() + ' organisations' }}<template v-if="!loading && rows.length < total"> · showing {{ rows.length.toLocaleString() }}</template></p>
     <div class="card card-flush">
       <div class="table-wrap">
         <table>
@@ -139,8 +196,16 @@ onMounted(load)
             </tr>
           </tbody>
         </table>
-        <p v-if="rows.length === 0" class="empty">No ISPs yet.</p>
+        <p v-if="!loading && rows.length === 0" class="empty">{{ search.trim() || statusFilter ? 'No organisations match.' : 'No ISPs yet.' }} <button v-if="search.trim() || statusFilter" class="btn btn-ghost btn-sm" type="button" @click="clearFilters">Clear filters</button></p>
       </div>
+      <div v-if="next" class="more"><button class="btn btn-outline" type="button" :disabled="loadingMore || loading" @click="more">{{ loadingMore ? 'Loading…' : 'Load more' }}</button></div>
     </div>
   </div>
 </template>
+
+<style scoped>
+.toolbar { display:flex; gap:12px; flex-wrap:wrap; align-items:flex-end; margin-bottom:8px; }
+.toolbar .grow { flex:1 1 240px; }
+.summary { margin:0 0 8px; }
+.more { display:flex; justify-content:center; padding:12px; border-top:1px solid var(--border); }
+</style>

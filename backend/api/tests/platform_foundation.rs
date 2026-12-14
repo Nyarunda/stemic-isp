@@ -235,8 +235,7 @@ async fn tenant_isolation_and_privilege_escalation() {
     assert_eq!(relink.status, StatusCode::CREATED, "{:?}", relink.body);
     let relink_tenant = relink.body["invitation"]["tenant_id"].as_str().unwrap();
     let relink_view = app.get("/api/platform/tenants", &platform).await;
-    assert!(relink_view
-        .body
+    assert!(relink_view.body["items"]
         .as_array()
         .unwrap()
         .iter()
@@ -851,4 +850,57 @@ async fn concurrent_reuse_of_one_totp_code_succeeds_once() {
         "a TOTP code must be accepted once: {:?} / {:?}",
         a.body, b.body
     );
+}
+
+#[tokio::test]
+async fn tenant_list_pages_searches_and_filters() {
+    let Some(app) = setup().await else { return };
+    let platform = app.platform_session().await;
+    let (first, _) = app.create_isp(&platform).await;
+    let (second, _) = app.create_isp(&platform).await;
+    let (third, _) = app.create_isp(&platform).await;
+
+    // Pages are newest first and never repeat or skip a row.
+    let page_one = app.get("/api/platform/tenants?limit=2", &platform).await;
+    assert_eq!(page_one.status, StatusCode::OK, "{:?}", page_one.body);
+    let items = page_one.body["items"].as_array().unwrap();
+    assert_eq!(items.len(), 2);
+    assert_eq!(items[0]["id"], third.to_string());
+    assert_eq!(items[1]["id"], second.to_string());
+    assert!(page_one.body["total"].as_i64().unwrap() >= 3);
+    let cursor = page_one.body["next_cursor"].as_str().unwrap().to_string();
+    let page_two = app
+        .get(
+            &format!("/api/platform/tenants?limit=2&cursor={cursor}"),
+            &platform,
+        )
+        .await;
+    let rest = page_two.body["items"].as_array().unwrap();
+    assert_eq!(rest[0]["id"], first.to_string());
+    assert!(rest.iter().all(|r| r["id"] != second.to_string()));
+
+    // Search finds by slug (and treats wildcards as plain characters).
+    let slug = items[1]["slug"].as_str().unwrap().to_string();
+    let found = app
+        .get(&format!("/api/platform/tenants?q={slug}"), &platform)
+        .await;
+    assert_eq!(found.body["total"], 1, "{:?}", found.body);
+    let wildcard = app.get("/api/platform/tenants?q=%25", &platform).await;
+    assert_eq!(wildcard.body["total"], 0, "{:?}", wildcard.body);
+
+    // Bad input is refused, not guessed.
+    for bad in [
+        "/api/platform/tenants?status=nope",
+        "/api/platform/tenants?cursor=garbage",
+    ] {
+        assert_eq!(
+            app.get(bad, &platform).await.status,
+            StatusCode::BAD_REQUEST,
+            "{bad}"
+        );
+    }
+    let clamped = app
+        .get("/api/platform/tenants?limit=100000", &platform)
+        .await;
+    assert!(clamped.body["items"].as_array().unwrap().len() <= 100);
 }
