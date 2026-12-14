@@ -365,5 +365,5 @@ onUnmounted(() => { generation++ })
 
 <style scoped>
 .actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
-.stack { display: flex; flex-direction: column; gap: 16px; }
+.stack { display: flex; flex-direction: column; gap: 10px; }
 </style>

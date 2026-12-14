@@ -155,25 +155,26 @@ onMounted(load)
     <p v-if="error" class="error-text" role="alert">{{ error }}</p>
     <AppDialog v-if="showForm || issued || recoverId" :title="issued ? 'Invitation details' : recoverId ? 'Recover owner invitation' : 'New ISP'" :busy="busy" @close="closeDialog">
     <InvitationDelivery v-if="issued" :issued="issued" @dismiss="closeDialog" />
-    <form v-else-if="showForm" class="card" @submit.prevent="create">
+    <form v-else-if="showForm" class="dialog-form" aria-label="New ISP" @submit.prevent="create">
       <p v-if="error" class="error-text" role="alert">{{ error }}</p>
-      <p class="card-content description">Creates the organisation and invites its first owner. Access begins only after the recipient accepts.</p>
-      <div class="card-content form-grid">
-        <div class="field"><label for="dn">ISP name</label><input id="dn" v-model="form.display_name" class="input" required /></div>
-        <div class="field"><label for="sl">Slug</label><input id="sl" v-model="form.slug" class="input mono" placeholder="oxywifi" required /></div>
-        <div class="field"><label for="on">Owner name</label><input id="on" v-model="form.owner_name" class="input" required /></div>
-        <div class="field"><label for="oe">Owner email</label><input id="oe" v-model="form.owner_email" class="input" type="email" required /></div>
-        <button class="btn" type="submit" :disabled="busy">Create and invite owner</button>
+      <p class="muted hint">Creates the organisation and invites its first owner. Access begins only after the recipient accepts.</p>
+      <div class="field"><label for="dn">ISP name</label><input id="dn" v-model="form.display_name" class="input" required /></div>
+      <div class="field"><label for="sl">Slug</label><input id="sl" v-model="form.slug" class="input mono" placeholder="oxywifi" autocapitalize="none" required /></div>
+      <div class="field"><label for="on">Owner name</label><input id="on" v-model="form.owner_name" class="input" required /></div>
+      <div class="field"><label for="oe">Owner email</label><input id="oe" v-model="form.owner_email" class="input" type="email" required /></div>
+      <div class="dialog-actions">
+        <button class="btn" type="submit" :disabled="busy">{{ busy ? 'Creating…' : 'Create and invite owner' }}</button>
+        <button class="btn btn-outline" type="button" :disabled="busy" @click="closeDialog">Cancel</button>
       </div>
     </form>
-    <form v-else-if="recoverId" class="card" @submit.prevent="recover">
-      <p class="card-content description">Recover owner for {{ tenantNames[recoverId] }}. Revoke any previous pending owner invitation first, or use Resend to keep its recipient.</p>
+    <form v-else-if="recoverId" class="dialog-form" aria-label="Recover owner" @submit.prevent="recover">
+      <p class="muted hint">Recover owner for {{ tenantNames[recoverId] }}. Revoke any previous pending owner invitation first, or use Resend to keep its recipient.</p>
       <p v-if="error" class="error-text" role="alert">{{ error }}</p>
-      <div class="card-content form-grid">
-        <div class="field"><label for="recover-name">Owner name</label><input id="recover-name" v-model="recovery.display_name" class="input" required /></div>
-        <div class="field"><label for="recover-email">Owner email</label><input id="recover-email" v-model="recovery.email" class="input" type="email" required /></div>
-        <button class="btn" type="submit" :disabled="busy">Send replacement invitation</button>
-        <button class="btn btn-outline" type="button"  :disabled="busy" @click="closeDialog">Cancel</button>
+      <div class="field"><label for="recover-name">Owner name</label><input id="recover-name" v-model="recovery.display_name" class="input" required /></div>
+      <div class="field"><label for="recover-email">Owner email</label><input id="recover-email" v-model="recovery.email" class="input" type="email" required /></div>
+      <div class="dialog-actions">
+        <button class="btn" type="submit" :disabled="busy">{{ busy ? 'Sending…' : 'Send replacement invitation' }}</button>
+        <button class="btn btn-outline" type="button" :disabled="busy" @click="closeDialog">Cancel</button>
       </div>
     </form>
     </AppDialog>
@@ -224,8 +225,8 @@ onMounted(load)
 .summary { margin:0 0 8px; }
 .more { display:flex; justify-content:center; padding:12px; border-top:1px solid var(--border); }
 
-.tabs { display:flex; gap:4px; border-bottom:1px solid var(--border); margin:4px 0 14px; overflow-x:auto; }
-.tab { appearance:none; background:none; border:0; border-bottom:2px solid transparent; padding:10px 14px; margin-bottom:-1px; font:inherit; font-weight:500; color:var(--muted-foreground); cursor:pointer; display:inline-flex; gap:8px; align-items:center; white-space:nowrap; }
+.tabs { display:flex; gap:4px; border-bottom:1px solid var(--border); margin:0 0 6px; overflow-x:auto; overflow-y:hidden; scrollbar-width:none; }
+.tab { appearance:none; background:none; border:0; border-bottom:2px solid transparent; padding:8px 12px; margin-bottom:-1px; font:inherit; font-weight:500; color:var(--muted-foreground); cursor:pointer; display:inline-flex; gap:8px; align-items:center; white-space:nowrap; }
 .tab:hover { color:var(--foreground); }
 .tab.active { color:var(--foreground); border-bottom-color:var(--foreground); }
 .tab:focus-visible { outline:2px solid var(--ring); outline-offset:-2px; border-radius:var(--radius-sm); }
