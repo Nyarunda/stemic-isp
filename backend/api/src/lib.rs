@@ -154,6 +154,7 @@ pub fn app(state: AppState) -> Router {
             "/tickets/categories",
             get(routes::tickets::categories).put(routes::tickets::save_category),
         )
+        .route("/readiness", get(routes::readiness::get))
         .route("/network/incidents", get(routes::network_incidents::list))
         .route(
             "/network/incidents/{id}/acknowledge",

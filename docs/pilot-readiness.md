@@ -21,7 +21,9 @@ Lab frozen; router changes not authorized; M-Pesa sandbox only (`PRODUCTION_CONT
 - Customers: at least one customer, no customers without a phone number.
 The page states a plain overall line ("Ready for a sandbox pilot" or "N items to fix"). It cannot go further than sandbox, by design.
 
-### 2. Platform view
+### 2. Platform view (deferred)
+Not built in step 2: it needs a per-ISP scan across tenants under platform scope, which deserves its own review. The ISP-side checklist ships first.
+
 A "Pilot readiness" card on Platform overview: per ISP, the count of items needing attention, so Stemic staff can see who is stuck. Counts only; no customer data.
 
 ### 3. Money-correctness tests (the critical part)
