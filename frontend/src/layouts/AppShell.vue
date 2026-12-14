@@ -40,7 +40,7 @@ interface NavItem { to: string; label: string; show: boolean }
 const groups = computed<{ label: string; items: NavItem[] }[]>(() => [
   {
     label: 'Overview',
-    items: [{ to: '/', label: 'Dashboard', show: !!me.value?.active_tenant }],
+    items: [{ to: '/dashboard', label: 'Dashboard', show: !!me.value?.active_tenant }],
   },
   {
     label: 'Business',
@@ -83,7 +83,7 @@ async function switchTenant(event: Event) {
   const id = (event.target as HTMLSelectElement).value
   if (id) {
     await selectTenant(id)
-    await router.push('/')
+    await router.push('/dashboard')
   }
 }
 

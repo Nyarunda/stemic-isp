@@ -22,7 +22,7 @@ async function submit() {
   try {
     await api<void>('POST', '/auth/password', { current_password: current.value, new_password: next.value })
     const me = await loadSession()
-    await router.push((me && nextStep(me)) ?? '/')
+    await router.push((me && nextStep(me)) ?? '/dashboard')
   } catch (e) {
     error.value = e instanceof ApiError ? e.message : 'Could not reach the server.'
   } finally {
