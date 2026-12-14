@@ -250,3 +250,13 @@ export interface BillingReport {
   refunds_minor: number; invoices_issued: number; wallet_liability_minor: number
   outstanding_invoices: number; outstanding_minor: number
 }
+
+export interface DashboardSummary {
+  customers?: { total: number; active: number; suspended: number; closed: number; new_7_days: number }
+  tickets?: {
+    open: number; in_progress: number; pending_customer: number; unassigned: number; high_priority: number
+    attention: { id: string; number: number; subject: string; status: string; priority: string; created_at: string }[]
+  }
+  payments?: { days: { day: string; amount_minor: number; count: number }[]; today_minor: number; total_minor: number; currency: string }
+  routers?: { active: number; retired: number }
+}

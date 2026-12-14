@@ -111,6 +111,7 @@ pub fn app(state: AppState) -> Router {
             "/platform/staff/{id}/reset-password",
             post(platform_staff::reset_staff_password),
         )
+        .route("/dashboard/summary", get(routes::dashboard::summary))
         .route("/org", get(tenant::org))
         .route("/users", get(tenant::list_users))
         .route("/users/{user_id}", patch(tenant::update_user))
