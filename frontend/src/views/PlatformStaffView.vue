@@ -164,19 +164,19 @@ onMounted(load)
     </div>
 
     <AppDialog v-if="dialog === 'create'" title="Add staff member" :busy="busy" @close="close">
-      <form class="stack" aria-label="New staff member" @submit.prevent="create">
+      <form class="dialog-form" aria-label="New staff member" @submit.prevent="create">
         <p v-if="error" class="error-text" role="alert">{{ error }}</p>
         <div class="field"><label for="sn">Name</label><input id="sn" v-model="form.display_name" class="input" required /></div>
         <div class="field"><label for="su">Username</label><input id="su" v-model="form.username" class="input mono" placeholder="jane.support" autocapitalize="none" autocomplete="off" required /></div>
-        <div class="field"><label for="sp">Temporary password (optional)</label><input id="sp" v-model="form.temporary_password" class="input" type="text" autocomplete="off" placeholder="Leave empty to generate one" /></div>
-        <fieldset class="perms">
+        <div class="field span-2"><label for="sp">Temporary password (optional)</label><input id="sp" v-model="form.temporary_password" class="input" type="text" autocomplete="off" placeholder="Leave empty to generate one" /><p class="hint">They must change it at first sign-in.</p></div>
+        <fieldset class="perm-box">
           <legend>Permissions</legend>
           <label v-for="p in grantable" :key="p.key" class="perm">
             <input v-model="form.permissions" type="checkbox" :value="p.key" />
             <span><strong>{{ label(p.key) }}</strong><br /><span class="cell-secondary">{{ p.description }}</span></span>
           </label>
         </fieldset>
-        <div class="actions-row">
+        <div class="dialog-actions">
           <button class="btn" type="submit" :disabled="busy">{{ busy ? 'Creating…' : 'Create staff member' }}</button>
           <button class="btn btn-outline" type="button" :disabled="busy" @click="close">Cancel</button>
         </div>
@@ -184,16 +184,16 @@ onMounted(load)
     </AppDialog>
 
     <AppDialog v-if="dialog === 'permissions' && target" :title="'Permissions for ' + target.display_name" :busy="busy" @close="close">
-      <form class="stack" aria-label="Edit permissions" @submit.prevent="savePermissions">
+      <form class="dialog-form" aria-label="Edit permissions" @submit.prevent="savePermissions">
         <p v-if="error" class="error-text" role="alert">{{ error }}</p>
-        <fieldset class="perms">
+        <fieldset class="perm-box">
           <legend>Permissions</legend>
           <label v-for="p in grantable" :key="p.key" class="perm">
             <input v-model="editPermissions" type="checkbox" :value="p.key" />
             <span><strong>{{ label(p.key) }}</strong><br /><span class="cell-secondary">{{ p.description }}</span></span>
           </label>
         </fieldset>
-        <div class="actions-row">
+        <div class="dialog-actions">
           <button class="btn" type="submit" :disabled="busy">{{ busy ? 'Saving…' : 'Save permissions' }}</button>
           <button class="btn btn-outline" type="button" :disabled="busy" @click="close">Cancel</button>
         </div>
@@ -204,7 +204,7 @@ onMounted(load)
       <div class="stack">
         <p v-if="error" class="error-text" role="alert">{{ error }}</p>
         <p>{{ confirmText.body }}</p>
-        <div class="actions-row">
+        <div class="dialog-actions">
           <button class="btn" :class="{ 'btn-destructive': confirmKind === 'suspend' }" type="button" :disabled="busy" @click="confirm">{{ busy ? 'Working…' : confirmText.button }}</button>
           <button class="btn btn-outline" type="button" :disabled="busy" @click="close">Cancel</button>
         </div>
@@ -217,7 +217,7 @@ onMounted(load)
         <div class="field"><label>Username</label><div class="mono">{{ handover.staff.username }}</div></div>
         <div class="field"><label>Temporary password</label><div class="mono">{{ handover.temporary_password ?? 'The password you typed' }}</div></div>
         <div class="field"><label>Valid until</label><div>{{ formatTime(handover.temporary_password_expires_at) }}</div></div>
-        <div class="actions-row"><button class="btn" type="button" @click="close">Done</button></div>
+        <div class="dialog-actions"><button class="btn" type="button" @click="close">Done</button></div>
       </div>
     </AppDialog>
   </div>

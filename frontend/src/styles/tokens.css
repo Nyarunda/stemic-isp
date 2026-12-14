@@ -172,3 +172,16 @@ textarea.input { height:auto; min-height:80px; padding:10px; }
 .form-grid > *, .field { min-width:0; }
 .input { max-width:100%; }
 @media(max-width:600px){.form-grid{grid-template-columns:minmax(0,1fr)}.card-header{grid-template-columns:minmax(0,1fr)}.card-content,.card-header{padding-inline:12px}}
+
+/* Forms inside modals: two columns, grouped permissions, right-aligned actions. */
+.dialog-form { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 12px; align-items: start; }
+.dialog-form > .span-2, .dialog-form > fieldset, .dialog-form > p { grid-column: 1 / -1; }
+.dialog-form .hint { margin: 0; font-size: 12px; color: var(--muted-foreground); }
+.dialog-actions { grid-column: 1 / -1; display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 8px; padding-top: 10px; border-top: 1px solid var(--border); margin-top: 2px; }
+.perm-box { border: 1px solid var(--border); border-radius: var(--radius-lg); padding: 8px 10px 10px; margin: 0; min-width: 0;
+  display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px 14px; max-height: 260px; overflow: auto; }
+.perm-box legend { padding: 0 6px; font-weight: 500; }
+.perm-box .perm { display: flex; gap: 8px; align-items: flex-start; padding: 4px 2px; border-radius: var(--radius-sm); line-height: 16px; }
+.perm-box .perm:hover { background: var(--accent); }
+.perm-box .perm input { margin: 2px 0 0; }
+@media (max-width: 600px) { .dialog-form, .perm-box { grid-template-columns: minmax(0, 1fr); } }
