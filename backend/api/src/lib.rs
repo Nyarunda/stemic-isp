@@ -21,6 +21,7 @@ pub mod network_incidents;
 pub mod outbox;
 pub mod radius;
 pub mod radius_coa;
+pub mod radius_disconnect;
 pub mod router_config;
 pub mod router_manager;
 pub mod routes;
@@ -163,6 +164,10 @@ pub fn app(state: AppState) -> Router {
             get(routes::tickets::categories).put(routes::tickets::save_category),
         )
         .route("/readiness", get(routes::readiness::get))
+        .route(
+            "/customers/{id}/disconnect",
+            post(routes::radius_service::disconnect_customer),
+        )
         .route(
             "/customers/{id}/access-secret",
             post(routes::radius_service::issue_secret),
@@ -388,6 +393,10 @@ pub fn app(state: AppState) -> Router {
         .route("/routers", get(routers::list).post(routers::register))
         .route("/routers/{id}", get(routers::get).patch(routers::update))
         .route("/routers/{id}/radius-preview", get(routers::radius_preview))
+        .route(
+            "/routers/{id}/disconnect-target",
+            put(routers::put_disconnect_target),
+        )
         .route(
             "/routers/{id}/observation",
             get(router_manager::observation),

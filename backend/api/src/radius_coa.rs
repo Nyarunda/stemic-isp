@@ -115,6 +115,46 @@ pub fn authentic(packet: &[u8], secret: &[u8]) -> bool {
     md5(&zeroed)[..] == packet[4..20]
 }
 
+/// What the router answered.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Reply {
+    Ack,
+    Nak,
+}
+
+/// Checks a reply to `request` (same identifier, correct response authenticator for `secret`).
+/// Anything else, including a forged or damaged packet, is `None`.
+pub fn read_reply(request: &[u8], reply: &[u8], secret: &[u8]) -> Option<Reply> {
+    if request.len() < 20 || reply.len() < 20 || reply.len() > 4096 {
+        return None;
+    }
+    if reply[1] != request[1] || u16::from_be_bytes([reply[2], reply[3]]) as usize != reply.len() {
+        return None;
+    }
+    // Response authenticator = MD5(Code+ID+Length+Request Authenticator+Attributes+Secret).
+    let mut signed = reply.to_vec();
+    signed[4..20].copy_from_slice(&request[4..20]);
+    signed.extend_from_slice(secret);
+    if md5(&signed)[..] != reply[4..20] {
+        return None;
+    }
+    match reply[0] {
+        41 => Some(Reply::Ack),
+        42 => Some(Reply::Nak),
+        _ => None,
+    }
+}
+
+/// Builds a reply the way a router would. Used by tests as a stand-in router.
+pub fn make_reply(request: &[u8], code: u8, secret: &[u8]) -> Vec<u8> {
+    let mut p = vec![code, request[1], 0, 20];
+    p.extend_from_slice(&request[4..20]);
+    let mut signed = p.clone();
+    signed.extend_from_slice(secret);
+    p[4..20].copy_from_slice(&md5(&signed));
+    p
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -156,6 +196,29 @@ mod tests {
         let last = tampered.len() - 1;
         tampered[last] ^= 1;
         assert!(!authentic(&tampered, secret));
+    }
+
+    #[test]
+    fn only_a_correctly_signed_reply_to_this_request_counts() {
+        let secret = b"0123456789abcdef-secret";
+        let req = disconnect_request(9, secret, "1234567", "s1", "n").unwrap();
+        assert_eq!(
+            read_reply(&req, &make_reply(&req, 41, secret), secret),
+            Some(Reply::Ack)
+        );
+        assert_eq!(
+            read_reply(&req, &make_reply(&req, 42, secret), secret),
+            Some(Reply::Nak)
+        );
+        assert_eq!(
+            read_reply(&req, &make_reply(&req, 41, b"wrong-secret-wrong"), secret),
+            None
+        );
+        let other = disconnect_request(10, secret, "1234567", "s1", "n").unwrap();
+        assert_eq!(
+            read_reply(&req, &make_reply(&other, 41, secret), secret),
+            None
+        );
     }
 
     #[test]

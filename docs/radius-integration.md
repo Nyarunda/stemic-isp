@@ -32,9 +32,14 @@ against a RADIUS server or a router. Live work waits for the owner's own test.
 8. If the API, database or token is unavailable the answer is a refusal. There is no fallback grant. A running session ends on its own at the router when its timeout runs out.
 
 ## Not built or not proven (stated plainly)
-- **Instant mid-session change.** `radius_coa.rs` builds and signs a Disconnect-Request (RFC 5176) and has
-  tests (MD5 against the RFC 1321 vectors). Nothing sends it: no socket, queue or worker exists, and it has
-  never met a router. Until that is wired and tested on hardware, changes apply at the next hourly re-check.
+- **Instant mid-session change.** Built, off by default, never run against a router. `POST /api/customers/{id}/disconnect`
+  queues a Disconnect-Request for the customer's open sessions. An owner saves where to send it with
+  `PUT /api/routers/{id}/disconnect-target` (IPv4 address, port 3799, a shared secret sealed like a router login;
+  needs router credentials permission and MFA). The sender only runs if you start the API with
+  `RADIUS_DISCONNECT_WORKER=1`; it sends one signed UDP packet to the saved address, accepts only a correctly signed
+  reply, retries a lost reply up to 3 times and records the result (acked, refused, failed, no target). On the router,
+  enable incoming RADIUS (`/radius incoming set accept=yes`) and allow UDP 3799 from the server only. Until you have
+  tested it on your router, treat the hourly re-check as the only guaranteed cut-off.
 - **Router mapping.** Done: the NAS identifier must name a live router of that ISP. A router that knows another
   ISP's identifier could still claim it; per-router shared secrets in `clients.conf` close that, and the owner
   sets them on the server.

@@ -220,8 +220,8 @@ pub async fn account(
         // closed session is never reopened.
         sqlx::query(
             "INSERT INTO isp.radius_sessions \
-                 (tenant_id, session_id, customer_id, input_octets, output_octets, session_seconds, closed) \
-             VALUES ($1, $2, $3, $4, $5, $6, $7) \
+                 (tenant_id, session_id, customer_id, input_octets, output_octets, session_seconds, closed, router_id) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8) \
              ON CONFLICT (tenant_id, session_id) DO UPDATE SET \
                  updated_at = now(), \
                  input_octets = greatest(isp.radius_sessions.input_octets, EXCLUDED.input_octets), \
@@ -237,6 +237,7 @@ pub async fn account(
         .bind(a.output_octets)
         .bind(a.session_seconds)
         .bind(a.status == "Stop")
+        .bind(router_id)
         .execute(&mut *tx)
         .await?;
     }
@@ -296,4 +297,48 @@ pub async fn issue_secret(
     Ok(Json(
         json!({ "username": account, "password": pretty(&code) }),
     ))
+}
+
+/// Ask the router to end this customer's open sessions now. Only queues the request: nothing
+/// is sent unless the operator runs the disconnect worker, and only to a router with a saved target.
+pub async fn disconnect_customer(
+    State(state): State<AppState>,
+    ctx: AuthContext,
+    Path(customer_id): Path<Uuid>,
+) -> ApiResult<Json<Value>> {
+    let tenant = ctx.require_tenant(Permission::CustomersManage)?;
+    let mut tx = db::begin_scoped(&state.pool, &ctx.tenant_scope(tenant)).await?;
+    auth::revalidate_tenant_mutation(
+        &mut tx,
+        &ctx,
+        tenant.tenant_id,
+        Permission::CustomersManage,
+        true,
+    )
+    .await?;
+    let queued = sqlx::query(
+        "INSERT INTO isp.radius_disconnects (tenant_id, router_id, customer_id, session_id, requested_by) \
+         SELECT s.tenant_id, s.router_id, s.customer_id, s.session_id, $3 \
+           FROM isp.radius_sessions s \
+          WHERE s.tenant_id = $1 AND s.customer_id = $2 AND NOT s.closed AND s.router_id IS NOT NULL \
+            AND s.updated_at > now() - interval '1 day' \
+            AND NOT EXISTS (SELECT 1 FROM isp.radius_disconnects d WHERE d.tenant_id = s.tenant_id \
+                              AND d.session_id = s.session_id AND d.state = 'pending')",
+    )
+    .bind(tenant.tenant_id)
+    .bind(customer_id)
+    .bind(ctx.user_id)
+    .execute(&mut *tx)
+    .await?
+    .rows_affected();
+    audit::record(
+        &mut tx,
+        &AuditEvent::new("customer.disconnect.requested", Outcome::Success)
+            .tenant(tenant.tenant_id)
+            .actor(ctx.user_id)
+            .target("customer", customer_id),
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(Json(json!({ "queued": queued })))
 }

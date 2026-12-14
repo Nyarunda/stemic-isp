@@ -371,3 +371,110 @@ async fn nas_for(app: &TestApp, cookie: &str, tenant: Uuid) -> String {
     assert_eq!(reply.status, StatusCode::CREATED, "{:?}", reply.body);
     format!("stemic-{tenant}-{}", reply.body["id"].as_str().unwrap())
 }
+
+#[tokio::test]
+async fn disconnect_requests_reach_only_the_saved_router_signed_and_are_audited() {
+    let Some(app) = common::setup().await else {
+        return;
+    };
+    let isp = isp(&app).await;
+    let nas = nas_for(&app, &isp.owner, isp.tenant).await;
+    let router_id = &nas[nas.len() - 36..];
+    let customer = customer(&app, &isp).await;
+    let account = app
+        .get(&format!("/api/customers/{customer}"), &isp.admin)
+        .await
+        .body["account_number"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    // An open session the router reported.
+    let (s, _) = post_radius(
+        &app,
+        "/api/internal/radius/account",
+        counters(&nas, &account, "sess-d1", "Start", 10),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK);
+
+    // A stand-in router: answers only a request that is signed with the shared secret.
+    let secret = "a-long-shared-secret-for-the-test";
+    let socket = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let port = socket.local_addr().unwrap().port();
+    let router = tokio::spawn(async move {
+        let mut buf = [0_u8; 4096];
+        let (n, from) = socket.recv_from(&mut buf).await.unwrap();
+        let packet = buf[..n].to_vec();
+        let signed = isp_api::radius_coa::authentic(&packet, secret.as_bytes());
+        let code = if signed { 41 } else { 42 };
+        let reply = isp_api::radius_coa::make_reply(&packet, code, secret.as_bytes());
+        socket.send_to(&reply, from).await.unwrap();
+        (signed, packet)
+    });
+
+    let path = format!("/api/customers/{customer}/disconnect");
+    // Before a target is saved the request is queued but nothing can be sent.
+    let r = call(&app, Method::POST, &path, &isp.admin, json!({})).await;
+    assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
+    assert_eq!(r.body["queued"], 1);
+    assert_eq!(
+        isp_api::radius_disconnect::run_pass(&app.state)
+            .await
+            .unwrap(),
+        1
+    );
+    let state: String = scoped_state(&app, isp.tenant).await;
+    assert_eq!(state, "no_target");
+
+    // Only staff who manage routers can save a target; a short secret and a bad address are refused.
+    let target = format!("/api/routers/{router_id}/disconnect-target");
+    let body = json!({"host": "127.0.0.1", "port": port, "secret": secret});
+    let denied = call(&app, Method::PUT, &target, &isp.viewer, body.clone()).await;
+    assert_eq!(denied.status, StatusCode::FORBIDDEN);
+    for bad in [
+        json!({"host": "127.0.0.1", "secret": "short"}),
+        json!({"host": "0.0.0.0", "secret": secret}),
+        json!({"host": "router.example", "secret": secret}),
+    ] {
+        let r = call(&app, Method::PUT, &target, &isp.owner, bad).await;
+        assert_eq!(r.status, StatusCode::BAD_REQUEST, "{:?}", r.body);
+    }
+    let saved = call(&app, Method::PUT, &target, &isp.owner, body).await;
+    assert_eq!(saved.status, StatusCode::OK, "{:?}", saved.body);
+    assert!(!saved.body.to_string().contains(secret));
+
+    let r = call(&app, Method::POST, &path, &isp.admin, json!({})).await;
+    assert_eq!(r.body["queued"], 1);
+    assert_eq!(
+        isp_api::radius_disconnect::run_pass(&app.state)
+            .await
+            .unwrap(),
+        1
+    );
+    let (signed, packet) = router.await.unwrap();
+    assert!(signed);
+    assert!(packet.windows(7).any(|w| w == account.as_bytes()));
+    assert_eq!(scoped_state(&app, isp.tenant).await, "acked");
+}
+
+async fn scoped_state(app: &TestApp, tenant: Uuid) -> String {
+    let mut tx = isp_api::db::begin_scoped(
+        &app.app_pool,
+        &isp_api::db::Scope {
+            tenant_id: Some(tenant),
+            system_worker: true,
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    let state = sqlx::query_scalar(
+        "SELECT state FROM isp.radius_disconnects WHERE tenant_id = $1 ORDER BY created_at DESC LIMIT 1",
+    )
+    .bind(tenant)
+    .fetch_one(&mut *tx)
+    .await
+    .unwrap();
+    tx.rollback().await.unwrap();
+    state
+}

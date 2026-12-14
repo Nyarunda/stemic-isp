@@ -23,7 +23,7 @@ test code proves the rules in a test database; this run proves the router, the n
 | 4 | Buy a pass on the portal (sandbox); show the WiFi code; log in | Online; time counts from payment |
 | 5 | Monthly customer logs in over PPPoE | Online at plan speed |
 | 6 | Use data past the cap | Speed drops to the slower plan, or refused if none |
-| 7 | Suspend the customer | Not allowed at the next hourly re-check (instant cut is not built) |
+| 7 | Suspend the customer | Not allowed at the next hourly re-check. Optional: save the disconnect target, start the API with `RADIUS_DISCONNECT_WORKER=1`, press disconnect: the session should end within seconds |
 | 8 | Enable again | Allowed on next login |
 | 9 | Stop the API, try a new login | Refused; a running session carries on until its timeout |
 | 10 | Leave a redeemed voucher unused over 24 h | Refused |
@@ -47,5 +47,5 @@ Write the result of each. Anything unexpected: stop and send it to me before cha
 | Go-live checklist and platform readiness | `readiness`, `platform_readiness` | n/a |
 
 ## Not covered by any of the above
-Instant disconnect, encrypted RADIUS, router writes, production M-Pesa, backups restored under
+Instant disconnect on a real router (code and tests exist; step 7 proves it), encrypted RADIUS, router writes, production M-Pesa, backups restored under
 pressure (`operations.md`). Each is stated in `radius-integration.md` or `pilot-readiness.md`.

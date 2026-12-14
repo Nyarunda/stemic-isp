@@ -38,6 +38,9 @@ Data lost between the last backup and the failure is real loss. Daily dumps mean
 Enable continuous archiving (WAL) on the database server if you cannot accept that; it is outside this
 repository.
 
+## Optional services
+`RADIUS_DISCONNECT_WORKER=1` starts the instant-disconnect sender (see `radius-integration.md`). Leave it unset until a router has a saved target and you have tested it.
+
 ## Platform health page
 **Platform health** (platform staff only) shows what the platform can know about itself: the database
 answers (and how fast), the schema is up to date, cookies are secure, the public address is HTTPS,

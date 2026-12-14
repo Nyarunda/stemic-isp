@@ -99,6 +99,22 @@ async fn main() -> Result<(), Box<dyn Error>> {
             }
         }
     });
+    // Instant disconnects stay off unless the operator turns the worker on.
+    let disconnect_state = state.clone();
+    let disconnect_worker = if std::env::var("RADIUS_DISCONNECT_WORKER").as_deref() == Ok("1") {
+        Some(tokio::spawn(async move {
+            let mut tick = tokio::time::interval(Duration::from_secs(5));
+            tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            loop {
+                tick.tick().await;
+                if let Err(error) = isp_api::radius_disconnect::run_pass(&disconnect_state).await {
+                    tracing::warn!(%error, "disconnect pass failed");
+                }
+            }
+        }))
+    } else {
+        None
+    };
     // Expire unredeemed vouchers whose batch has run out; one bounded pass every ten minutes.
     let voucher_state = state.clone();
     let voucher_worker = tokio::spawn(async move {
@@ -218,6 +234,10 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let _ = incident_worker.await;
     sms_worker.abort();
     let _ = sms_worker.await;
+    if let Some(worker) = disconnect_worker {
+        worker.abort();
+        let _ = worker.await;
+    }
     receipt_worker.abort();
     let _ = receipt_worker.await;
     pool.close().await;
