@@ -150,14 +150,14 @@ async fn post_radius(app: &TestApp, path: &str, body: Value) -> (StatusCode, Val
     )
 }
 
-fn login(tenant: Uuid, account: &str, secret: &str, mac: &str) -> Value {
+fn login(nas: &str, account: &str, secret: &str, mac: &str) -> Value {
     json!({"username": account, "password": secret, "calling_station_id": mac,
-        "nas_identifier": format!("stemic-{tenant}")})
+        "nas_identifier": nas})
 }
 
-fn counters(tenant: Uuid, account: &str, session: &str, status: &str, bytes: i64) -> Value {
+fn counters(nas: &str, account: &str, session: &str, status: &str, bytes: i64) -> Value {
     json!({"status": status, "session_id": session, "username": account,
-        "nas_identifier": format!("stemic-{tenant}"),
+        "nas_identifier": nas,
         "input_octets": bytes / 2, "output_octets": bytes - bytes / 2, "session_seconds": 60})
 }
 
@@ -167,6 +167,7 @@ async fn monthly_access_follows_payment_cap_and_suspension_without_any_router() 
         return;
     };
     let isp = isp(&app).await;
+    let nas = nas_for(&app, &isp.owner, isp.tenant).await;
     let customer = customer(&app, &isp).await;
     let plan = plan(&app, &isp, 150_000).await;
     let account = app
@@ -204,7 +205,7 @@ async fn monthly_access_follows_payment_cap_and_suspension_without_any_router() 
     let (s, _) = post_radius(
         &app,
         "/api/internal/radius/authorize",
-        login(isp.tenant, &account, &secret, mac),
+        login(&nas, &account, &secret, mac),
     )
     .await;
     assert_eq!(s, StatusCode::UNAUTHORIZED);
@@ -218,7 +219,7 @@ async fn monthly_access_follows_payment_cap_and_suspension_without_any_router() 
     let (s, body) = post_radius(
         &app,
         "/api/internal/radius/authorize",
-        login(isp.tenant, &account, &secret, mac),
+        login(&nas, &account, &secret, mac),
     )
     .await;
     assert_eq!(s, StatusCode::OK, "{body:?}");
@@ -229,14 +230,14 @@ async fn monthly_access_follows_payment_cap_and_suspension_without_any_router() 
     let (s, b1) = post_radius(
         &app,
         "/api/internal/radius/authorize",
-        login(isp.tenant, &account, "ABCDEFGHJKMN", mac),
+        login(&nas, &account, "ABCDEFGHJKMN", mac),
     )
     .await;
     assert_eq!(s, StatusCode::UNAUTHORIZED);
     let (s, b2) = post_radius(
         &app,
         "/api/internal/radius/authorize",
-        login(isp.tenant, "1234567", &secret, mac),
+        login(&nas, "1234567", &secret, mac),
     )
     .await;
     assert_eq!(s, StatusCode::UNAUTHORIZED);
@@ -246,27 +247,27 @@ async fn monthly_access_follows_payment_cap_and_suspension_without_any_router() 
     let (s, _) = post_radius(
         &app,
         "/api/internal/radius/account",
-        counters(isp.tenant, &account, "sess-1", "Start", 1_000_000),
+        counters(&nas, &account, "sess-1", "Start", 1_000_000),
     )
     .await;
     assert_eq!(s, StatusCode::OK);
     let (_, body) = post_radius(
         &app,
         "/api/internal/radius/authorize",
-        login(isp.tenant, &account, &secret, mac),
+        login(&nas, &account, &secret, mac),
     )
     .await;
     assert_eq!(body["reply:Mikrotik-Rate-Limit"]["value"][0], "2000k/5000k");
     post_radius(
         &app,
         "/api/internal/radius/account",
-        counters(isp.tenant, &account, "sess-1", "Interim-Update", 12_000_000),
+        counters(&nas, &account, "sess-1", "Interim-Update", 12_000_000),
     )
     .await;
     let (s, body) = post_radius(
         &app,
         "/api/internal/radius/authorize",
-        login(isp.tenant, &account, &secret, mac),
+        login(&nas, &account, &secret, mac),
     )
     .await;
     assert_eq!(s, StatusCode::OK, "{body:?}");
@@ -275,13 +276,13 @@ async fn monthly_access_follows_payment_cap_and_suspension_without_any_router() 
     post_radius(
         &app,
         "/api/internal/radius/account",
-        counters(isp.tenant, &account, "sess-1", "Interim-Update", 2_000_000),
+        counters(&nas, &account, "sess-1", "Interim-Update", 2_000_000),
     )
     .await;
     let (_, body) = post_radius(
         &app,
         "/api/internal/radius/authorize",
-        login(isp.tenant, &account, &secret, mac),
+        login(&nas, &account, &secret, mac),
     )
     .await;
     assert_eq!(body["reply:Mikrotik-Rate-Limit"]["value"][0], "500k/1000k");
@@ -290,7 +291,7 @@ async fn monthly_access_follows_payment_cap_and_suspension_without_any_router() 
         &app,
         "/api/internal/radius/account",
         json!({"status": "Start", "session_id": "bad id!", "username": account,
-            "nas_identifier": format!("stemic-{}", isp.tenant), "input_octets": -5}),
+            "nas_identifier": nas, "input_octets": -5}),
     )
     .await;
     assert_eq!(s, StatusCode::OK);
@@ -308,14 +309,14 @@ async fn monthly_access_follows_payment_cap_and_suspension_without_any_router() 
     let (s, _) = post_radius(
         &app,
         "/api/internal/radius/authorize",
-        login(isp.tenant, &account, &secret, mac),
+        login(&nas, &account, &secret, mac),
     )
     .await;
     assert_eq!(s, StatusCode::UNAUTHORIZED);
     let (s, _) = post_radius(
         &app,
         "/api/internal/radius/authorize",
-        login(isp.tenant, &account, &new_secret, mac),
+        login(&nas, &account, &new_secret, mac),
     )
     .await;
     assert_eq!(s, StatusCode::OK);
@@ -333,18 +334,40 @@ async fn monthly_access_follows_payment_cap_and_suspension_without_any_router() 
     let (s, _) = post_radius(
         &app,
         "/api/internal/radius/authorize",
-        login(isp.tenant, &account, &new_secret, mac),
+        login(&nas, &account, &new_secret, mac),
     )
     .await;
     assert_eq!(s, StatusCode::UNAUTHORIZED);
 
     // Another ISP's router cannot use this customer's secret.
     let other = self::isp(&app).await;
+    let other_nas = nas_for(&app, &other.owner, other.tenant).await;
     let (s, _) = post_radius(
         &app,
         "/api/internal/radius/authorize",
-        login(other.tenant, &account, &new_secret, "AA:BB:CC:10:20:31"),
+        login(&other_nas, &account, &new_secret, "AA:BB:CC:10:20:31"),
     )
     .await;
     assert_eq!(s, StatusCode::UNAUTHORIZED);
+}
+
+/// The router identifier a real router would send, for a router this ISP added.
+async fn nas_for(app: &TestApp, cookie: &str, tenant: Uuid) -> String {
+    let octet = 1 + (Uuid::new_v4().as_u128() % 250) as u8;
+    let reply = app
+        .post(
+            "/api/routers",
+            Some(cookie),
+            json!({
+                "metadata": {"name": unique("Router"), "site": "Lab"},
+                "connection": {
+                    "management_ip": format!("10.9.0.{octet}"), "api_port": 8729,
+                    "tls_fingerprint": "ab".repeat(32),
+                    "username": "lab-reader", "password": "test-only password"
+                }
+            }),
+        )
+        .await;
+    assert_eq!(reply.status, StatusCode::CREATED, "{:?}", reply.body);
+    format!("stemic-{tenant}-{}", reply.body["id"].as_str().unwrap())
 }

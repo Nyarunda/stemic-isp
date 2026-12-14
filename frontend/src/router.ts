@@ -38,6 +38,7 @@ const router = createRouter({
         { path: 'secrets', component: () => import('./views/SecretsView.vue') },
         { path: 'profile', component: () => import('./views/ProfileView.vue') },
         { path: 'platform/overview', component: () => import('./views/PlatformOverviewView.vue') },
+        { path: 'platform/health', component: () => import('./views/PlatformHealthView.vue') },
         { path: 'platform/tenants', component: () => import('./views/PlatformTenantsView.vue') },
         { path: 'platform/tenants/:id', component: () => import('./views/PlatformTenantView.vue') },
         { path: 'platform/staff', component: () => import('./views/PlatformStaffView.vue') },

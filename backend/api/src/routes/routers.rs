@@ -471,3 +471,34 @@ mod tests {
         assert!(fingerprint("abcd").is_err());
     }
 }
+
+#[derive(Deserialize)]
+pub struct PreviewQuery {
+    #[serde(default)]
+    pub radius_address: String,
+}
+
+/// The RADIUS settings this router would need, as text to read. Read-only: it
+/// builds a document, touches no router, and never contains a secret.
+pub async fn radius_preview(
+    State(state): State<AppState>,
+    ctx: AuthContext,
+    Path(id): Path<Uuid>,
+    Query(q): Query<PreviewQuery>,
+) -> ApiResult<Json<serde_json::Value>> {
+    let tenant = ctx.require_tenant(Permission::RoutersRead)?;
+    let mut tx = db::begin_scoped(&state.pool, &ctx.tenant_scope(tenant)).await?;
+    let row = load(&mut tx, tenant.tenant_id, id).await?;
+    tx.commit().await?;
+    let text = crate::router_config::render(&crate::router_config::Preview {
+        tenant: tenant.tenant_id,
+        router: id,
+        router_name: &row.name,
+        radius_address: q.radius_address.trim(),
+    });
+    Ok(Json(json!({
+        "nas_identifier": crate::router_config::nas_identifier(tenant.tenant_id, id),
+        "preview_only": true,
+        "text": text,
+    })))
+}

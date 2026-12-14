@@ -80,8 +80,8 @@ pub async fn authorize(
     if !token_ok(&state, &headers) {
         return Ok(refuse());
     }
-    let (Some(tenant_id), Some(mac)) = (
-        radius::tenant_from_nas(&ask.nas_identifier),
+    let (Some((tenant_id, router_id)), Some(mac)) = (
+        radius::nas_from_identifier(&ask.nas_identifier),
         radius::normalise_mac(&ask.calling_station_id),
     ) else {
         return Ok(refuse());
@@ -96,7 +96,8 @@ pub async fn authorize(
         .bind(tenant_id)
         .fetch_optional(&mut *tx)
         .await?;
-    if active.as_deref() != Some("active") {
+    if active.as_deref() != Some("active") || !router_is_ours(&mut tx, tenant_id, router_id).await?
+    {
         tx.commit().await?;
         return Ok(refuse());
     }
@@ -248,4 +249,19 @@ pub(crate) async fn record_failure(
         .execute(&mut *tx)
         .await?;
     Ok(())
+}
+
+/// The request must come from a router this ISP has added and not retired.
+pub(crate) async fn router_is_ours(
+    tx: &mut sqlx::PgConnection,
+    tenant_id: Uuid,
+    router_id: Uuid,
+) -> ApiResult<bool> {
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM isp.routers WHERE tenant_id = $1 AND id = $2 AND retired_at IS NULL)",
+    )
+    .bind(tenant_id)
+    .bind(router_id)
+    .fetch_one(&mut *tx)
+    .await?)
 }

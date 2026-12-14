@@ -16,6 +16,7 @@ use uuid::Uuid;
 
 struct Isp {
     tenant: Uuid,
+    owner: String,
     admin: String,
     support: String,
     viewer: String,
@@ -34,6 +35,7 @@ async fn isp(app: &TestApp) -> Isp {
     let mut cookies = cookies.into_iter();
     Isp {
         tenant,
+        owner,
         admin: cookies.next().unwrap(),
         support: cookies.next().unwrap(),
         viewer: cookies.next().unwrap(),
@@ -205,9 +207,9 @@ async fn ask(app: &TestApp, token: Option<&str>, body: Value) -> (StatusCode, Va
     )
 }
 
-fn login(tenant: Uuid, code: &str, mac: &str) -> Value {
+fn login(nas: &str, code: &str, mac: &str) -> Value {
     json!({"username": code, "password": code, "calling_station_id": mac,
-        "nas_identifier": format!("stemic-{tenant}")})
+        "nas_identifier": nas})
 }
 
 async fn grants(app: &TestApp, tenant: Uuid) -> i64 {
@@ -243,18 +245,19 @@ async fn a_redeemed_voucher_logs_in_once_keeps_its_end_time_and_binds_to_its_dev
         return;
     };
     let (isp, slug, plan, agent) = setup_isp(&app).await;
+    let nas = nas_for(&app, &isp.owner, isp.tenant).await;
     let code = redeemed_code(&app, &isp, &slug, plan, agent).await;
     let mac = "AA:BB:CC:00:11:22";
 
     // Not issued a token: refused. No token configured would be 404 (not testable here).
-    let (s, _) = ask(&app, Some("wrong-token"), login(isp.tenant, &code, mac)).await;
+    let (s, _) = ask(&app, Some("wrong-token"), login(&nas, &code, mac)).await;
     assert_eq!(s, StatusCode::UNAUTHORIZED);
-    let (s, _) = ask(&app, None, login(isp.tenant, &code, mac)).await;
+    let (s, _) = ask(&app, None, login(&nas, &code, mac)).await;
     assert_eq!(s, StatusCode::UNAUTHORIZED);
     assert_eq!(grants(&app, isp.tenant).await, 0);
 
     // First login starts the clock: five minutes minus the safety margin.
-    let (s, body) = ask(&app, Some(RADIUS_TOKEN), login(isp.tenant, &code, mac)).await;
+    let (s, body) = ask(&app, Some(RADIUS_TOKEN), login(&nas, &code, mac)).await;
     assert_eq!(s, StatusCode::OK, "{body:?}");
     let first = body["reply:Session-Timeout"]["value"][0].as_i64().unwrap();
     assert_eq!(first, 5 * 60 - 30);
@@ -264,7 +267,7 @@ async fn a_redeemed_voucher_logs_in_once_keeps_its_end_time_and_binds_to_its_dev
     let (s, body) = ask(
         &app,
         Some(RADIUS_TOKEN),
-        login(isp.tenant, &code.to_lowercase(), "aa-bb-cc-00-11-22"),
+        login(&nas, &code.to_lowercase(), "aa-bb-cc-00-11-22"),
     )
     .await;
     assert_eq!(s, StatusCode::OK, "{body:?}");
@@ -275,7 +278,7 @@ async fn a_redeemed_voucher_logs_in_once_keeps_its_end_time_and_binds_to_its_dev
     let (s, _) = ask(
         &app,
         Some(RADIUS_TOKEN),
-        login(isp.tenant, &code, "de:ad:be:ef:00:01"),
+        login(&nas, &code, "de:ad:be:ef:00:01"),
     )
     .await;
     assert_eq!(s, StatusCode::UNAUTHORIZED);
@@ -287,7 +290,9 @@ async fn unredeemed_wrong_or_foreign_codes_and_bad_requests_are_all_refused_alik
         return;
     };
     let (isp, slug, plan, agent) = setup_isp(&app).await;
+    let nas = nas_for(&app, &isp.owner, isp.tenant).await;
     let (other, ..) = setup_isp(&app).await;
+    let other_nas = nas_for(&app, &other.owner, other.tenant).await;
     let made = batch(&app, &isp, agent, plan, 1, &unique("radius-batch")).await;
     let unredeemed = made.body["codes"][0].as_str().unwrap().to_string();
     let code = redeemed_code(&app, &isp, &slug, plan, agent).await;
@@ -295,15 +300,33 @@ async fn unredeemed_wrong_or_foreign_codes_and_bad_requests_are_all_refused_alik
 
     let mut answers = Vec::new();
     for body in [
-        login(isp.tenant, &unredeemed, mac),
-        login(isp.tenant, "ABCDEFGHJKMN", mac),
+        login(&nas, &unredeemed, mac),
+        login(&nas, "ABCDEFGHJKMN", mac),
+        // A router that does not exist, and another ISP's router, are not ours.
+        login(
+            &format!("stemic-{}-{}", isp.tenant, Uuid::new_v4()),
+            &code,
+            mac,
+        ),
+        login(
+            &format!(
+                "stemic-{}-{}",
+                isp.tenant,
+                other_nas
+                    .rsplit_once('-')
+                    .map(|_| &other_nas[other_nas.len() - 36..])
+                    .unwrap()
+            ),
+            &code,
+            mac,
+        ),
         // A real code, but presented to another ISP.
-        login(other.tenant, &code, mac),
+        login(&other_nas, &code, mac),
         // Not a tenant address, not a device address, password differs from user.
         json!({"username": code, "password": code, "calling_station_id": mac, "nas_identifier": "router-1"}),
-        login(isp.tenant, &code, "not-a-mac"),
+        login(&nas, &code, "not-a-mac"),
         json!({"username": code, "password": "ABCDEFGHJKMN", "calling_station_id": mac,
-            "nas_identifier": format!("stemic-{}", isp.tenant)}),
+            "nas_identifier": nas}),
     ] {
         let (s, b) = ask(&app, Some(RADIUS_TOKEN), body).await;
         answers.push((s, b));
@@ -317,16 +340,11 @@ async fn unredeemed_wrong_or_foreign_codes_and_bad_requests_are_all_refused_alik
     // Guessing from one device is cut off, even for a good code afterwards.
     let spam = "AA:BB:CC:99:99:99";
     for _ in 0..10 {
-        ask(
-            &app,
-            Some(RADIUS_TOKEN),
-            login(isp.tenant, "ABCDEFGHJKMN", spam),
-        )
-        .await;
+        ask(&app, Some(RADIUS_TOKEN), login(&nas, "ABCDEFGHJKMN", spam)).await;
     }
-    let (s, _) = ask(&app, Some(RADIUS_TOKEN), login(isp.tenant, &code, spam)).await;
+    let (s, _) = ask(&app, Some(RADIUS_TOKEN), login(&nas, &code, spam)).await;
     assert_eq!(s, StatusCode::UNAUTHORIZED);
-    let (s, _) = ask(&app, Some(RADIUS_TOKEN), login(isp.tenant, &code, mac)).await;
+    let (s, _) = ask(&app, Some(RADIUS_TOKEN), login(&nas, &code, mac)).await;
     assert_eq!(s, StatusCode::OK);
     let _ = PASSWORD;
 }
@@ -363,7 +381,9 @@ async fn a_paid_portal_order_gets_a_code_that_logs_in_with_the_plan_speeds() {
         return;
     };
     let (isp, slug, plan, _) = setup_isp(&app).await;
+    let nas = nas_for(&app, &isp.owner, isp.tenant).await;
     let (other, other_slug, ..) = setup_isp(&app).await;
+    let other_nas = nas_for(&app, &other.owner, other.tenant).await;
     let base = format!("/api/public/portal/{slug}");
 
     // Unpaid: no code.
@@ -421,9 +441,9 @@ async fn a_paid_portal_order_gets_a_code_that_logs_in_with_the_plan_speeds() {
 
     let mac = "AA:BB:CC:00:22:44";
     // The replaced code no longer works; the new one does, with the plan's speeds.
-    let (s, _) = ask(&app, Some(RADIUS_TOKEN), login(isp.tenant, &code1, mac)).await;
+    let (s, _) = ask(&app, Some(RADIUS_TOKEN), login(&nas, &code1, mac)).await;
     assert_eq!(s, StatusCode::UNAUTHORIZED);
-    let (s, body) = ask(&app, Some(RADIUS_TOKEN), login(isp.tenant, &code2, mac)).await;
+    let (s, body) = ask(&app, Some(RADIUS_TOKEN), login(&nas, &code2, mac)).await;
     assert_eq!(s, StatusCode::OK, "{body:?}");
     // Time starts at payment for a portal order, so a login moments after paying gets
     // the full five minutes less the margin (give or take rounding).
@@ -434,7 +454,7 @@ async fn a_paid_portal_order_gets_a_code_that_logs_in_with_the_plan_speeds() {
     let (s, _) = ask(
         &app,
         Some(RADIUS_TOKEN),
-        login(other.tenant, &code2, "AA:BB:CC:00:22:55"),
+        login(&other_nas, &code2, "AA:BB:CC:00:22:55"),
     )
     .await;
     assert_eq!(s, StatusCode::UNAUTHORIZED);
@@ -465,4 +485,61 @@ async fn a_paid_portal_order_gets_a_code_that_logs_in_with_the_plan_speeds() {
             .status;
     }
     assert_eq!(last, StatusCode::CONFLICT);
+}
+
+/// The router identifier a real router would send, for a router this ISP added.
+async fn nas_for(app: &TestApp, cookie: &str, tenant: Uuid) -> String {
+    let octet = 1 + (Uuid::new_v4().as_u128() % 250) as u8;
+    let reply = app
+        .post(
+            "/api/routers",
+            Some(cookie),
+            json!({
+                "metadata": {"name": unique("Router"), "site": "Lab"},
+                "connection": {
+                    "management_ip": format!("10.9.0.{octet}"), "api_port": 8729,
+                    "tls_fingerprint": "ab".repeat(32),
+                    "username": "lab-reader", "password": "test-only password"
+                }
+            }),
+        )
+        .await;
+    assert_eq!(reply.status, StatusCode::CREATED, "{:?}", reply.body);
+    format!("stemic-{tenant}-{}", reply.body["id"].as_str().unwrap())
+}
+
+#[tokio::test]
+async fn router_preview_is_text_only_carries_the_identity_and_no_secret() {
+    let Some(app) = common::setup().await else {
+        return;
+    };
+    let a = isp(&app).await;
+    let nas = nas_for(&app, &a.owner, a.tenant).await;
+    let router = nas.rsplit('-').take(5).collect::<Vec<_>>();
+    let router_id = format!(
+        "{}-{}-{}-{}-{}",
+        router[4], router[3], router[2], router[1], router[0]
+    );
+    let r = app
+        .get(
+            &format!("/api/routers/{router_id}/radius-preview?radius_address=10.0.0.5"),
+            &a.owner,
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
+    assert_eq!(r.body["preview_only"], true);
+    assert_eq!(r.body["nas_identifier"], nas);
+    let text = r.body["text"].as_str().unwrap();
+    assert!(text.contains(&nas) && text.contains("address=10.0.0.5"));
+    assert!(text.contains("<SHARED_SECRET>"));
+    assert!(!text.contains("test-only password"));
+    // Another ISP cannot preview this router.
+    let b = isp(&app).await;
+    let other = app
+        .get(
+            &format!("/api/routers/{router_id}/radius-preview"),
+            &b.owner,
+        )
+        .await;
+    assert_eq!(other.status, StatusCode::NOT_FOUND);
 }

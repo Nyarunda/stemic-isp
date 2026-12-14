@@ -185,7 +185,7 @@ pub async fn account(
         return Ok(refuse());
     }
     let done = || Ok((StatusCode::OK, Json(json!({}))).into_response());
-    let Some(tenant_id) = radius::tenant_from_nas(&a.nas_identifier) else {
+    let Some((tenant_id, router_id)) = radius::nas_from_identifier(&a.nas_identifier) else {
         return done();
     };
     let session_ok = !a.session_id.is_empty()
@@ -204,6 +204,10 @@ pub async fn account(
         ..Scope::default()
     };
     let mut tx = db::begin_scoped(&state.pool, &scope).await?;
+    if !crate::routes::radius::router_is_ours(&mut tx, tenant_id, router_id).await? {
+        tx.commit().await?;
+        return done();
+    }
     let customer: Option<Uuid> = sqlx::query_scalar(
         "SELECT id FROM isp.customers WHERE tenant_id = $1 AND account_number = $2",
     )

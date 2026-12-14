@@ -20,6 +20,8 @@ pub mod mpesa_status;
 pub mod network_incidents;
 pub mod outbox;
 pub mod radius;
+pub mod radius_coa;
+pub mod router_config;
 pub mod router_manager;
 pub mod routes;
 pub mod secrets_store;
@@ -84,6 +86,11 @@ pub fn app(state: AppState) -> Router {
         .route("/auth/phone/code", post(phone::send_code))
         .route("/auth/phone/verify", post(phone::verify_code))
         .route("/platform/overview", get(platform::overview))
+        .route(
+            "/platform/readiness",
+            get(routes::platform_health::readiness),
+        )
+        .route("/platform/health", get(routes::platform_health::health))
         .route("/platform/tenants", get(platform::list_tenants))
         .route(
             "/platform/tenants/{id}/members",
@@ -380,6 +387,7 @@ pub fn app(state: AppState) -> Router {
         .route("/invoices/{id}/void", post(subscriptions::void_invoice))
         .route("/routers", get(routers::list).post(routers::register))
         .route("/routers/{id}", get(routers::get).patch(routers::update))
+        .route("/routers/{id}/radius-preview", get(routers::radius_preview))
         .route(
             "/routers/{id}/observation",
             get(router_manager::observation),

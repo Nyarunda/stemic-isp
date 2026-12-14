@@ -1,0 +1,30 @@
+# RadSec (RADIUS over TLS, RFC 6614) listener: CONFIGURATION TEMPLATE ONLY.
+# Not tested here. Review before use. Replace every <PLACEHOLDER>.
+#
+# Use it when router and server are NOT on the private WireGuard link. TLS verification stays ON:
+# the server demands a client certificate and checks it against your own CA. Do not turn either off.
+# RouterOS support for RadSec differs by version: confirm your version supports it before relying on it,
+# otherwise keep plain RADIUS inside WireGuard.
+
+listen {
+    type = auth+acct
+    transport = tcp
+    ipaddr = *
+    port = 2083
+
+    tls {
+        private_key_file = /etc/freeradius/certs/server.key       # <YOUR key, mode 0600, never in git>
+        certificate_file = /etc/freeradius/certs/server.pem
+        ca_file          = /etc/freeradius/certs/ca.pem            # CA that signs the routers' certificates
+        require_client_cert = yes
+        tls_min_version  = "1.2"
+        check_cert_cn    = %{User-Name}                            # keep identity tied to the certificate
+    }
+}
+
+# Clients speaking TLS are declared like others, with proto = tls (see clients.conf.example):
+# client router-<id> {
+#     ipaddr = <router address>
+#     proto  = tls
+#     secret = radsec          # fixed value required by RFC 6614; the certificate is the real secret
+# }

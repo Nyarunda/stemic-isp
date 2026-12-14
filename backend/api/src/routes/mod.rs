@@ -13,6 +13,7 @@ pub mod network_incidents;
 pub mod phone;
 pub mod plans;
 pub mod platform;
+pub mod platform_health;
 pub mod platform_staff;
 pub mod platform_support;
 pub mod portal;

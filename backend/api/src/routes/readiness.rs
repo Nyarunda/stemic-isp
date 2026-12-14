@@ -37,8 +37,17 @@ fn ready_if(ok: bool) -> &'static str {
 pub async fn get(State(state): State<AppState>, ctx: AuthContext) -> ApiResult<Json<Value>> {
     let tenant = ctx.require_tenant(Permission::TenantManage)?;
     let mut tx = db::begin_scoped(&state.pool, &ctx.tenant_scope(tenant)).await?;
-    let t = tenant.tenant_id;
+    let items = evaluate(&state, &mut tx, tenant.tenant_id).await?;
+    tx.commit().await?;
+    Ok(Json(summarise(items)))
+}
 
+/// Every check for one ISP, read-only. Runs inside a transaction already scoped to it.
+pub(crate) async fn evaluate(
+    state: &AppState,
+    tx: &mut sqlx::PgConnection,
+    t: uuid::Uuid,
+) -> ApiResult<Vec<Value>> {
     // (active staff, active owners, staff who are neither owner nor viewer)
     let (staff, owners, operators): (i64, i64, i64) = sqlx::query_as(
         "SELECT count(*), count(*) FILTER (WHERE role_key = 'owner'), \
@@ -90,7 +99,7 @@ pub async fn get(State(state): State<AppState>, ctx: AuthContext) -> ApiResult<J
     .bind(t)
     .fetch_one(&mut *tx)
     .await?;
-    let names = secrets_store::list(&mut tx, t).await?;
+    let names = secrets_store::list(&mut *tx, t).await?;
     let has = |name: &str| names.iter().any(|s| s.name == name);
     let (escalation, categories, targets): (bool, i64, i64) = sqlx::query_as(
         "SELECT coalesce((SELECT escalation_phone IS NOT NULL FROM isp.ticket_sla_settings WHERE tenant_id = $1), false), \
@@ -112,7 +121,6 @@ pub async fn get(State(state): State<AppState>, ctx: AuthContext) -> ApiResult<J
     .bind(t)
     .fetch_one(&mut *tx)
     .await?;
-    tx.commit().await?;
 
     let (sms_on, sms_sender, sms_cap, sms_today, sms_failed) = sms;
     let sms_key = has(SECRET_NAME);
@@ -337,6 +345,10 @@ pub async fn get(State(state): State<AppState>, ctx: AuthContext) -> ApiResult<J
             "/routers",
         ),
     ];
+    Ok(items)
+}
+
+pub(crate) fn summarise(items: Vec<Value>) -> Value {
     let attention = items.iter().filter(|i| i["status"] == "attention").count();
     let blocked = items.iter().filter(|i| i["status"] == "blocked").count();
     let config_ready = attention == 0;
@@ -346,9 +358,9 @@ pub async fn get(State(state): State<AppState>, ctx: AuthContext) -> ApiResult<J
     } else {
         ("sandbox", "Setup is complete and test mode shows signs of life. This is not production readiness.")
     };
-    Ok(Json(json!({
+    json!({
         "items": items, "attention": attention, "blocked": blocked,
         "stage": stage, "summary": summary,
         "note": "These are setup checks. They do not prove payments, backups, recovery or router control work.",
-    })))
+    })
 }

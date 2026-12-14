@@ -191,12 +191,18 @@ pub fn decide_service(
     }
 }
 
-/// The tenant a router belongs to, from its RADIUS NAS-Identifier, which is
-/// configured on the router as `stemic-<tenant id>`.
-pub fn tenant_from_nas(nas_identifier: &str) -> Option<uuid::Uuid> {
-    nas_identifier
-        .strip_prefix("stemic-")
-        .and_then(|rest| uuid::Uuid::parse_str(rest).ok())
+/// The ISP and router a RADIUS request comes from, taken from its NAS-Identifier,
+/// which is set on the router as `stemic-<ISP id>-<router id>`. The caller must
+/// still check that the router exists, belongs to that ISP and is not retired.
+pub fn nas_from_identifier(nas_identifier: &str) -> Option<(uuid::Uuid, uuid::Uuid)> {
+    let rest = nas_identifier.strip_prefix("stemic-")?;
+    // Two hyphenated ids: 36 + '-' + 36.
+    if rest.len() != 73 || rest.as_bytes()[36] != b'-' {
+        return None;
+    }
+    let tenant = uuid::Uuid::parse_str(&rest[..36]).ok()?;
+    let router = uuid::Uuid::parse_str(&rest[37..]).ok()?;
+    Some((tenant, router))
 }
 
 /// A device address in one fixed form (lower case, colon separated), or None.
@@ -449,9 +455,19 @@ mod tests {
     #[test]
     fn the_tenant_and_device_forms_are_strict() {
         let id = uuid::Uuid::new_v4();
-        assert_eq!(tenant_from_nas(&format!("stemic-{id}")), Some(id));
-        assert_eq!(tenant_from_nas(&id.to_string()), None);
-        assert_eq!(tenant_from_nas("stemic-nope"), None);
+        let router = uuid::Uuid::new_v4();
+        assert_eq!(
+            nas_from_identifier(&format!("stemic-{id}-{router}")),
+            Some((id, router))
+        );
+        // An ISP id alone, junk, extra parts and a missing prefix are all refused.
+        assert_eq!(nas_from_identifier(&format!("stemic-{id}")), None);
+        assert_eq!(nas_from_identifier(&format!("{id}-{router}")), None);
+        assert_eq!(
+            nas_from_identifier(&format!("stemic-{id}-{router}-x")),
+            None
+        );
+        assert_eq!(nas_from_identifier("stemic-nope"), None);
         assert_eq!(
             normalise_mac("AA-BB-CC-DD-EE-0F").as_deref(),
             Some("aa:bb:cc:dd:ee:0f")

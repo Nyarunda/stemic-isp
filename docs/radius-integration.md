@@ -27,15 +27,23 @@ against a RADIUS server or a router. Live work waits for the owner's own test.
 3. A later login by the same device gets only what is left. The stored end never moves, so reconnecting cannot reset or extend time.
 4. A pass belongs to the first device that used it (the address the router reports over RADIUS, not anything a browser says). Another device is refused.
 5. A pass not first used within 24 hours of redemption is lost.
-6. The ISP comes from the router's NAS-Identifier, `stemic-<ISP id>`. A paused or closed ISP is refused.
+6. The ISP comes from the router's NAS-Identifier, `stemic-<ISP id>-<router id>`, and that router must exist, belong to that ISP and not be retired. A paused or closed ISP is refused. The router page's "RADIUS settings preview" (`GET /api/routers/{id}/radius-preview`) prints the exact identity.
 7. Ten wrong tries from one device in ten minutes and that device is refused for a while. Attempts store the device pseudonym only, never codes.
 8. If the API, database or token is unavailable the answer is a refusal. There is no fallback grant. A running session ends on its own at the router when its timeout runs out.
 
-## Not built yet (stated plainly)
-- Instant speed or disconnect changes mid-session (change-of-authorisation) are not built; changes take effect at the next hourly re-check.
-- Router-to-ISP mapping is by NAS-Identifier only. A router that lies about its identifier could try another ISP's codes; it still needs a valid code and the first-device rule. Per-router client secrets (see the clients template) and later a router table lookup close this.
-- RadSec (encrypted RADIUS) between router and server; today's templates use plain RADIUS over the private WireGuard link.
-- Proof on real hardware: bounded delay, clock and reboot behaviour, cutoff of an existing session, and no bypass by reconnecting. These are the tests you will run on your server and router. This code makes none of those claims.
+## Not built or not proven (stated plainly)
+- **Instant mid-session change.** `radius_coa.rs` builds and signs a Disconnect-Request (RFC 5176) and has
+  tests (MD5 against the RFC 1321 vectors). Nothing sends it: no socket, queue or worker exists, and it has
+  never met a router. Until that is wired and tested on hardware, changes apply at the next hourly re-check.
+- **Router mapping.** Done: the NAS identifier must name a live router of that ISP. A router that knows another
+  ISP's identifier could still claim it; per-router shared secrets in `clients.conf` close that, and the owner
+  sets them on the server.
+- **RadSec.** `infrastructure/freeradius/radsec-site.example` is a configuration template only (see its header).
+  Not tested; the default remains plain RADIUS over the private WireGuard link.
+- **Router writes.** The code that changes a router (hotspot provisioning, WireGuard peers, firewall isolation)
+  stays off, waiting for the independent lab security review and the owner's authorisation. RADIUS does not
+  need it. What exists is a preview: text for you to read and paste yourself. The platform never applies it.
+- **Hardware proof.** Nothing here has run on real hardware. Use `pilot-runbook.md` for one planned test run.
 
 ## Test plan for your server and router (later)
 1. Create the API token, install FreeRADIUS from the templates, add one router client.
