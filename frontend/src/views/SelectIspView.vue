@@ -12,7 +12,7 @@ async function choose(id: string) {
   error.value = ''
   try {
     const me = await selectTenant(id)
-    await router.push(nextStep(me) ?? '/')
+    await router.push(nextStep(me) ?? '/dashboard')
   } catch (e) {
     error.value = e instanceof ApiError ? e.message : 'Could not switch ISP.'
   }

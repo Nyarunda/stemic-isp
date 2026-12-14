@@ -31,7 +31,7 @@ async function submit() {
     session.me = await api<Me>('POST', path, { code: code.value })
     code.value = ''
     const step = nextStep(session.me)
-    await router.push(route.query.next === '/invite' && step !== '/mfa' ? '/invite' : (step ?? '/'))
+    await router.push(route.query.next === '/invite' && step !== '/mfa' ? '/invite' : (step ?? '/dashboard'))
   } catch (e) {
     error.value = e instanceof ApiError ? e.message : 'Could not verify the code.'
     if (e instanceof ApiError && e.status === 401 && e.code === 'unauthenticated') {
