@@ -1,6 +1,8 @@
 import { reactive } from 'vue'
 type Kind = 'success' | 'error' | 'warning'
 type Notice = 'saved' | 'created' | 'invited' | 'updated' | 'failed' | 'busy' | 'invitationConfig' | 'rateLimit' | 'invitationRevoked' | 'invitationFailed'
+  | 'codeSent' | 'verified' | 'codeInvalid' | 'verificationExpired' | 'smsUnavailable' | 'requestSent' | 'replySent' | 'keyIssued'
+  | 'requestClosed' | 'openLimit' | 'copied' | 'copyFailed' | 'removedFromDevice' | 'accessKeyInvalid'
 const messages: Record<Notice, string> = {
   saved:'Changes saved.', created:'Record created.', invited:'Invitation recorded.', updated:'Update completed.',
   failed:'The action could not be completed. Check the form and try again.',
@@ -8,6 +10,12 @@ const messages: Record<Notice, string> = {
   invitationConfig:'Invitation delivery is not configured.',
   rateLimit:'Too many requests. Try again later.',
   invitationRevoked:'Invitation revoked.', invitationFailed:'Invitation recorded, but delivery failed.',
+  codeSent:'Verification code sent.', verified:'Number verified.', codeInvalid:'That code is not valid. Ask for a new one.',
+  verificationExpired:'Verification expired. Verify your number again.', smsUnavailable:'Text verification is not available right now.',
+  requestSent:'Request submitted.', replySent:'Reply sent.', keyIssued:'New access key issued.',
+  requestClosed:'This request is closed. Open a new one.', openLimit:'You already have the maximum number of open requests.',
+  copied:'Copied.', copyFailed:'Could not copy. Select the text and copy it.', removedFromDevice:'Removed from this device.',
+  accessKeyInvalid:'That access key is not valid for this request.',
 }
 function preference(key: string, fallback: string) { try { return localStorage.getItem(key) ?? fallback } catch { return fallback } }
 function persist(key: string, value: string) { try { localStorage.setItem(key,value) } catch { /* Optional preference. */ } }

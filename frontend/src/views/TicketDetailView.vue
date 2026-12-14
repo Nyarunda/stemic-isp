@@ -2,7 +2,9 @@
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { api, ApiError, formatTime, type Customer, type Member } from '../api'
+import AppDialog from '../components/AppDialog.vue'
 import { can, session } from '../session'
+import { copyText } from '../support'
 import { label, nextStatuses, priorities, type TicketCategory, type TicketDetail, type TicketStatus, type TicketPriority } from '../tickets'
 const route = useRoute()
 const id = computed(() => String(route.params.id))
@@ -20,6 +22,8 @@ const status = ref<TicketStatus>('open')
 const priority = ref<TicketPriority>('normal')
 const category = ref('')
 const assignee = ref('')
+const callback = ref<string | null>(null)
+const callbackBusy = ref(false)
 let generation = 0
 let mounted = true
 const ticket = computed(() => detail.value?.ticket)
@@ -78,6 +82,16 @@ function save() {
   if (manager.value) { if (priority.value !== ticket.value.priority) body.priority = priority.value; if (category.value !== ticket.value.category_id) body.category_id = category.value }
   void mutate('PATCH','',body,'Ticket updated.')
 }
+async function showCallback() {
+  if (callbackBusy.value || !ticket.value || !manager.value) return
+  callbackBusy.value = true
+  try {
+    const result = await api<{ phone: string }>('GET', `/tickets/${ticket.value.id}/callback`)
+    if (mounted) callback.value = result.phone
+  } catch (e) {
+    if (mounted) error.value = e instanceof Error ? e.message : String(e)
+  } finally { callbackBusy.value = false }
+}
 function assign() { if (ticket.value && can('tickets.assign')) void mutate('POST','/assign',{ revision:ticket.value.revision, assignee_user_id:assignee.value || null },'Assignment updated.') }
 function reply() { if (writer.value && message.value.trim() && (visibility.value === 'public' || can('tickets.internal'))) void mutate('POST','/messages',{ body:message.value.trim(),visibility:visibility.value },visibility.value === 'internal' ? 'Internal note added.' : 'Reply added.',true) }
 function reset() { generation++; detail.value = null; customer.value = null; staff.value = []; categories.value = []; message.value = ''; visibility.value = 'public'; notice.value = ''; void load() }
@@ -95,7 +109,7 @@ onUnmounted(() => { mounted = false; generation++ })
         <div><span class="muted">Customer</span><strong>{{ customer ? customer.name + ' · ' + customer.account_number : ticket.customer_id ?? 'Unlinked' }}</strong><RouterLink v-if="customer && can('billing.read')" :to="'/customers/' + customer.id + '/billing'">Customer billing</RouterLink></div>
         <div><span class="muted">Priority</span><strong>{{ ticket.priority }}</strong></div><div><span class="muted">Category</span><strong>{{ categories.find(c => c.id === ticket?.category_id)?.name ?? '—' }}</strong></div>
         <div><span class="muted">Assigned to</span><strong>{{ ticket.assignee_user_id ? name(ticket.assignee_user_id) : 'Unassigned' }}</strong></div>
-        <div><span class="muted">Created</span><strong>{{ formatTime(ticket.created_at) }}</strong></div><div><span class="muted">Updated</span><strong>{{ formatTime(ticket.updated_at) }}</strong></div><div><span class="muted">Source</span><strong>{{ ticket.source }}</strong></div>
+        <div><span class="muted">Created</span><strong>{{ formatTime(ticket.created_at) }}</strong></div><div><span class="muted">Updated</span><strong>{{ formatTime(ticket.updated_at) }}</strong></div><div><span class="muted">Source</span><strong>{{ ticket.source }}</strong></div><div v-if="ticket.source === 'portal' && manager"><span class="muted">Callback number</span><button class="btn btn-outline btn-sm" type="button" :disabled="callbackBusy" @click="showCallback">{{ callbackBusy ? 'Opening…' : 'Show number' }}</button></div>
         <div><span class="muted">First response</span><strong>{{ ticket.first_responded_at ? formatTime(ticket.first_responded_at) : 'Not yet' }}</strong></div>
         <div v-if="ticket.router_id"><span class="muted">Router ID</span><strong>{{ ticket.router_id }}</strong></div><div v-if="ticket.subscription_id"><span class="muted">Subscription ID</span><strong>{{ ticket.subscription_id }}</strong></div><div v-if="ticket.order_id"><span class="muted">Order ID</span><strong>{{ ticket.order_id }}</strong></div>
       </div></div>
@@ -116,6 +130,11 @@ onUnmounted(() => { mounted = false; generation++ })
       <p v-else class="card-content muted">{{ ticket.status === 'closed' ? 'This ticket is closed.' : 'Read-only access to this ticket.' }}</p>
       </div>
     </template>
+    <AppDialog v-if="callback !== null" title="Callback number" @close="callback = null">
+      <p class="muted">Given by the customer and verified by text message. Use it only to follow up this request.</p>
+      <p><strong class="mono">{{ callback }}</strong></p>
+      <div class="actions"><button class="btn btn-outline" type="button" @click="copyText(callback ?? '')">Copy</button><button class="btn" type="button" @click="callback = null">Close</button></div>
+    </AppDialog>
   </div>
   <p v-else class="error-text" role="alert">You do not have permission to read tickets.</p>
 </template>
