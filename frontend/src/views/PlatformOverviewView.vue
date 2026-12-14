@@ -20,8 +20,7 @@ onMounted(async () => {
   <div class="page">
     <div class="page-head">
       <div>
-        <h1>Platform overview</h1>
-        <p class="muted">ISP organisations across the platform. No customer or payment data is shown here.</p>
+        <h1>Dashboard</h1>
       </div>
     </div>
     <p v-if="error" class="error-text">{{ error }}</p>

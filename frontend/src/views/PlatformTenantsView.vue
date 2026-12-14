@@ -147,7 +147,7 @@ onMounted(load)
   <div class="page">
     <div class="page-head">
       <div>
-        <h1>ISP organisations</h1>
+        <h1>ISP Customers</h1>
         <p class="muted">Platform administration. Every action here is audited as Stemic support.</p>
       </div>
       <button v-if="canManage" class="btn" type="button" @click="showForm = true; issued = null; recoverId = ''; error = ''">New ISP</button>
@@ -179,7 +179,7 @@ onMounted(load)
     </form>
     </AppDialog>
     <div v-if="canManage" class="tabs" role="tablist" aria-label="Platform administration sections">
-      <button id="tab-orgs" class="tab" :class="{ active: tab === 'orgs' }" role="tab" type="button" :aria-selected="tab === 'orgs'" aria-controls="panel-orgs" :tabindex="tab === 'orgs' ? 0 : -1" @click="setTab('orgs')" @keydown.right.prevent="setTab('invitations', true)" @keydown.left.prevent="setTab('invitations', true)">ISP organisations<span v-if="!loading" class="count">{{ total.toLocaleString() }}</span></button>
+      <button id="tab-orgs" class="tab" :class="{ active: tab === 'orgs' }" role="tab" type="button" :aria-selected="tab === 'orgs'" aria-controls="panel-orgs" :tabindex="tab === 'orgs' ? 0 : -1" @click="setTab('orgs')" @keydown.right.prevent="setTab('invitations', true)" @keydown.left.prevent="setTab('invitations', true)">Customers<span v-if="!loading" class="count">{{ total.toLocaleString() }}</span></button>
       <button id="tab-invitations" class="tab" :class="{ active: tab === 'invitations' }" role="tab" type="button" :aria-selected="tab === 'invitations'" aria-controls="panel-invitations" :tabindex="tab === 'invitations' ? 0 : -1" @click="setTab('invitations')" @keydown.right.prevent="setTab('orgs', true)" @keydown.left.prevent="setTab('orgs', true)">Invitations</button>
     </div>
     <div v-if="tab === 'orgs'" id="panel-orgs" role="tabpanel" aria-labelledby="tab-orgs" class="panel">
