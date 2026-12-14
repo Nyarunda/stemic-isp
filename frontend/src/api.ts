@@ -74,6 +74,12 @@ export interface StaffMember {
   mfa_enabled: boolean; must_change_password: boolean; permissions: string[]; created_at: string
 }
 export interface StaffCredentials { staff: StaffMember; temporary_password?: string; temporary_password_expires_at: string }
+export interface PlatformOverview {
+  tenants: { total: number; active: number; paused: number; closed: number; pending_owner: number; new_30_days: number; active_without_staff: number }
+  invitations: { open: number; expiring_24h: number }
+  platform_staff: number
+  signups: { month: string; count: number }[]
+}
 export interface TenantPage { items: TenantSummary[]; total: number; next_cursor: string | null }
 export interface TenantSummary { id: string; slug: string; display_name: string; status: string; created_at: string; members: number }
 
@@ -249,4 +255,25 @@ export interface BillingReport {
   revenue_minor: number; tax_minor: number; cash_minor: number; mpesa_minor: number; bank_minor: number
   refunds_minor: number; invoices_issued: number; wallet_liability_minor: number
   outstanding_invoices: number; outstanding_minor: number
+}
+
+export interface DashboardSummary {
+  customers?: { total: number; active: number; suspended: number; closed: number; new_7_days: number }
+  tickets?: {
+    open: number; in_progress: number; pending_customer: number; unassigned: number; high_priority: number
+    attention: { id: string; number: number; subject: string; status: string; priority: string; created_at: string }[]
+  }
+  payments?: { days: { day: string; amount_minor: number; count: number }[]; today_minor: number; total_minor: number; currency: string }
+  routers?: { active: number; retired: number }
+}
+
+export interface MpesaReport {
+  environment: 'production' | 'sandbox'
+  totals: {
+    receipts: number; amount_minor: number; verified: number; pending: number; failed: number
+    matched: number; matched_amount_minor: number; unmatched: number; held: number; dismissed: number
+  }
+  days: { day: string; receipts: number; amount_minor: number; matched_amount_minor: number }[]
+  waiting_for_staff: { receipts: number; amount_minor: number }
+  open_conflicts: number
 }

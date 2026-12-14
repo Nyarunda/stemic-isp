@@ -1,0 +1,124 @@
+//! Read-only summary for the ISP dashboard. Each section is included only when
+//! the signed-in role may read that area, so the page never shows (or even
+//! receives) numbers the person could not open elsewhere.
+
+use axum::extract::State;
+use axum::Json;
+use isp_domain::Permission;
+use serde_json::{json, Map, Value};
+
+use crate::auth::AuthContext;
+use crate::db;
+use crate::error::ApiResult;
+use crate::state::AppState;
+
+/// Days of payments shown in the chart, today included.
+const PAYMENT_DAYS: i32 = 7;
+/// The business day for "today" and the chart buckets.
+const BUSINESS_TZ: &str = "Africa/Nairobi";
+
+pub async fn summary(State(state): State<AppState>, ctx: AuthContext) -> ApiResult<Json<Value>> {
+    let tenant = ctx.require_tenant(Permission::TenantRead)?;
+    let can = |p: Permission| tenant.permissions.contains(p);
+    let mut tx = db::begin_scoped(&state.pool, &ctx.tenant_scope(tenant)).await?;
+    let mut out = Map::new();
+
+    if can(Permission::CustomersRead) {
+        let (total, active, suspended, closed, new_week): (i64, i64, i64, i64, i64) =
+            sqlx::query_as(
+                "SELECT count(*), \
+                        count(*) FILTER (WHERE status = 'active'), \
+                        count(*) FILTER (WHERE status = 'suspended'), \
+                        count(*) FILTER (WHERE status = 'closed'), \
+                        count(*) FILTER (WHERE created_at > now() - interval '7 days') \
+                   FROM isp.customers WHERE tenant_id = $1",
+            )
+            .bind(tenant.tenant_id)
+            .fetch_one(&mut *tx)
+            .await?;
+        out.insert(
+            "customers".into(),
+            json!({ "total": total, "active": active, "suspended": suspended,
+                    "closed": closed, "new_7_days": new_week }),
+        );
+    }
+
+    if can(Permission::TicketsRead) {
+        let (open, in_progress, pending, unassigned, urgent): (i64, i64, i64, i64, i64) =
+            sqlx::query_as(
+                "SELECT count(*) FILTER (WHERE status = 'open'), \
+                        count(*) FILTER (WHERE status = 'in_progress'), \
+                        count(*) FILTER (WHERE status = 'pending_customer'), \
+                        count(*) FILTER (WHERE status IN ('open','in_progress') AND assignee_user_id IS NULL), \
+                        count(*) FILTER (WHERE status IN ('open','in_progress') AND priority IN ('high','urgent')) \
+                   FROM isp.tickets WHERE tenant_id = $1",
+            )
+            .bind(tenant.tenant_id)
+            .fetch_one(&mut *tx)
+            .await?;
+        let attention: Vec<Value> = sqlx::query_scalar(
+            "SELECT jsonb_build_object('id', t.id, 'number', t.number, 'subject', t.subject, \
+                    'status', t.status, 'priority', t.priority, 'created_at', t.created_at) \
+               FROM isp.tickets t \
+              WHERE t.tenant_id = $1 AND t.status IN ('open','in_progress') \
+              ORDER BY (t.priority = 'urgent') DESC, (t.priority = 'high') DESC, t.created_at ASC, t.id \
+              LIMIT 5",
+        )
+        .bind(tenant.tenant_id)
+        .fetch_all(&mut *tx)
+        .await?;
+        out.insert(
+            "tickets".into(),
+            json!({ "open": open, "in_progress": in_progress, "pending_customer": pending,
+                    "unassigned": unassigned, "high_priority": urgent, "attention": attention }),
+        );
+    }
+
+    if can(Permission::BillingRead) {
+        // One row per business day, zero-filled, oldest first.
+        let rows: Vec<(String, i64, i64)> = sqlx::query_as(
+            "WITH days AS ( \
+                SELECT d::date AS day FROM generate_series( \
+                    (now() AT TIME ZONE $2)::date - ($3 - 1), (now() AT TIME ZONE $2)::date, interval '1 day') d) \
+             SELECT to_char(days.day, 'YYYY-MM-DD'), \
+                    COALESCE(sum(p.amount_minor), 0)::bigint, count(p.id)::bigint \
+               FROM days \
+               LEFT JOIN isp.payments p ON p.tenant_id = $1 \
+                AND (p.received_at AT TIME ZONE $2)::date = days.day \
+              GROUP BY days.day ORDER BY days.day",
+        )
+        .bind(tenant.tenant_id)
+        .bind(BUSINESS_TZ)
+        .bind(PAYMENT_DAYS)
+        .fetch_all(&mut *tx)
+        .await?;
+        let total: i64 = rows.iter().map(|r| r.1).sum();
+        let today = rows.last().map_or(0, |r| r.1);
+        let days: Vec<Value> = rows
+            .iter()
+            .map(|(day, amount, count)| json!({ "day": day, "amount_minor": amount, "count": count }))
+            .collect();
+        out.insert(
+            "payments".into(),
+            json!({ "days": days, "today_minor": today, "total_minor": total, "currency": "KES" }),
+        );
+    }
+
+    if can(Permission::RoutersRead) {
+        let (active, retired): (i64, i64) = sqlx::query_as(
+            "SELECT count(*) FILTER (WHERE retired_at IS NULL), \
+                    count(*) FILTER (WHERE retired_at IS NOT NULL) \
+               FROM isp.routers WHERE tenant_id = $1",
+        )
+        .bind(tenant.tenant_id)
+        .fetch_one(&mut *tx)
+        .await?;
+        out.insert(
+            "routers".into(),
+            json!({ "active": active, "retired": retired }),
+        );
+    }
+
+    tx.commit().await?;
+    Ok(Json(Value::Object(out)))
+}

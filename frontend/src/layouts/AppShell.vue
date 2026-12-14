@@ -53,7 +53,7 @@ const groups = computed<{ label: string; items: NavItem[] }[]>(() => [
       { to: '/sms', label: 'SMS notices', show: can('tenant.read') },
       { to: '/support-settings', label: 'Customer support page', show: can('tickets.read') },
       { to: '/portal-settings', label: 'Hotspot portal', show: can('tenant.read') },
-      { to: '/reports/billing', label: 'Billing report', show: can('billing.read') },
+      { to: '/reports/billing', label: 'Reports', show: can('billing.read') },
       { to: '/billing/settings', label: 'Billing settings', show: can('billing.read') },
     ],
   },
@@ -73,6 +73,7 @@ const groups = computed<{ label: string; items: NavItem[] }[]>(() => [
   {
     label: 'Platform',
     items: [
+      { to: '/platform/overview', label: 'Platform overview', show: canPlatform('platform.tenants.read') },
       { to: '/platform/tenants', label: 'ISP organisations', show: canPlatform('platform.tenants.read') },
       { to: '/platform/staff', label: 'Support team', show: canPlatform('platform.staff.manage') },
     ],

@@ -2333,3 +2333,150 @@ async fn stk_callback_requires_admission_and_never_verifies_by_itself() {
         0
     );
 }
+
+/// GET returning the raw text (a CSV is not JSON).
+async fn raw_get(
+    app: &TestApp,
+    path: &str,
+    cookie: &str,
+) -> (StatusCode, header::HeaderMap, String) {
+    let request = Request::builder()
+        .method(Method::GET)
+        .uri(path)
+        .header(header::COOKIE, cookie)
+        .body(Body::empty())
+        .unwrap();
+    let response = app.router.clone().oneshot(request).await.unwrap();
+    let status = response.status();
+    let headers = response.headers().clone();
+    let bytes = response.into_body().collect().await.unwrap().to_bytes();
+    (
+        status,
+        headers,
+        String::from_utf8_lossy(&bytes).into_owned(),
+    )
+}
+
+#[tokio::test]
+async fn the_mpesa_report_and_csv_export_agree_and_stay_private() {
+    let Some(app) = common::setup().await else {
+        return;
+    };
+    let isp = isp(&app, true).await;
+    let customer = customer(&app, &isp).await;
+    let matched = store(
+        &app,
+        &isp,
+        "production",
+        PAYBILL,
+        250_000,
+        Some(&customer.account),
+    )
+    .await;
+    verified(&app, &isp, &matched).await;
+    work_until_settled(&app, &isp, &matched, 5).await;
+    let waiting = store(&app, &isp, "production", PAYBILL, 10_000, None).await;
+    let sandbox = store(&app, &isp, "sandbox", PAYBILL, 777, None).await;
+
+    let today = OffsetDateTime::now_utc().date();
+    let range = format!(
+        "from={}&to={}",
+        today - Duration::days(1),
+        today + Duration::days(1)
+    );
+    let report = app
+        .get(&format!("/api/reports/mpesa?{range}"), &isp.support)
+        .await;
+    assert_eq!(report.status, StatusCode::OK, "{:?}", report.body);
+    assert_eq!(report.body["environment"], "production");
+    assert_eq!(report.body["totals"]["receipts"], 2);
+    assert_eq!(report.body["totals"]["amount_minor"], 260_000);
+    assert_eq!(report.body["totals"]["matched"], 1);
+    assert_eq!(report.body["totals"]["matched_amount_minor"], 250_000);
+    assert_eq!(report.body["totals"]["unmatched"], 1);
+    assert_eq!(report.body["waiting_for_staff"]["receipts"], 1);
+    assert_eq!(report.body["waiting_for_staff"]["amount_minor"], 10_000);
+    let day_total: i64 = report.body["days"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|d| d["amount_minor"].as_i64().unwrap())
+        .sum();
+    assert_eq!(day_total, 260_000);
+
+    // Sandbox is its own report and never adds to production.
+    let sand = app
+        .get(
+            &format!("/api/reports/mpesa?{range}&environment=sandbox"),
+            &isp.support,
+        )
+        .await;
+    assert_eq!(sand.body["totals"]["receipts"], 1);
+    assert_eq!(sand.body["totals"]["amount_minor"], 777);
+
+    // Bad input is refused; unknown export kinds do not exist; no session, no data.
+    for bad in [
+        format!("/api/reports/mpesa?{range}&environment=live"),
+        "/api/reports/mpesa?from=2026-02-02&to=2026-02-01".to_string(),
+        "/api/reports/mpesa?from=nope&to=2026-02-01".to_string(),
+    ] {
+        assert_eq!(
+            app.get(&bad, &isp.support).await.status,
+            StatusCode::BAD_REQUEST,
+            "{bad}"
+        );
+    }
+    let (status, ..) = raw_get(
+        &app,
+        &format!("/api/reports/export/secrets?{range}"),
+        &isp.support,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_ne!(
+        app.call(
+            Method::GET,
+            &format!("/api/reports/mpesa?{range}"),
+            None,
+            None
+        )
+        .await
+        .status,
+        StatusCode::OK
+    );
+
+    // The CSV: right type, attachment, totals in KES, and nothing identifying.
+    let (status, headers, csv) = raw_get(
+        &app,
+        &format!("/api/reports/export/mpesa?{range}"),
+        &isp.support,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{csv}");
+    assert_eq!(headers[header::CONTENT_TYPE], "text/csv; charset=utf-8");
+    assert!(headers[header::CONTENT_DISPOSITION]
+        .to_str()
+        .unwrap()
+        .starts_with("attachment; filename=\"mpesa-production-"));
+    assert!(csv.starts_with("day,environment,receipts,amount_kes,matched_amount_kes\r\n"));
+    assert!(csv.contains("total,production,2,2600.00,2500.00"), "{csv}");
+    for private in [
+        &matched.trans_id,
+        &waiting.trans_id,
+        &sandbox.trans_id,
+        &customer.account,
+    ] {
+        assert!(!csv.contains(private.as_str()), "export leaked {private}");
+    }
+    for kind in ["billing", "vouchers", "hotspot"] {
+        let (status, headers, body) = raw_get(
+            &app,
+            &format!("/api/reports/export/{kind}?{range}"),
+            &isp.support,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{kind}: {body}");
+        assert_eq!(headers[header::CONTENT_TYPE], "text/csv; charset=utf-8");
+        assert!(!body.is_empty());
+    }
+}

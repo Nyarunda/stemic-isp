@@ -80,6 +80,7 @@ pub fn app(state: AppState) -> Router {
         .route("/auth/profile", patch(auth_routes::update_profile))
         .route("/auth/phone/code", post(phone::send_code))
         .route("/auth/phone/verify", post(phone::verify_code))
+        .route("/platform/overview", get(platform::overview))
         .route("/platform/tenants", get(platform::list_tenants))
         .route(
             "/platform/tenants/{id}/members",
@@ -111,6 +112,7 @@ pub fn app(state: AppState) -> Router {
             "/platform/staff/{id}/reset-password",
             post(platform_staff::reset_staff_password),
         )
+        .route("/dashboard/summary", get(routes::dashboard::summary))
         .route("/org", get(tenant::org))
         .route("/users", get(tenant::list_users))
         .route("/users/{user_id}", patch(tenant::update_user))
@@ -324,6 +326,8 @@ pub fn app(state: AppState) -> Router {
             get(reports::hotspot_by_plan),
         )
         .route("/reports/billing/vouchers", get(reports::voucher_report))
+        .route("/reports/mpesa", get(routes::report_export::mpesa_report))
+        .route("/reports/export/{kind}", get(routes::report_export::export))
         .route("/payments", get(billing::list_payments))
         .route("/payments/{id}/reverse", post(reversal::reverse_payment))
         .route("/periods/{id}/refund", post(refunds::refund_period))
