@@ -439,7 +439,7 @@ def browser_tests(playwright, state):
             "Open Plans; New hotspot plan; tap 1 hour; Cancel; tick two plans.", plans_screen)
 
         def report_matches_api():
-            open_page(page, "/reports/billing", "table")
+            open_page(page, "/reports/billing?tab=hotspot", "table")
             page.wait_for_selector("text=Hotspot sales by plan", timeout=15000)
             start, end = page.input_value("#r-from"), page.input_value("#r-to")
             rows, _ = a["owner"].ok("GET", f"/api/reports/billing/hotspot-by-plan?from={start}&to={end}")
@@ -450,11 +450,11 @@ def browser_tests(playwright, state):
             snap(page, viewport, "billing-report")
 
         run(page, "Billing report", viewport, "hotspot sales total matches the API",
-            "Open Billing report with the default month; compare the Total row with GET /api/reports/billing/hotspot-by-plan.",
+            "Open Reports (Hotspot sales tab) with the default month; compare the Total row with GET /api/reports/billing/hotspot-by-plan.",
             report_matches_api)
 
         def voucher_report_matches_api():
-            open_page(page, "/reports/billing", "table")
+            open_page(page, "/reports/billing?tab=vouchers", "table")
             page.wait_for_selector("[data-testid=voucher-report]", timeout=15000)
             start, end = page.input_value("#r-from"), page.input_value("#r-to")
             body, _ = a["owner"].ok("GET", f"/api/reports/billing/vouchers?from={start}&to={end}")
@@ -466,7 +466,7 @@ def browser_tests(playwright, state):
             snap(page, viewport, "billing-report-vouchers")
 
         run(page, "Billing report", viewport, "agent voucher section matches the API and reconciles",
-            "Open Billing report; read the Agent vouchers card; compare with GET /api/reports/billing/vouchers.",
+            "Open Reports (Agent vouchers tab); read the Agent vouchers card; compare with GET /api/reports/billing/vouchers.",
             voucher_report_matches_api)
 
         def customers_list():

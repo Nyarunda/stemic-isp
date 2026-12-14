@@ -62,7 +62,7 @@ fn valid_date(text: &str) -> Option<(i32, u32, u32)> {
     (day <= longest).then_some((year, month, day))
 }
 
-const REPORT_SQL: &str = "\
+pub(crate) const REPORT_SQL: &str = "\
 WITH tz AS (SELECT coalesce((SELECT time_zone FROM isp.service_settings WHERE tenant_id = $1), \
                             'Africa/Nairobi') AS z), \
      w AS (SELECT ($2::text::date)::timestamp AT TIME ZONE z AS s, \
@@ -98,7 +98,7 @@ SELECT coalesce((SELECT credit_net FROM net WHERE code = '4100'), 0)::bigint AS 
 
 /// The range rules shared by the report endpoints: real dates, in order, and
 /// about a year at most so one request stays cheap.
-fn check_range(query: &ReportQuery) -> ApiResult<()> {
+pub(crate) fn check_range(query: &ReportQuery) -> ApiResult<()> {
     let bad = |message: &str| ApiError::BadRequest(message.into());
     let from = valid_date(&query.from).ok_or_else(|| bad("from must be a date like 2026-01-31"))?;
     let to = valid_date(&query.to).ok_or_else(|| bad("to must be a date like 2026-01-31"))?;
@@ -143,7 +143,7 @@ pub struct HotspotPlanSales {
 /// Hotspot passes sold per plan, by the day the payment arrived (the ISP's own
 /// days, range inclusive), as booked at payment. Reversals and refunds appear
 /// in the main report, not here. Biggest seller first.
-const HOTSPOT_BY_PLAN_SQL: &str = "\
+pub(crate) const HOTSPOT_BY_PLAN_SQL: &str = "\
 WITH tz AS (SELECT coalesce((SELECT time_zone FROM isp.service_settings WHERE tenant_id = $1), \
                             'Africa/Nairobi') AS z), \
      w AS (SELECT ($2::text::date)::timestamp AT TIME ZONE z AS s, \
@@ -221,7 +221,7 @@ pub struct VoucherReportView {
     pub reconciled: bool,
 }
 
-const VOUCHER_REPORT_SQL: &str = "\
+pub(crate) const VOUCHER_REPORT_SQL: &str = "\
 WITH tz AS (SELECT coalesce((SELECT time_zone FROM isp.service_settings WHERE tenant_id = $1), \
                             'Africa/Nairobi') AS z), \
      w AS (SELECT ($2::text::date)::timestamp AT TIME ZONE z AS s, \
