@@ -17,7 +17,7 @@ async function submit() {
   try {
     const me = await login(identifier.value, password.value)
     password.value = ''
-    const next = typeof route.query.next === 'string' && route.query.next.startsWith('/') ? route.query.next : '/'
+    const next = typeof route.query.next === 'string' && route.query.next.startsWith('/') ? route.query.next : '/dashboard'
     await router.push(nextStep(me) ?? next)
   } catch (e) {
     error.value = e instanceof ApiError ? e.message : 'Could not reach the server.'

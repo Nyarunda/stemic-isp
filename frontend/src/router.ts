@@ -15,7 +15,8 @@ const router = createRouter({
       path: '/',
       component: () => import('./layouts/AppShell.vue'),
       children: [
-        { path: '', component: () => import('./views/DashboardView.vue') },
+        { path: '', redirect: '/dashboard' },
+        { path: 'dashboard', component: () => import('./views/DashboardView.vue') },
         { path: 'tickets', component: () => import('./views/TicketsView.vue'), meta: { permission: 'tickets.read' } },
         { path: 'tickets/:id', component: () => import('./views/TicketDetailView.vue'), meta: { permission: 'tickets.read' } },
         { path: 'customers', component: () => import('./views/CustomersView.vue') },
@@ -49,11 +50,11 @@ router.beforeEach(async (to) => {
   if (session.unavailable) return true
   const me = session.me
   if (to.path === '/invite') return true
-  if (to.meta.public) return me ? (nextStep(me) ?? '/') : true
+  if (to.meta.public) return me ? (nextStep(me) ?? '/dashboard') : true
   if (!me) return { path: '/login', query: { next: to.fullPath } }
   const step = nextStep(me)
   if (step && to.path !== step && !(step === '/select-isp' && to.path === '/mfa')) return step
-  if (typeof to.meta.permission === 'string' && !can(to.meta.permission)) return '/'
+  if (typeof to.meta.permission === 'string' && !can(to.meta.permission)) return '/dashboard'
   return true
 })
 

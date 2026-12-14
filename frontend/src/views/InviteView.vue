@@ -95,7 +95,7 @@ async function accept() {
     const accepted = await api<AcceptedInvitation>('POST', '/invitations/accept', { token: invitationToken.value })
     forgetInvitation()
     const me = await selectTenant(accepted.tenant_id)
-    await router.push(nextStep(me) ?? '/')
+    await router.push(nextStep(me) ?? '/dashboard')
   } catch (e) {
     error.value = e instanceof Error ? e.message : String(e)
   } finally {
@@ -113,7 +113,7 @@ function cancel() {
   forgetInvitation()
   password.value = ''
   confirmPassword.value = ''
-  void router.push(session.me ? (nextStep(session.me) ?? '/') : '/login')
+  void router.push(session.me ? (nextStep(session.me) ?? '/dashboard') : '/login')
 }
 </script>
 
