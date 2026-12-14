@@ -33,6 +33,11 @@ pub const MAX_TEXT: usize = 160;
 pub const MAX_CONCURRENT: usize = 4;
 /// How long a message waits for a free slot before it is refused.
 const SLOT_WAIT: Duration = Duration::from_secs(5);
+/// Public verification senders running at the same time, apart from the
+/// slots above so a flood of public requests cannot starve staff messages.
+pub const PUBLIC_MAX_CONCURRENT: usize = 2;
+/// Public requests wait less: an anonymous caller must not hold a request open.
+const PUBLIC_SLOT_WAIT: Duration = Duration::from_secs(2);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SmsConfig {
@@ -45,6 +50,9 @@ pub struct SmsConfig {
     pub timeout: Duration,
     /// Messages per UTC day across the platform.
     pub daily_limit: u32,
+    /// Public support verification messages per UTC day across the platform.
+    /// Separate from `daily_limit`; 0 (the default) means none may be sent.
+    pub public_daily_limit: u32,
 }
 
 impl Default for SmsConfig {
@@ -55,6 +63,7 @@ impl Default for SmsConfig {
             sender_id: None,
             timeout: Duration::from_secs(15),
             daily_limit: 500,
+            public_daily_limit: 0,
         }
     }
 }
@@ -92,6 +101,13 @@ impl SmsConfig {
             timeout: Duration::from_secs(number("SMS_TIMEOUT_SECONDS", 15, 1, 60)?),
             daily_limit: u32::try_from(number("SMS_DAILY_LIMIT", 500, 1, 1_000_000)?)
                 .map_err(|_| "SMS_DAILY_LIMIT")?,
+            public_daily_limit: u32::try_from(number(
+                "PUBLIC_SUPPORT_SMS_DAILY_LIMIT",
+                0,
+                0,
+                100_000,
+            )?)
+            .map_err(|_| "PUBLIC_SUPPORT_SMS_DAILY_LIMIT")?,
         };
         config.validate()?;
         Ok(config)
@@ -153,9 +169,23 @@ pub enum Outcome {
     Failed,
 }
 
+/// What happened to a public verification message.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PublicSend {
+    /// Nothing was started: SMS is off, the number or text was invalid, or no
+    /// public slot was free. The reserved allowance may be given back.
+    NotAttempted,
+    /// The sender program accepted the message.
+    Sent,
+    /// The sender ran but did not accept in time, or failed. The message may
+    /// have reached the provider, so the allowance stays spent.
+    Uncertain,
+}
+
 pub struct Sms {
     config: SmsConfig,
     slots: Arc<Semaphore>,
+    public_slots: Arc<Semaphore>,
     day: Mutex<(time::Date, u32)>,
 }
 
@@ -172,12 +202,49 @@ impl Sms {
         Self {
             config,
             slots: Arc::new(Semaphore::new(MAX_CONCURRENT)),
+            public_slots: Arc::new(Semaphore::new(PUBLIC_MAX_CONCURRENT)),
             day: Mutex::new((time::OffsetDateTime::now_utc().date(), 0)),
         }
     }
 
     pub fn enabled(&self) -> bool {
         self.config.enabled
+    }
+
+    /// The platform's public support allowance per UTC day (0 = none).
+    pub fn public_daily_limit(&self) -> u32 {
+        self.config.public_daily_limit
+    }
+
+    /// Sends a public support verification code through the platform's own
+    /// account. It uses its own concurrency slots and never touches the shared
+    /// daily counter: the caller reserves allowance in the database first and
+    /// decides what to do with it from the result.
+    pub async fn send_public(&self, to: &str, text: &str) -> PublicSend {
+        if !self.config.enabled || !valid_phone(to) || !valid_text(text) {
+            return PublicSend::NotAttempted;
+        }
+        let slot = self.public_slots.clone().acquire_owned();
+        let Ok(Ok(permit)) = tokio::time::timeout(PUBLIC_SLOT_WAIT, slot).await else {
+            return PublicSend::NotAttempted;
+        };
+        let command = self.config.command.clone();
+        let sender = self.config.sender_id.clone();
+        let timeout = self.config.timeout;
+        let phone = to.to_string();
+        let text = text.to_string();
+        let accepted = tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            run_sender(&command, sender.as_deref(), None, &phone, &text, timeout)
+        })
+        .await
+        .unwrap_or(false);
+        if accepted {
+            PublicSend::Sent
+        } else {
+            tracing::warn!(to = %mask(to), "public support SMS sender failed");
+            PublicSend::Uncertain
+        }
     }
 
     /// Counts a message against today's limit.
@@ -363,6 +430,7 @@ mod tests {
             sender_id: Some("STEMIC".into()),
             timeout: Duration::from_secs(5),
             daily_limit: 100,
+            public_daily_limit: 0,
         }
     }
 
@@ -464,11 +532,55 @@ mod tests {
         let (path, dir) = script("cat > /dev/null");
         let sms = Sms::new(SmsConfig {
             daily_limit: 2,
+            public_daily_limit: 0,
             ..config(&path)
         });
         assert_eq!(sms.send("+254712345678", "1").await, Outcome::Sent);
         assert_eq!(sms.send("+254712345678", "2").await, Outcome::Sent);
         assert_eq!(sms.send("+254712345678", "3").await, Outcome::DailyLimit);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+    #[tokio::test]
+    async fn the_public_path_has_its_own_limit_and_never_uses_the_shared_one() {
+        let (path, dir) = script("cat > /dev/null");
+        let sms = Sms::new(SmsConfig {
+            daily_limit: 1,
+            ..config(&path)
+        });
+        assert_eq!(sms.send("+254712345678", "1").await, Outcome::Sent);
+        assert_eq!(sms.send("+254712345678", "2").await, Outcome::DailyLimit);
+        // The shared allowance is spent, yet the public path still works,
+        // and its own sends never move the shared counter.
+        for _ in 0..3 {
+            assert_eq!(
+                sms.send_public("+254712345678", "code 123456").await,
+                PublicSend::Sent
+            );
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn the_public_path_reports_not_attempted_or_uncertain() {
+        let (fail, dir) = script("cat > /dev/null; exit 3");
+        let sms = Sms::new(config(&fail));
+        assert_eq!(
+            sms.send_public("+254712345678", "x").await,
+            PublicSend::Uncertain
+        );
+        assert_eq!(
+            sms.send_public("0712345678", "x").await,
+            PublicSend::NotAttempted
+        );
+        assert_eq!(
+            sms.send_public("+254712345678", "caf\u{e9}").await,
+            PublicSend::NotAttempted
+        );
+        let off = Sms::new(SmsConfig::default());
+        assert_eq!(
+            off.send_public("+254712345678", "x").await,
+            PublicSend::NotAttempted
+        );
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

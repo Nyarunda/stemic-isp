@@ -14,6 +14,8 @@ pub struct AppState {
     /// Separate budget for the public hotspot portal, so a busy portal can never
     /// use up sign-in attempts (or the other way round).
     pub portal_limit: Arc<AuthRateLimiter>,
+    /// Separate budget for the public support pages.
+    pub support_limit: Arc<AuthRateLimiter>,
     /// Counts failed payment-callback attempts per source address.
     pub callback_limit: Arc<AuthRateLimiter>,
     /// The only way out to Safaricom. Not wired unless the deployment configures it.
@@ -34,6 +36,7 @@ impl AppState {
             hasher,
             auth_limit: Arc::new(AuthRateLimiter::new()),
             portal_limit: Arc::new(AuthRateLimiter::new()),
+            support_limit: Arc::new(AuthRateLimiter::new()),
             callback_limit: Arc::new(AuthRateLimiter::new()),
             daraja: Arc::new(crate::mpesa_status::NotWired),
             invitation_mail_slots: Arc::new(tokio::sync::Semaphore::new(2)),

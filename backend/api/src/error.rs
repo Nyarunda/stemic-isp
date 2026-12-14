@@ -22,6 +22,8 @@ pub enum ApiError {
     InvalidMfaCode,
     #[error("you do not have permission to do this")]
     Forbidden,
+    #[error("verify your mobile number to continue")]
+    VerificationRequired,
     #[error("choose an ISP first")]
     NoTenantSelected,
     #[error("not found")]
@@ -59,6 +61,7 @@ impl ApiError {
             ApiError::PasswordChangeRequired => (StatusCode::FORBIDDEN, "password_change_required"),
             ApiError::InvalidMfaCode => (StatusCode::UNAUTHORIZED, "invalid_mfa_code"),
             ApiError::Forbidden => (StatusCode::FORBIDDEN, "forbidden"),
+            ApiError::VerificationRequired => (StatusCode::FORBIDDEN, "verification_required"),
             ApiError::NoTenantSelected => (StatusCode::CONFLICT, "no_tenant_selected"),
             ApiError::NotFound => (StatusCode::NOT_FOUND, "not_found"),
             ApiError::BadRequest(_) => (StatusCode::BAD_REQUEST, "bad_request"),

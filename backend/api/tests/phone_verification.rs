@@ -37,6 +37,7 @@ impl Sender {
             sender_id: None,
             timeout: Duration::from_secs(10),
             daily_limit: 1000,
+            public_daily_limit: 1000,
         };
         (Self { dir }, config)
     }
