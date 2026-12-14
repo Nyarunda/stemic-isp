@@ -120,9 +120,16 @@ pub async fn summary(State(state): State<AppState>, ctx: AuthContext) -> ApiResu
         .bind(tenant.tenant_id)
         .fetch_one(&mut *tx)
         .await?;
+        let incidents: i64 = sqlx::query_scalar(
+            "SELECT count(DISTINCT router_id) FROM isp.network_incidents \
+              WHERE tenant_id = $1 AND state = 'open'",
+        )
+        .bind(tenant.tenant_id)
+        .fetch_one(&mut *tx)
+        .await?;
         out.insert(
             "routers".into(),
-            json!({ "active": active, "retired": retired }),
+            json!({ "active": active, "retired": retired, "with_incidents": incidents }),
         );
     }
 

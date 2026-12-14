@@ -84,7 +84,7 @@ onMounted(async () => {
       <RouterLink v-if="summary.routers" to="/routers" class="card kpi link" aria-label="Routers">
         <div class="card-header"><span class="description">Routers</span></div>
         <div class="card-content kpi-value">{{ summary.routers.active }}</div>
-        <div class="card-content muted small">{{ summary.routers.retired }} retired</div>
+        <div class="card-content muted small">{{ summary.routers.retired }} retired<template v-if="summary.routers.with_incidents"> · {{ summary.routers.with_incidents }} with incidents</template></div>
       </RouterLink>
     </div>
 

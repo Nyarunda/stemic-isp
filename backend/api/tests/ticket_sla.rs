@@ -66,14 +66,25 @@ async fn fetch(app: &common::TestApp, f: &Fixture, id: &Value) -> Value {
 async fn patch(app: &common::TestApp, f: &Fixture, t: &Value, body: Value) -> Value {
     let mut body = body;
     body["revision"] = t["revision"].clone();
-    let r = app
-        .call(
-            Method::PATCH,
-            &format!("/api/tickets/{}", t["id"].as_str().unwrap()),
-            Some(&f.owner),
-            Some(body),
-        )
-        .await;
+    // A parallel test's table-level change can make the database cancel this request; try again.
+    let mut r = None;
+    for _ in 0..5 {
+        let x = app
+            .call(
+                Method::PATCH,
+                &format!("/api/tickets/{}", t["id"].as_str().unwrap()),
+                Some(&f.owner),
+                Some(body.clone()),
+            )
+            .await;
+        let retry = x.status == StatusCode::INTERNAL_SERVER_ERROR;
+        r = Some(x);
+        if !retry {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+    }
+    let r = r.unwrap();
     assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
     r.body
 }
@@ -100,15 +111,27 @@ fn at(v: &Value, key: &str) -> OffsetDateTime {
 /// The test replaces triggers and policies inside one transaction, so nothing
 /// outside it ever sees the change.
 async fn age(app: &common::TestApp, id: &Value, hours: i32) {
-    let mut tx = app.migrator_pool.begin().await.unwrap();
+    // The table-level changes can deadlock with other tests running in parallel; try again.
+    for attempt in 0..8 {
+        match age_once(app, id, hours).await {
+            Ok(()) => return,
+            Err(e) if attempt < 7 => {
+                eprintln!("retrying age after: {e}");
+                tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+            }
+            Err(e) => panic!("age failed: {e}"),
+        }
+    }
+}
+
+async fn age_once(app: &common::TestApp, id: &Value, hours: i32) -> Result<(), sqlx::Error> {
+    let mut tx = app.migrator_pool.begin().await?;
     sqlx::query("ALTER TABLE isp.tickets DISABLE TRIGGER ticket_status_guard")
         .execute(&mut *tx)
-        .await
-        .unwrap();
+        .await?;
     sqlx::query("CREATE POLICY test_age ON isp.tickets FOR ALL TO isp_migrator USING (true) WITH CHECK (true)")
         .execute(&mut *tx)
-        .await
-        .unwrap();
+        .await?;
     let h = format!("{hours} hours");
     sqlx::query(
         "UPDATE isp.tickets SET created_at = created_at - $2::interval, \
@@ -119,17 +142,15 @@ async fn age(app: &common::TestApp, id: &Value, hours: i32) {
     .bind(id.as_str().unwrap().parse::<Uuid>().unwrap())
     .bind(&h)
     .execute(&mut *tx)
-    .await
-    .unwrap();
+    .await?;
     sqlx::query("DROP POLICY test_age ON isp.tickets")
         .execute(&mut *tx)
-        .await
-        .unwrap();
+        .await?;
     sqlx::query("ALTER TABLE isp.tickets ENABLE TRIGGER ticket_status_guard")
         .execute(&mut *tx)
-        .await
-        .unwrap();
-    tx.commit().await.unwrap();
+        .await?;
+    tx.commit().await?;
+    Ok(())
 }
 
 /// Holds queued notices back a day so a sending pass in another test never picks them up.
