@@ -13,6 +13,10 @@ use time::{Duration, OffsetDateTime};
 use tower::ServiceExt;
 use uuid::Uuid;
 
+/// These tests change table-level settings to age tickets, which can deadlock with
+/// the others' ticket writes, so they take turns.
+static TURN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 struct Fixture {
     tenant: Uuid,
     owner: String,
@@ -191,6 +195,7 @@ async fn notices(app: &common::TestApp, tenant: Uuid) -> Vec<String> {
 
 #[tokio::test]
 async fn due_times_follow_priority_targets_and_the_settings() {
+    let _turn = TURN.lock().await;
     let Some(app) = common::setup().await else {
         return;
     };
@@ -291,6 +296,7 @@ async fn due_times_follow_priority_targets_and_the_settings() {
 
 #[tokio::test]
 async fn waiting_for_the_customer_pauses_the_clock_and_a_reopen_restarts_it() {
+    let _turn = TURN.lock().await;
     let Some(app) = common::setup().await else {
         return;
     };
@@ -322,6 +328,7 @@ async fn waiting_for_the_customer_pauses_the_clock_and_a_reopen_restarts_it() {
 
 #[tokio::test]
 async fn a_late_ticket_is_escalated_once_per_level_and_texts_only_its_number() {
+    let _turn = TURN.lock().await;
     let Some(app) = common::setup().await else {
         return;
     };
@@ -422,6 +429,7 @@ async fn a_late_ticket_is_escalated_once_per_level_and_texts_only_its_number() {
 
 #[tokio::test]
 async fn the_sla_report_has_outcomes_and_never_the_message_or_subject() {
+    let _turn = TURN.lock().await;
     let Some(app) = common::setup().await else {
         return;
     };

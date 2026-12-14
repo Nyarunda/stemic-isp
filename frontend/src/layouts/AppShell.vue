@@ -45,6 +45,7 @@ const groups = computed<{ label: string; items: NavItem[] }[]>(() => [
   {
     label: 'Business',
     items: [
+      { to: '/readiness', label: 'Go-live checklist', show: can('tenant.manage') },
       { to: '/customers', label: 'Customers', show: can('customers.read') },
       { to: '/tickets', label: 'Support tickets', show: can('tickets.read') },
       { to: '/plans', label: 'Plans and services', show: can('plans.read') },
