@@ -1,0 +1,31 @@
+# /etc/freeradius/3.0/sites-available/stemic  (template)
+# Accept only when the API answers 2xx. Anything else, including the API being
+# down or slow, is a reject: there is no local fallback and no cached grant.
+server stemic {
+    listen {
+        type = auth
+        ipaddr = *
+        port = 1812
+    }
+    authorize {
+        stemic_rest
+        if (ok || updated) {
+            update control {
+                Auth-Type := Accept
+            }
+        }
+        else {
+            reject
+        }
+    }
+    authenticate {
+        Auth-Type Accept {
+            ok
+        }
+    }
+    post-auth {
+        Post-Auth-Type REJECT {
+            attr_filter.access_reject
+        }
+    }
+}

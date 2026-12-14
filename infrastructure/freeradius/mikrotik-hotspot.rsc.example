@@ -1,0 +1,6 @@
+# REFERENCE ONLY. Do not paste this. Router changes need the owner's approval
+# and the lab review. It shows the settings the design relies on.
+#   /radius add service=hotspot address=<FreeRADIUS WireGuard address> secret=<per-router secret> timeout=2s
+#   /ip hotspot profile set <profile> use-radius=yes login-by=http-pap radius-interim-update=received nas-port-type=wireless-802.11
+#   /system identity set name="stemic-<tenant id>"      # sent as NAS-Identifier
+# The customer types the voucher code as both user name and password.

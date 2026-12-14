@@ -19,6 +19,7 @@ pub mod mpesa_receipts;
 pub mod mpesa_status;
 pub mod network_incidents;
 pub mod outbox;
+pub mod radius;
 pub mod router_manager;
 pub mod routes;
 pub mod secrets_store;
@@ -333,6 +334,10 @@ pub fn app(state: AppState) -> Router {
             post(portal::pay).get(portal::stk_status),
         )
         .route(
+            "/public/portal/{slug}/orders/{id}/access-code",
+            post(portal::access_code),
+        )
+        .route(
             "/public/portal/{slug}/orders/{id}/mock-pay",
             post(portal::mock_pay),
         )
@@ -410,6 +415,10 @@ pub fn app(state: AppState) -> Router {
             "/api/public/pay-callbacks/{tenant_id}/{token}/stk/{request_id}",
             post(mpesa_callbacks::stk_result)
                 .layer(DefaultBodyLimit::max(crate::mpesa_c2b::MAX_BODY_BYTES)),
+        )
+        .route(
+            "/api/internal/radius/authorize",
+            post(routes::radius::authorize).layer(DefaultBodyLimit::max(4096)),
         )
         .route(
             "/api/public/pay-callbacks/{tenant_id}/{token}/status/{request_id}",

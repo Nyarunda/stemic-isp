@@ -726,6 +726,86 @@ pub async fn expire_stk(pool: &sqlx::PgPool) -> ApiResult<()> {
     Ok(())
 }
 
+/// Most times one pass may be given a fresh code (a lost one) before it is first used.
+const MAX_CODE_ISSUES: i16 = 5;
+
+/// The code that logs a paid portal order onto the hotspot. Shown only here, and
+/// only in this answer: asking again gives a new code and the old one stops
+/// working, until the pass is first used, after which it cannot change.
+pub async fn access_code(
+    State(state): State<AppState>,
+    meta: ClientMeta,
+    Path((slug, order_id)): Path<(String, Uuid)>,
+) -> ApiResult<Json<serde_json::Value>> {
+    use crate::routes::vouchers::{hash_code, key_for_issue, pretty, random_code};
+    let tenant_id = resolve(&state, &meta, &slug).await?;
+    let mut tx = db::begin_scoped(&state.pool, &system(Some(tenant_id))).await?;
+    let pass: Option<Uuid> = sqlx::query_scalar(
+        "SELECT p.id FROM isp.hotspot_passes p \
+           JOIN isp.hotspot_orders o ON o.tenant_id = p.tenant_id AND o.id = p.order_id \
+          WHERE p.tenant_id = $1 AND o.id = $2 AND o.status = 'paid'",
+    )
+    .bind(tenant_id)
+    .bind(order_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some(pass_id) = pass else {
+        // Unknown, unpaid and someone else's order all look alike.
+        return Err(ApiError::NotFound);
+    };
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 7313))")
+        .bind(pass_id.to_string())
+        .execute(&mut *tx)
+        .await?;
+    let in_use: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM isp.hotspot_access_grants WHERE tenant_id = $1 AND pass_id = $2)",
+    )
+    .bind(tenant_id)
+    .bind(pass_id)
+    .fetch_one(&mut *tx)
+    .await?;
+    if in_use {
+        return Err(ApiError::Conflict("this pass is already in use".into()));
+    }
+    let issued: Option<i16> = sqlx::query_scalar(
+        "SELECT issue_count FROM isp.hotspot_access_codes WHERE tenant_id = $1 AND pass_id = $2",
+    )
+    .bind(tenant_id)
+    .bind(pass_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    if issued.is_some_and(|n| n >= MAX_CODE_ISSUES) {
+        return Err(ApiError::Conflict(
+            "too many new codes; ask the ISP for help".into(),
+        ));
+    }
+    let key = key_for_issue(&mut tx, &state, tenant_id).await?;
+    let code = random_code();
+    let hash = hash_code(&key, tenant_id, &code)?;
+    if issued.is_some() {
+        sqlx::query(
+            "UPDATE isp.hotspot_access_codes SET code_hash = $3, issue_count = issue_count + 1, \
+                    issued_at = now() WHERE tenant_id = $1 AND pass_id = $2",
+        )
+        .bind(tenant_id)
+        .bind(pass_id)
+        .bind(&hash)
+        .execute(&mut *tx)
+        .await?;
+    } else {
+        sqlx::query(
+            "INSERT INTO isp.hotspot_access_codes (tenant_id, pass_id, code_hash) VALUES ($1, $2, $3)",
+        )
+        .bind(tenant_id)
+        .bind(pass_id)
+        .bind(&hash)
+        .execute(&mut *tx)
+        .await?;
+    }
+    tx.commit().await?;
+    Ok(Json(serde_json::json!({ "code": pretty(&code) })))
+}
+
 #[cfg(test)]
 mod tests {
     use super::kenyan_mobile;
