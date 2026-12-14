@@ -2,6 +2,7 @@ pub mod auth;
 pub mod billing;
 pub mod billing_settings;
 pub mod customers;
+pub mod dashboard;
 pub mod health;
 pub mod invitations;
 pub mod journal;

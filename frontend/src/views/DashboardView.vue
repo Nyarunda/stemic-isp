@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
-import { api, formatTime, type AuditRow, type Member } from '../api'
+import { api, formatKes, formatTime, type AuditRow, type DashboardSummary, type Member } from '../api'
 import { can, session } from '../session'
 
 interface Org { id: string; slug: string; display_name: string; status: string; created_at: string; members: number }
@@ -9,7 +9,10 @@ const org = ref<Org | null>(null)
 const members = ref<Member[]>([])
 const audit = ref<AuditRow[]>([])
 const error = ref('')
+const summary = ref<DashboardSummary>({})
 
+const maxDay = computed(() => Math.max(1, ...(summary.value.payments?.days.map((d) => d.amount_minor) ?? [0])))
+const dayLabel = (iso: string) => new Date(iso + 'T00:00:00').toLocaleDateString('en-KE', { weekday: 'short' })
 const mfaShare = computed(() => {
   if (members.value.length === 0) return '—'
   const on = members.value.filter((m) => m.mfa_enabled).length
@@ -19,7 +22,9 @@ const mfaShare = computed(() => {
 onMounted(async () => {
   try {
     if (!session.me?.active_tenant) return
-    org.value = await api<Org>('GET', '/org')
+    const [orgData, summaryData] = await Promise.all([api<Org>('GET', '/org'), api<DashboardSummary>('GET', '/dashboard/summary')])
+    org.value = orgData
+    summary.value = summaryData
     if (can('users.read')) members.value = await api<Member[]>('GET', '/users')
     if (can('audit.read')) audit.value = await api<AuditRow[]>('GET', '/audit?limit=8')
   } catch (e) {
@@ -60,6 +65,56 @@ onMounted(async () => {
       </div>
     </div>
 
+    <div v-if="org && (summary.customers || summary.tickets || summary.payments || summary.routers)" class="grid-4">
+      <RouterLink v-if="summary.customers" to="/customers" class="card kpi link" aria-label="Customers">
+        <div class="card-header"><span class="description">Customers</span></div>
+        <div class="card-content kpi-value">{{ summary.customers.active.toLocaleString() }}<span class="unit"> active</span></div>
+        <div class="card-content muted small">{{ summary.customers.total.toLocaleString() }} total · {{ summary.customers.suspended }} suspended · {{ summary.customers.new_7_days }} new this week</div>
+      </RouterLink>
+      <RouterLink v-if="summary.tickets" to="/tickets" class="card kpi link" aria-label="Support tickets">
+        <div class="card-header"><span class="description">Open tickets</span></div>
+        <div class="card-content kpi-value">{{ (summary.tickets.open + summary.tickets.in_progress).toLocaleString() }}</div>
+        <div class="card-content muted small">{{ summary.tickets.unassigned }} unassigned · {{ summary.tickets.high_priority }} high priority · {{ summary.tickets.pending_customer }} waiting on customer</div>
+      </RouterLink>
+      <RouterLink v-if="summary.payments" to="/mpesa" class="card kpi link" aria-label="Payments">
+        <div class="card-header"><span class="description">Payments today</span></div>
+        <div class="card-content kpi-value money">{{ formatKes(summary.payments.today_minor) }}</div>
+        <div class="card-content muted small">{{ formatKes(summary.payments.total_minor) }} in the last 7 days</div>
+      </RouterLink>
+      <RouterLink v-if="summary.routers" to="/routers" class="card kpi link" aria-label="Routers">
+        <div class="card-header"><span class="description">Routers</span></div>
+        <div class="card-content kpi-value">{{ summary.routers.active }}</div>
+        <div class="card-content muted small">{{ summary.routers.retired }} retired</div>
+      </RouterLink>
+    </div>
+
+    <div v-if="summary.payments || summary.tickets" class="split">
+      <div v-if="summary.payments" class="card">
+        <div class="card-header"><h2>Payments, last 7 days</h2><p class="description">Money received per day (Nairobi time)</p></div>
+        <div class="card-content">
+          <ul class="bars" role="list" aria-label="Payments received per day">
+            <li v-for="d in summary.payments.days" :key="d.day" :title="dayLabel(d.day) + ': ' + formatKes(d.amount_minor) + ' from ' + d.count + ' payment' + (d.count === 1 ? '' : 's')">
+              <span class="bar-value">{{ d.amount_minor ? formatKes(d.amount_minor).replace('KES ', '') : '' }}</span>
+              <span class="bar" :style="{ height: Math.max(d.amount_minor ? 4 : 2, Math.round((d.amount_minor / maxDay) * 100)) + 'px' }" :class="{ empty: !d.amount_minor }" />
+              <span class="bar-label">{{ dayLabel(d.day) }}</span>
+            </li>
+          </ul>
+        </div>
+      </div>
+      <div v-if="summary.tickets" class="card">
+        <div class="card-header"><h2>Needs attention</h2><p class="description">Oldest and most urgent open tickets</p></div>
+        <div class="card-content">
+          <p v-if="summary.tickets.attention.length === 0" class="muted">Nothing is waiting.</p>
+          <ul v-else class="attention" role="list">
+            <li v-for="t in summary.tickets.attention" :key="t.id">
+              <RouterLink :to="'/tickets/' + t.id" class="ticket-link"><strong>#{{ t.number }}</strong> {{ t.subject }}</RouterLink>
+              <span class="badge" :class="t.priority === 'urgent' ? 'badge-destructive' : t.priority === 'high' ? 'badge-warning' : 'badge-outline'">{{ t.priority }}</span>
+            </li>
+          </ul>
+        </div>
+      </div>
+    </div>
+
     <div v-if="audit.length" class="card card-flush">
       <div class="card-header">
         <h2>Recent activity</h2>
@@ -88,4 +143,22 @@ onMounted(async () => {
 
 <style scoped>
 .role { font-size: 22px; line-height: 30px; text-transform: capitalize; }
+.link { text-decoration: none; color: inherit; transition: box-shadow .15s var(--ease), transform .15s var(--ease); }
+.link:hover { box-shadow: 0 0 0 1px var(--ring), var(--shadow-md); }
+.link:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
+.unit { font-size: 13px; font-weight: 400; color: var(--muted-foreground); }
+.money { font-size: 20px; }
+.small { font-size: 12px; line-height: 16px; }
+.split { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: 12px; }
+.bars { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 8px; align-items: end; height: 150px; }
+.bars li { display: flex; flex-direction: column; align-items: center; justify-content: flex-end; gap: 4px; height: 100%; min-width: 0; }
+.bar { width: 100%; max-width: 44px; background: var(--primary); border-radius: var(--radius-sm) var(--radius-sm) 0 0; }
+.bar.empty { background: var(--border); }
+.bar-value { font-size: 11px; color: var(--muted-foreground); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
+.bar-label { font-size: 12px; color: var(--muted-foreground); }
+.attention { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.attention li { display: flex; justify-content: space-between; gap: 8px; align-items: center; }
+.ticket-link { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-decoration: none; }
+.ticket-link:hover { text-decoration: underline; }
+@media (max-width: 800px) { .split { grid-template-columns: minmax(0, 1fr); } }
 </style>
