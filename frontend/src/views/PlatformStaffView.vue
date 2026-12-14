@@ -1,90 +1,118 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
+import AppDialog from '../components/AppDialog.vue'
+import RowActions, { type Action } from '../components/RowActions.vue'
 import { api, ApiError, formatTime, type PlatformPermissionInfo, type StaffCredentials, type StaffMember } from '../api'
 import { canPlatform, session } from '../session'
+import { notify } from '../ui'
 
 const staff = ref<StaffMember[]>([])
 const catalogue = ref<PlatformPermissionInfo[]>([])
-const error = ref('')
+const loading = ref(true)
 const busy = ref(false)
-const showForm = ref(false)
+const error = ref('')
+const search = ref('')
+const statusFilter = ref('')
+type Dialog = 'create' | 'permissions' | 'confirm' | 'handover' | null
+const dialog = ref<Dialog>(null)
+const target = ref<StaffMember | null>(null)
+const confirmKind = ref<'suspend' | 'reactivate' | 'reset'>('suspend')
 const form = reactive({ username: '', display_name: '', temporary_password: '', permissions: [] as string[] })
-const handover = ref<StaffCredentials | null>(null)
-const editing = ref<string | null>(null)
 const editPermissions = ref<string[]>([])
+const handover = ref<StaffCredentials | null>(null)
+let alive = true
+onBeforeUnmount(() => { alive = false })
 
 // Only permissions you hold can be granted (the server enforces this too).
 const grantable = computed(() => catalogue.value.filter((p) => canPlatform(p.key)))
 const label = (key: string) => key.replace(/^platform\./, '').replace('.', ' ').replace('_', ' ')
+const canManage = computed(() => canPlatform('platform.staff.manage'))
+const shown = computed(() => {
+  const needle = search.value.trim().toLowerCase()
+  return staff.value.filter((m) =>
+    (!statusFilter.value || m.status === statusFilter.value) &&
+    (!needle || [m.display_name, m.username ?? '', m.email ?? ''].some((v) => v.toLowerCase().includes(needle))))
+})
+const confirmText = computed(() => {
+  const name = target.value?.display_name ?? ''
+  if (confirmKind.value === 'suspend') return { title: 'Suspend staff member', body: `${name} will be signed out and unable to sign in until you reactivate them.`, button: 'Suspend' }
+  if (confirmKind.value === 'reactivate') return { title: 'Reactivate staff member', body: `${name} will be able to sign in again.`, button: 'Reactivate' }
+  return { title: 'Issue a new temporary password', body: `${name}'s current password stops working. They must choose a new one at next sign-in.`, button: 'Issue password' }
+})
 
-function fail(e: unknown) {
-  error.value = e instanceof ApiError ? e.message : String(e)
+function actions(m: StaffMember): Action[] {
+  if (m.id === session.me?.user_id || !canManage.value) return []
+  return [
+    { key: 'permissions', label: 'Edit permissions' },
+    { key: 'reset', label: 'New temporary password' },
+    m.status === 'active' ? { key: 'suspend', label: 'Suspend', destructive: true } : { key: 'reactivate', label: 'Reactivate' },
+  ]
 }
-
+function rowAction(m: StaffMember, key: string) {
+  if (busy.value || m.id === session.me?.user_id || !canManage.value) return
+  error.value = ''
+  target.value = m
+  if (key === 'permissions') { editPermissions.value = [...m.permissions]; dialog.value = 'permissions' }
+  else if (key === 'suspend' || key === 'reactivate' || key === 'reset') { confirmKind.value = key; dialog.value = 'confirm' }
+}
+function close() {
+  if (busy.value) return
+  dialog.value = null; target.value = null; error.value = ''
+  // Never leave a temporary password in memory after the dialog is dismissed.
+  handover.value = null
+}
+function fail(e: unknown) {
+  if (!alive) return
+  if (e instanceof ApiError && e.status >= 400 && e.status < 500 && e.status !== 429) error.value = e.message
+  else if (!(e instanceof ApiError)) notify('error', 'unreachable')
+}
 async function load() {
+  loading.value = true
   try {
     ;[staff.value, catalogue.value] = await Promise.all([
       api<StaffMember[]>('GET', '/platform/staff'),
       api<PlatformPermissionInfo[]>('GET', '/platform/permissions'),
     ])
-  } catch (e) {
-    fail(e)
-  }
+  } catch (e) { fail(e) } finally { if (alive) loading.value = false }
 }
-
-async function create() {
-  error.value = ''
-  busy.value = true
-  try {
-    const body = { ...form, temporary_password: form.temporary_password || undefined }
-    const created = await api<StaffCredentials>('POST', '/platform/staff', body)
-    handover.value = created
-    Object.assign(form, { username: '', display_name: '', temporary_password: '', permissions: [] })
-    showForm.value = false
-    await load()
-  } catch (e) {
-    fail(e)
-  } finally {
-    busy.value = false
-  }
+function openCreate() {
+  Object.assign(form, { username: '', display_name: '', temporary_password: '', permissions: [] })
+  error.value = ''; dialog.value = 'create'
 }
-
-function startEdit(member: StaffMember) {
-  editing.value = member.id
-  editPermissions.value = [...member.permissions]
+async function run(work: () => Promise<void>) {
+  if (busy.value) return
+  busy.value = true; error.value = ''
+  try { await work() } catch (e) { fail(e) } finally { busy.value = false }
 }
-
-async function saveEdit(member: StaffMember) {
-  error.value = ''
-  try {
-    await api<StaffMember>('PATCH', `/platform/staff/${member.id}`, { permissions: editPermissions.value })
-    editing.value = null
-    await load()
-  } catch (e) {
-    fail(e)
-  }
-}
-
-async function setStatus(member: StaffMember, status: 'active' | 'disabled') {
-  error.value = ''
-  try {
-    await api<StaffMember>('PATCH', `/platform/staff/${member.id}`, { status })
-    await load()
-  } catch (e) {
-    fail(e)
-  }
-}
-
-async function reset(member: StaffMember) {
-  error.value = ''
-  try {
+const create = () => run(async () => {
+  const created = await api<StaffCredentials>('POST', '/platform/staff', { ...form, temporary_password: form.temporary_password || undefined })
+  Object.assign(form, { username: '', display_name: '', temporary_password: '', permissions: [] })
+  handover.value = created; dialog.value = 'handover'
+  notify('success', 'staffCreated')
+  await load()
+})
+const savePermissions = () => run(async () => {
+  if (!target.value) return
+  await api<StaffMember>('PATCH', `/platform/staff/${target.value.id}`, { permissions: editPermissions.value })
+  notify('success', 'permissionsSaved')
+  dialog.value = null; target.value = null
+  await load()
+})
+const confirm = () => run(async () => {
+  const member = target.value
+  if (!member) return
+  if (confirmKind.value === 'reset') {
     handover.value = await api<StaffCredentials>('POST', `/platform/staff/${member.id}/reset-password`, {})
-    await load()
-  } catch (e) {
-    fail(e)
+    dialog.value = 'handover'
+    notify('success', 'passwordReset')
+  } else {
+    const status = confirmKind.value === 'suspend' ? 'disabled' : 'active'
+    await api<StaffMember>('PATCH', `/platform/staff/${member.id}`, { status })
+    notify('success', status === 'disabled' ? 'staffSuspended' : 'staffReactivated')
+    dialog.value = null; target.value = null
   }
-}
-
+  await load()
+})
 onMounted(load)
 </script>
 
@@ -95,40 +123,52 @@ onMounted(load)
         <h1>Support team</h1>
         <p class="muted">Your staff sign in with the username you give them and choose their own password on first sign-in. Grant each person only what they need.</p>
       </div>
-      <button class="btn" type="button" @click="showForm = !showForm">{{ showForm ? 'Cancel' : 'Add staff member' }}</button>
+      <button v-if="canManage" class="btn" type="button" @click="openCreate">Add staff member</button>
     </div>
-    <p v-if="error" class="error-text" role="alert">{{ error }}</p>
+    <p v-if="error && !dialog" class="error-text" role="alert">{{ error }}</p>
 
-    <div v-if="handover" class="card">
-      <div class="card-header">
-        <h2>Hand over sign-in details</h2>
-        <p class="description">Give these to {{ handover.staff.display_name }} privately (in person or a direct message). They must choose a new password and set up two-step sign-in when they first sign in.</p>
-      </div>
-      <div class="card-content form-grid">
-        <div class="field"><label>Username</label><div class="mono">{{ handover.staff.username }}</div></div>
-        <div class="field">
-          <label>Temporary password</label>
-          <div class="mono">{{ handover.temporary_password ?? 'The password you typed' }}</div>
-        </div>
-        <div class="field"><label>Valid until</label><div>{{ formatTime(handover.temporary_password_expires_at) }}</div></div>
-        <button class="btn btn-outline" type="button" @click="handover = null">Done</button>
+    <div class="toolbar" role="search">
+      <div class="field grow"><label for="st-search">Search</label><input id="st-search" v-model="search" class="input" type="search" maxlength="60" autocomplete="off" placeholder="Name or username" /></div>
+      <div class="field"><label for="st-status">Status</label>
+        <select id="st-status" v-model="statusFilter" class="input"><option value="">All</option><option value="active">Active</option><option value="disabled">Suspended</option></select>
       </div>
     </div>
+    <p class="muted summary" role="status" aria-live="polite">{{ loading ? 'Loading…' : shown.length === 1 ? '1 staff member' : shown.length + ' staff members' }}</p>
 
-    <form v-if="showForm" class="card" @submit.prevent="create">
-      <div class="card-header"><h2>New staff member</h2></div>
-      <div class="card-content form-grid">
+    <div class="card card-flush">
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Staff member</th><th>Permissions</th><th>Status</th><th>Created</th><th>Actions</th></tr></thead>
+          <tbody>
+            <tr v-for="m in shown" :key="m.id">
+              <td>
+                <div class="cell-primary">{{ m.display_name }}<span v-if="m.id === session.me?.user_id" class="muted"> (you)</span></div>
+                <div class="cell-secondary mono">{{ m.username ?? m.email }}</div>
+              </td>
+              <td>
+                <span v-for="key in m.permissions" :key="key" class="badge badge-outline">{{ label(key) }}</span>
+                <span v-if="m.permissions.length === 0" class="muted">None</span>
+              </td>
+              <td>
+                <span class="badge" :class="m.status === 'active' ? 'badge-success' : 'badge-destructive'">{{ m.status === 'disabled' ? 'suspended' : m.status }}</span>
+                <div v-if="m.must_change_password" class="cell-secondary">Awaiting first sign-in</div>
+                <div v-else-if="!m.mfa_enabled" class="cell-secondary">Two-step not set up</div>
+              </td>
+              <td class="muted">{{ formatTime(m.created_at) }}</td>
+              <td class="actions"><RowActions :actions="actions(m)" :label="'Actions for ' + m.display_name" :disabled="busy" @select="rowAction(m, $event)" /></td>
+            </tr>
+          </tbody>
+        </table>
+        <p v-if="!loading && shown.length === 0" class="empty">{{ search.trim() || statusFilter ? 'No staff match.' : 'No staff yet.' }}</p>
+      </div>
+    </div>
+
+    <AppDialog v-if="dialog === 'create'" title="Add staff member" :busy="busy" @close="close">
+      <form class="stack" aria-label="New staff member" @submit.prevent="create">
+        <p v-if="error" class="error-text" role="alert">{{ error }}</p>
         <div class="field"><label for="sn">Name</label><input id="sn" v-model="form.display_name" class="input" required /></div>
-        <div class="field">
-          <label for="su">Username</label>
-          <input id="su" v-model="form.username" class="input mono" placeholder="jane.support" autocapitalize="none" required />
-        </div>
-        <div class="field">
-          <label for="sp">Temporary password (optional)</label>
-          <input id="sp" v-model="form.temporary_password" class="input" type="text" autocomplete="off" placeholder="Leave empty to generate one" />
-        </div>
-      </div>
-      <div class="card-content">
+        <div class="field"><label for="su">Username</label><input id="su" v-model="form.username" class="input mono" placeholder="jane.support" autocapitalize="none" autocomplete="off" required /></div>
+        <div class="field"><label for="sp">Temporary password (optional)</label><input id="sp" v-model="form.temporary_password" class="input" type="text" autocomplete="off" placeholder="Leave empty to generate one" /></div>
         <fieldset class="perms">
           <legend>Permissions</legend>
           <label v-for="p in grantable" :key="p.key" class="perm">
@@ -136,65 +176,61 @@ onMounted(load)
             <span><strong>{{ label(p.key) }}</strong><br /><span class="cell-secondary">{{ p.description }}</span></span>
           </label>
         </fieldset>
-        <button class="btn" type="submit" :disabled="busy">Create staff member</button>
-      </div>
-    </form>
+        <div class="actions-row">
+          <button class="btn" type="submit" :disabled="busy">{{ busy ? 'Creating…' : 'Create staff member' }}</button>
+          <button class="btn btn-outline" type="button" :disabled="busy" @click="close">Cancel</button>
+        </div>
+      </form>
+    </AppDialog>
 
-    <div class="card card-flush">
-      <div class="table-wrap">
-        <table>
-          <thead><tr><th>Staff member</th><th>Permissions</th><th>Status</th><th>Created</th><th>Actions</th></tr></thead>
-          <tbody>
-            <tr v-for="m in staff" :key="m.id">
-              <td>
-                <div class="cell-primary">{{ m.display_name }}<span v-if="m.id === session.me?.user_id" class="muted"> (you)</span></div>
-                <div class="cell-secondary mono">{{ m.username ?? m.email }}</div>
-              </td>
-              <td>
-                <template v-if="editing === m.id">
-                  <label v-for="p in grantable" :key="p.key" class="perm perm-inline">
-                    <input v-model="editPermissions" type="checkbox" :value="p.key" /> {{ label(p.key) }}
-                  </label>
-                </template>
-                <template v-else>
-                  <span v-for="key in m.permissions" :key="key" class="badge badge-outline">{{ label(key) }}</span>
-                  <span v-if="m.permissions.length === 0" class="muted">None</span>
-                </template>
-              </td>
-              <td>
-                <span class="badge" :class="m.status === 'active' ? 'badge-success' : 'badge-destructive'">{{ m.status }}</span>
-                <div v-if="m.must_change_password" class="cell-secondary">Awaiting first sign-in</div>
-                <div v-else-if="!m.mfa_enabled" class="cell-secondary">Two-step not set up</div>
-              </td>
-              <td class="muted">{{ formatTime(m.created_at) }}</td>
-              <td class="actions">
-                <template v-if="m.id !== session.me?.user_id">
-                  <template v-if="editing === m.id">
-                    <button class="btn btn-sm" type="button" @click="saveEdit(m)">Save</button>
-                    <button class="btn btn-outline btn-sm" type="button" @click="editing = null">Cancel</button>
-                  </template>
-                  <template v-else>
-                    <button class="btn btn-outline btn-sm" type="button" @click="startEdit(m)">Permissions</button>
-                    <button class="btn btn-outline btn-sm" type="button" @click="reset(m)">New temporary password</button>
-                    <button v-if="m.status === 'active'" class="btn btn-outline btn-sm" type="button" @click="setStatus(m, 'disabled')">Suspend</button>
-                    <button v-else class="btn btn-outline btn-sm" type="button" @click="setStatus(m, 'active')">Reactivate</button>
-                  </template>
-                </template>
-              </td>
-            </tr>
-          </tbody>
-        </table>
-        <p v-if="staff.length === 0" class="empty">No staff yet.</p>
+    <AppDialog v-if="dialog === 'permissions' && target" :title="'Permissions for ' + target.display_name" :busy="busy" @close="close">
+      <form class="stack" aria-label="Edit permissions" @submit.prevent="savePermissions">
+        <p v-if="error" class="error-text" role="alert">{{ error }}</p>
+        <fieldset class="perms">
+          <legend>Permissions</legend>
+          <label v-for="p in grantable" :key="p.key" class="perm">
+            <input v-model="editPermissions" type="checkbox" :value="p.key" />
+            <span><strong>{{ label(p.key) }}</strong><br /><span class="cell-secondary">{{ p.description }}</span></span>
+          </label>
+        </fieldset>
+        <div class="actions-row">
+          <button class="btn" type="submit" :disabled="busy">{{ busy ? 'Saving…' : 'Save permissions' }}</button>
+          <button class="btn btn-outline" type="button" :disabled="busy" @click="close">Cancel</button>
+        </div>
+      </form>
+    </AppDialog>
+
+    <AppDialog v-if="dialog === 'confirm' && target" :title="confirmText.title" :busy="busy" @close="close">
+      <div class="stack">
+        <p v-if="error" class="error-text" role="alert">{{ error }}</p>
+        <p>{{ confirmText.body }}</p>
+        <div class="actions-row">
+          <button class="btn" :class="{ 'btn-destructive': confirmKind === 'suspend' }" type="button" :disabled="busy" @click="confirm">{{ busy ? 'Working…' : confirmText.button }}</button>
+          <button class="btn btn-outline" type="button" :disabled="busy" @click="close">Cancel</button>
+        </div>
       </div>
-    </div>
+    </AppDialog>
+
+    <AppDialog v-if="dialog === 'handover' && handover" title="Hand over sign-in details" @close="close">
+      <div class="stack">
+        <p class="muted">Give these to {{ handover.staff.display_name }} privately (in person or a direct message). They must choose a new password and set up two-step sign-in when they first sign in. This is shown only once.</p>
+        <div class="field"><label>Username</label><div class="mono">{{ handover.staff.username }}</div></div>
+        <div class="field"><label>Temporary password</label><div class="mono">{{ handover.temporary_password ?? 'The password you typed' }}</div></div>
+        <div class="field"><label>Valid until</label><div>{{ formatTime(handover.temporary_password_expires_at) }}</div></div>
+        <div class="actions-row"><button class="btn" type="button" @click="close">Done</button></div>
+      </div>
+    </AppDialog>
   </div>
 </template>
 
 <style scoped>
-.perms { border: 0; padding: 0; margin: 0 0 12px; display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 8px; }
-.perms legend { font-weight: 500; margin-bottom: 6px; }
-.perm { display: flex; gap: 8px; align-items: flex-start; }
-.perm-inline { align-items: center; margin-right: 12px; display: inline-flex; }
-.actions { display: flex; flex-wrap: wrap; gap: 6px; }
-.badge + .badge { margin-left: 4px; }
+.stack { display:grid; gap:12px; }
+.actions-row { display:flex; flex-wrap:wrap; gap:8px; }
+.toolbar { display:flex; gap:12px; flex-wrap:wrap; align-items:flex-end; margin-bottom:8px; }
+.toolbar .grow { flex:1 1 240px; }
+.summary { margin:0 0 8px; }
+.perms { border:0; padding:0; margin:0; display:grid; grid-template-columns:repeat(auto-fit, minmax(230px, 1fr)); gap:8px; }
+.perms legend { font-weight:500; margin-bottom:6px; }
+.perm { display:flex; gap:8px; align-items:flex-start; }
+.badge + .badge { margin-left:4px; }
 </style>

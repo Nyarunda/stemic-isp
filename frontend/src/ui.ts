@@ -4,6 +4,7 @@ type Notice = 'saved' | 'created' | 'invited' | 'updated' | 'failed' | 'busy' | 
   | 'codeSent' | 'verified' | 'codeInvalid' | 'verificationExpired' | 'smsUnavailable' | 'requestSent' | 'replySent' | 'keyIssued'
   | 'requestClosed' | 'openLimit' | 'copied' | 'copyFailed' | 'removedFromDevice' | 'accessKeyInvalid'
   | 'signInFailed' | 'originBlocked' | 'unreachable'
+  | 'staffCreated' | 'permissionsSaved' | 'staffSuspended' | 'staffReactivated' | 'passwordReset'
 const messages: Record<Notice, string> = {
   saved:'Changes saved.', created:'Record created.', invited:'Invitation recorded.', updated:'Update completed.',
   failed:'The action could not be completed. Check the form and try again.',
@@ -20,6 +21,8 @@ const messages: Record<Notice, string> = {
   signInFailed:'Sign-in failed. Check your details and try again.',
   originBlocked:'This address is not allowed to sign in. Open the app at its configured address.',
   unreachable:'Could not reach the server. Check your connection and try again.',
+  staffCreated:'Staff member created.', permissionsSaved:'Permissions updated.', staffSuspended:'Staff member suspended.',
+  staffReactivated:'Staff member reactivated.', passwordReset:'New temporary password issued.',
 }
 function preference(key: string, fallback: string) { try { return localStorage.getItem(key) ?? fallback } catch { return fallback } }
 function persist(key: string, value: string) { try { localStorage.setItem(key,value) } catch { /* Optional preference. */ } }
