@@ -224,8 +224,8 @@ onMounted(load)
 .summary { margin:0 0 8px; }
 .more { display:flex; justify-content:center; padding:12px; border-top:1px solid var(--border); }
 
-.tabs { display:flex; gap:4px; border-bottom:1px solid var(--border); margin:4px 0 14px; overflow-x:auto; }
-.tab { appearance:none; background:none; border:0; border-bottom:2px solid transparent; padding:10px 14px; margin-bottom:-1px; font:inherit; font-weight:500; color:var(--muted-foreground); cursor:pointer; display:inline-flex; gap:8px; align-items:center; white-space:nowrap; }
+.tabs { display:flex; gap:4px; border-bottom:1px solid var(--border); margin:0 0 6px; overflow-x:auto; overflow-y:hidden; scrollbar-width:none; }
+.tab { appearance:none; background:none; border:0; border-bottom:2px solid transparent; padding:8px 12px; margin-bottom:-1px; font:inherit; font-weight:500; color:var(--muted-foreground); cursor:pointer; display:inline-flex; gap:8px; align-items:center; white-space:nowrap; }
 .tab:hover { color:var(--foreground); }
 .tab.active { color:var(--foreground); border-bottom-color:var(--foreground); }
 .tab:focus-visible { outline:2px solid var(--ring); outline-offset:-2px; border-radius:var(--radius-sm); }

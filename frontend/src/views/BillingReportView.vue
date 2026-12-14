@@ -131,5 +131,5 @@ watch(() => session.me?.active_tenant?.id, () => { void load() })
 </template>
 
 <style scoped>
-.stack { display: flex; flex-direction: column; gap: 16px; }
+.stack { display: flex; flex-direction: column; gap: 10px; }
 </style>
