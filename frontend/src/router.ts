@@ -4,6 +4,7 @@ import { can, loadSession, nextStep, session } from './session'
 const router = createRouter({
   history: createWebHistory(),
   routes: [
+    { path: '/support/:slug', component: () => import('./views/SupportPortalView.vue'), meta: { public: true } },
     { path: '/portal/:slug', component: () => import('./views/PortalView.vue'), meta: { public: true } },
     { path: '/invite', component: () => import('./views/InviteView.vue'), meta: { public: true } },
     { path: '/login', component: () => import('./views/LoginView.vue'), meta: { public: true } },
@@ -21,6 +22,7 @@ const router = createRouter({
         { path: 'customers/:id/billing', component: () => import('./views/CustomerBillingView.vue') },
         { path: 'reports/billing', component: () => import('./views/BillingReportView.vue') },
         { path: 'billing/settings', component: () => import('./views/BillingSettingsView.vue') },
+        { path: 'support-settings', component: () => import('./views/SupportSettingsView.vue'), meta: { permission: 'tickets.read' } },
         { path: 'portal-settings', component: () => import('./views/PortalSettingsView.vue') },
         { path: 'plans', component: () => import('./views/PlansView.vue') },
         { path: 'mpesa', component: () => import('./views/MpesaReceiptsView.vue') },
@@ -42,7 +44,7 @@ const router = createRouter({
 
 router.beforeEach(async (to) => {
   // The hotspot portal is for people on an ISP's WiFi: no sign-in, no session.
-  if (to.path.startsWith('/portal/')) return true
+  if (to.path.startsWith('/portal/') || to.path.startsWith('/support/')) return true
   if (!session.loaded) await loadSession()
   const me = session.me
   if (to.path === '/invite') return true
