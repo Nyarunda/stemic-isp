@@ -1,6 +1,6 @@
 # T4: support SLA and escalation (design)
 
-Status: design for owner approval. No code or migration yet.
+Status: approved by the owner on 2026-12-14 (24-hour clock, notify-only escalation, level 2 text to one contact, default targets). Built in migration 0042.
 
 ## Goal
 Each ticket has response and resolution targets. Staff see which tickets are on
@@ -31,8 +31,8 @@ like the others. Every change is audited (priority, old and new minutes only).
 - **Pauses while the ticket is `pending_customer`.** The wait for the customer
   does not count against the ISP. Time spent paused is added to the due times
   when the ticket resumes.
-- **Priority change** recomputes due times from the creation time using the new
-  priority's targets, plus time already paused.
+- **Priority change** moves both due times by the difference between the old and
+  new priority's targets, so time already paused stays counted.
 - **First response** is the existing `first_responded_at` (first public staff
   reply). **Resolution** stops at `resolved_at`. A reopened ticket starts a new
   resolution target from the reopen time.
@@ -47,21 +47,22 @@ listing, never stored, so it cannot go stale. Indexes on open tickets by due
 time keep the escalation scan cheap.
 
 ## Escalation
-A background tick in the API (same pattern as the existing cleanup tick) finds
+A background tick in the API every five minutes (same pattern as the existing cleanup tick) finds
 open tickets whose due time has passed and whose `escalation_level` is behind:
 - **Level 1** at the first breach: a ticket event `sla_breached` (system), the
-  ticket is flagged in the list and on the dashboard "needs attention" panel,
-  and the assignee (or, if unassigned, every member with `tickets.assign`) gets
-  a notice in the app.
+  and the ticket is flagged in the list and first on the dashboard "needs
+  attention" panel. (The app has no notification inbox yet, so there is no
+  separate in-app notice; the flag and the timeline event are the signal.)
 - **Level 2** when the ticket is a full target length past due: second event
   `escalated`, and an SMS to the ISP's escalation contact if one is set.
 Each level is applied at most once per ticket (conditional update on the
 level), so a restarted or doubled tick cannot repeat a notice. Escalation never
 changes the assignee, priority or status by itself.
 
-SMS uses the ISP's existing staff SMS budget and sender, one short fixed
-message with the ticket number only, no customer name, phone or ticket text.
-With no sender or budget it is skipped and the event still records why. It
+The text goes through the ISP's existing SMS queue (its own provider login, daily
+cap and sender), one short fixed message with the ticket number only, no
+customer name, phone or ticket text. It is queued only when the ISP has SMS
+switched on and a contact set; otherwise the ticket event is still recorded. It
 never uses the public support budget.
 
 ## Screens

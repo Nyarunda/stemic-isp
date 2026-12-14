@@ -48,6 +48,19 @@ pub struct MpesaDay {
     pub matched_amount_minor: i64,
 }
 
+/// Ticket number, priority, category, status, created, first response, resolved, two outcomes.
+type SlaRow = (
+    i64,
+    String,
+    String,
+    String,
+    String,
+    String,
+    String,
+    String,
+    String,
+);
+
 const TZ: &str = "\
 WITH tz AS (SELECT coalesce((SELECT time_zone FROM isp.service_settings WHERE tenant_id = $1), \
                             'Africa/Nairobi') AS z), \
@@ -285,6 +298,67 @@ pub async fn export(
             };
             tx.commit().await?;
             (format!("{kind}-{range}.csv"), body)
+        }
+        "sla" => {
+            let tenant = ctx.require_tenant(Permission::TicketsRead)?;
+            check_range(&ReportQuery {
+                from: query.from.clone(),
+                to: query.to.clone(),
+            })?;
+            let mut tx = db::begin_scoped(&state.pool, &ctx.tenant_scope(tenant)).await?;
+            // Ticket numbers, times and outcomes only: no subject, message, name or phone.
+            let rows: Vec<SlaRow> =
+                sqlx::query_as(
+                    "WITH tz AS (SELECT coalesce((SELECT time_zone FROM isp.service_settings \
+                                                   WHERE tenant_id = $1), 'Africa/Nairobi') AS z) \
+                     SELECT t.number, t.priority, c.name, t.status, \
+                            to_char(t.created_at AT TIME ZONE tz.z, 'YYYY-MM-DD HH24:MI'), \
+                            coalesce(to_char(t.first_responded_at AT TIME ZONE tz.z, 'YYYY-MM-DD HH24:MI'), ''), \
+                            coalesce(to_char(t.resolved_at AT TIME ZONE tz.z, 'YYYY-MM-DD HH24:MI'), ''), \
+                            CASE WHEN t.first_responded_at IS NOT NULL \
+                                 THEN CASE WHEN t.first_responded_at <= t.first_response_due_at THEN 'met' ELSE 'missed' END \
+                                 WHEN t.first_response_due_at < now() THEN 'missed' ELSE 'open' END, \
+                            CASE WHEN t.resolved_at IS NOT NULL \
+                                 THEN CASE WHEN t.resolved_at <= t.resolution_due_at THEN 'met' ELSE 'missed' END \
+                                 WHEN t.resolution_due_at < now() THEN 'missed' ELSE 'open' END \
+                       FROM isp.tickets t JOIN isp.ticket_categories c \
+                         ON (c.tenant_id, c.id) = (t.tenant_id, t.category_id), tz \
+                      WHERE t.tenant_id = $1 \
+                        AND t.created_at >= (($2::text::date)::timestamp AT TIME ZONE tz.z) \
+                        AND t.created_at < ((($3::text::date) + 1)::timestamp AT TIME ZONE tz.z) \
+                      ORDER BY t.number LIMIT 20000",
+                )
+                .bind(tenant.tenant_id)
+                .bind(&query.from)
+                .bind(&query.to)
+                .fetch_all(&mut *tx)
+                .await?;
+            tx.commit().await?;
+            let mut out = line(&[
+                "ticket".into(),
+                "priority".into(),
+                "category".into(),
+                "status".into(),
+                "created".into(),
+                "first_response".into(),
+                "resolved".into(),
+                "first_response_target".into(),
+                "resolution_target".into(),
+            ]);
+            for r in rows {
+                out.push_str(&line(&[
+                    r.0.to_string(),
+                    r.1,
+                    r.2,
+                    r.3,
+                    r.4,
+                    r.5,
+                    r.6,
+                    r.7,
+                    r.8,
+                ]));
+            }
+            (format!("sla-{range}.csv"), out)
         }
         "mpesa" => {
             let (env, totals, days, ..) = mpesa_data(&state, &ctx, &query).await?;

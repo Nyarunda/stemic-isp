@@ -582,14 +582,18 @@ async fn list_filters_sort_summary_and_internal_search() {
         assert_eq!(reply.status, StatusCode::OK);
         assert_eq!(reply.body["items"][0]["id"], expected, "{sort}");
     }
-    for query in ["overdue=true", "sort=due", "sort=invalid"] {
-        assert_eq!(
-            app.get(&format!("/api/tickets?{query}"), &owner)
-                .await
-                .status,
-            StatusCode::BAD_REQUEST
-        );
-    }
+    // SLA filters work now: nothing here is late yet, and due order is accepted.
+    let late = app.get("/api/tickets?overdue=true", &owner).await;
+    assert_eq!(late.status, StatusCode::OK);
+    assert_eq!(late.body["total"], 0);
+    assert_eq!(
+        app.get("/api/tickets?sort=due", &owner).await.status,
+        StatusCode::OK
+    );
+    assert_eq!(
+        app.get("/api/tickets?sort=invalid", &owner).await.status,
+        StatusCode::BAD_REQUEST
+    );
     let summary = app.get("/api/tickets/summary", &owner).await;
     assert_eq!(summary.status, StatusCode::OK);
     assert_eq!(summary.body["by_status"]["open"], 1);
@@ -599,7 +603,7 @@ async fn list_filters_sort_summary_and_internal_search() {
     assert_eq!(summary.body["by_assignee"][actor], 1);
     assert_eq!(summary.body["by_assignee"]["unassigned"], 1);
     assert_eq!(summary.body["overdue"], 0);
-    assert_eq!(summary.body["sla_available"], false);
+    assert_eq!(summary.body["sla_available"], true);
     for cookie in [&owner, &viewer] {
         let result = app
             .get("/api/tickets?search=unsearchable-private-marker", cookie)

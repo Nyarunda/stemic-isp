@@ -74,7 +74,7 @@ onMounted(async () => {
       <RouterLink v-if="summary.tickets" to="/tickets" class="card kpi link" aria-label="Support tickets">
         <div class="card-header"><span class="description">Open tickets</span></div>
         <div class="card-content kpi-value">{{ (summary.tickets.open + summary.tickets.in_progress).toLocaleString() }}</div>
-        <div class="card-content muted small">{{ summary.tickets.unassigned }} unassigned · {{ summary.tickets.high_priority }} high priority · {{ summary.tickets.pending_customer }} waiting on customer</div>
+        <div class="card-content muted small">{{ summary.tickets.late }} late · {{ summary.tickets.unassigned }} unassigned · {{ summary.tickets.high_priority }} high priority · {{ summary.tickets.pending_customer }} waiting on customer</div>
       </RouterLink>
       <RouterLink v-if="summary.payments" to="/mpesa" class="card kpi link" aria-label="Payments">
         <div class="card-header"><span class="description">Payments today</span></div>
@@ -102,13 +102,13 @@ onMounted(async () => {
         </div>
       </div>
       <div v-if="summary.tickets" class="card">
-        <div class="card-header"><h2>Needs attention</h2><p class="description">Oldest and most urgent open tickets</p></div>
+        <div class="card-header"><h2>Needs attention</h2><p class="description">Late first, then the most urgent open tickets</p></div>
         <div class="card-content">
           <p v-if="summary.tickets.attention.length === 0" class="muted">Nothing is waiting.</p>
           <ul v-else class="attention" role="list">
             <li v-for="t in summary.tickets.attention" :key="t.id">
               <RouterLink :to="'/tickets/' + t.id" class="ticket-link"><strong>#{{ t.number }}</strong> {{ t.subject }}</RouterLink>
-              <span class="badge" :class="t.priority === 'urgent' ? 'badge-destructive' : t.priority === 'high' ? 'badge-warning' : 'badge-outline'">{{ t.priority }}</span>
+              <span class="badges"><span v-if="t.sla_state === 'breached'" class="badge badge-destructive">Late</span><span class="badge" :class="t.priority === 'urgent' ? 'badge-destructive' : t.priority === 'high' ? 'badge-warning' : 'badge-outline'">{{ t.priority }}</span></span>
             </li>
           </ul>
         </div>
@@ -157,6 +157,7 @@ onMounted(async () => {
 .bar-value { font-size: 11px; color: var(--muted-foreground); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
 .bar-label { font-size: 12px; color: var(--muted-foreground); }
 .attention { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.badges { display: flex; gap: 4px; flex-shrink: 0; }
 .attention li { display: flex; justify-content: space-between; gap: 8px; align-items: center; }
 .ticket-link { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-decoration: none; }
 .ticket-link:hover { text-decoration: underline; }

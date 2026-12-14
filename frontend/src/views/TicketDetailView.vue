@@ -5,7 +5,7 @@ import { api, ApiError, formatTime, type Customer, type Member } from '../api'
 import AppDialog from '../components/AppDialog.vue'
 import { can, session } from '../session'
 import { copyText } from '../support'
-import { label, nextStatuses, priorities, type TicketCategory, type TicketDetail, type TicketStatus, type TicketPriority } from '../tickets'
+import { label, nextStatuses, priorities, slaBadge, slaText, type TicketCategory, type TicketDetail, type TicketStatus, type TicketPriority } from '../tickets'
 const route = useRoute()
 const id = computed(() => String(route.params.id))
 const detail = ref<TicketDetail | null>(null)
@@ -110,6 +110,9 @@ onUnmounted(() => { mounted = false; generation++ })
         <div><span class="muted">Priority</span><strong>{{ ticket.priority }}</strong></div><div><span class="muted">Category</span><strong>{{ categories.find(c => c.id === ticket?.category_id)?.name ?? '—' }}</strong></div>
         <div><span class="muted">Assigned to</span><strong>{{ ticket.assignee_user_id ? name(ticket.assignee_user_id) : 'Unassigned' }}</strong></div>
         <div><span class="muted">Created</span><strong>{{ formatTime(ticket.created_at) }}</strong></div><div><span class="muted">Updated</span><strong>{{ formatTime(ticket.updated_at) }}</strong></div><div><span class="muted">Source</span><strong>{{ ticket.source }}</strong></div><div v-if="ticket.source === 'portal' && manager"><span class="muted">Callback number</span><button class="btn btn-outline btn-sm" type="button" :disabled="callbackBusy" @click="showCallback">{{ callbackBusy ? 'Opening…' : 'Show number' }}</button></div>
+        <div v-if="ticket.sla_state"><span class="muted">Deadline</span><strong><span class="badge" :class="slaBadge(ticket.sla_state)">{{ slaText(ticket.sla_state) }}</span></strong></div>
+        <div v-if="ticket.first_response_due_at && !ticket.first_responded_at && ticket.status !== 'closed'"><span class="muted">Reply due</span><strong>{{ formatTime(ticket.first_response_due_at) }}</strong></div>
+        <div v-if="ticket.resolution_due_at && !['resolved','closed'].includes(ticket.status)"><span class="muted">Resolve by</span><strong>{{ formatTime(ticket.resolution_due_at) }}</strong></div>
         <div><span class="muted">First response</span><strong>{{ ticket.first_responded_at ? formatTime(ticket.first_responded_at) : 'Not yet' }}</strong></div>
         <div v-if="ticket.router_id"><span class="muted">Router ID</span><strong>{{ ticket.router_id }}</strong></div><div v-if="ticket.subscription_id"><span class="muted">Subscription ID</span><strong>{{ ticket.subscription_id }}</strong></div><div v-if="ticket.order_id"><span class="muted">Order ID</span><strong>{{ ticket.order_id }}</strong></div>
       </div></div>

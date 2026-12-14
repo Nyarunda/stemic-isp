@@ -4,7 +4,7 @@ import { onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { api, formatTime, type Member, type RouterInventory } from '../api'
 import { can, session } from '../session'
-import { label, priorities, statuses, type Ticket, type TicketCategory, type TicketPage, type TicketSummary } from '../tickets'
+import { label, priorities, slaBadge, slaText, statuses, type Ticket, type TicketCategory, type TicketPage, type TicketSummary } from '../tickets'
 import TicketCreate from '../components/TicketCreate.vue'
 const route = useRoute()
 const router = useRouter()
@@ -13,7 +13,7 @@ const categories = ref<TicketCategory[]>([])
 const members = ref<Member[]>([])
 const routers = ref<RouterInventory[]>([])
 const summary = ref<TicketSummary | null>(null)
-const filters = reactive({ search: '', status: '', priority: '', category: '', assignee: '', customer_id: typeof route.query.customer_id === 'string' ? route.query.customer_id : '', router_id: '', source: '', sort: 'updated' })
+const filters = reactive({ search: '', status: '', priority: '', category: '', assignee: '', customer_id: typeof route.query.customer_id === 'string' ? route.query.customer_id : '', router_id: '', source: '', sort: 'updated', overdue: '' })
 const pageSize = ref(25)
 const offset = ref(0)
 const total = ref(0)
@@ -58,7 +58,7 @@ watch(filters, schedule)
 watch(pageSize, schedule)
 watch(() => route.query.customer_id, value => { filters.customer_id = typeof value === 'string' ? value : '' })
 watch(() => route.query.create, value => { if (value === '1' && can('tickets.manage')) showCreate.value = true })
-function clearFilters() { Object.assign(filters, { search:'', status:'', priority:'', category:'', assignee:'', customer_id:'', router_id:'', source:'', sort:'updated' }); void router.replace('/tickets') }
+function clearFilters() { Object.assign(filters, { search:'', status:'', priority:'', category:'', assignee:'', customer_id:'', router_id:'', source:'', sort:'updated', overdue:'' }); void router.replace('/tickets') }
 function page(delta: number) { clearTimeout(timer); offset.value = Math.max(0, offset.value + delta * pageSize.value); void load() }
 function name(id: string | null) { return id ? members.value.find(m => m.user_id === id)?.display_name ?? id : 'Unassigned' }
 function created(ticket: Ticket) { notify('success','created'); showCreate.value = false; void router.push('/tickets/' + ticket.id) }
@@ -71,7 +71,7 @@ onUnmounted(() => { generation++; metadataGeneration++; clearTimeout(timer) })
   <div v-if="can('tickets.read')" class="page">
     <div class="page-head"><div><h1>Support tickets</h1><p class="muted">Track customer issues and support activity.</p></div><div class="actions"><button class="btn btn-outline" type="button" @click="refresh">Refresh</button><button v-if="can('tickets.manage')" class="btn" type="button" @click="showCreate = true">New ticket</button></div></div>
     <p v-if="error" class="error-text" role="alert">{{ error }}</p>
-    <div v-if="summary" class="summary"><button v-for="status in statuses" :key="status" class="card metric" :aria-pressed="filters.status === status" type="button" @click="filters.status = filters.status === status ? '' : status"><span>{{ label(status) }}</span><strong>{{ summary.by_status[status] ?? 0 }}</strong></button></div>
+    <div v-if="summary" class="summary"><button v-for="status in statuses" :key="status" class="card metric" :aria-pressed="filters.status === status" type="button" @click="filters.status = filters.status === status ? '' : status"><span>{{ label(status) }}</span><strong>{{ summary.by_status[status] ?? 0 }}</strong></button><button class="card metric" :aria-pressed="filters.overdue === 'true'" type="button" @click="filters.overdue = filters.overdue === 'true' ? '' : 'true'"><span>late</span><strong>{{ summary.overdue }}</strong></button></div>
     <TicketCreate v-if="showCreate && can('tickets.manage')" :customer-id="filters.customer_id || undefined" :categories="categories" @cancel="cancelCreate" @created="created" />
     <div class="card">
       <div class="card-header"><h2>Ticket queue</h2><span class="muted">{{ total }} tickets</span></div>
@@ -84,15 +84,15 @@ onUnmounted(() => { generation++; metadataGeneration++; clearTimeout(timer) })
         <div class="field"><label for="ts-customer">Customer ID</label><input id="ts-customer" v-model="filters.customer_id" class="input" maxlength="36" placeholder="All customers" /></div>
         <div class="field"><label for="ts-router">Router</label><select id="ts-router" v-model="filters.router_id" class="input"><option value="">All</option><option v-for="r in routers" :key="r.id" :value="r.id">{{ r.name }}</option></select></div>
         <div class="field"><label for="ts-source">Source</label><select id="ts-source" v-model="filters.source" class="input"><option value="">All</option><option value="staff">Staff</option><option value="portal">Portal</option><option value="system">System</option></select></div>
-        <div class="field"><label for="ts-sort">Sort by</label><select id="ts-sort" v-model="filters.sort" class="input"><option value="updated">Recently updated</option><option value="created">Newest created</option><option value="priority">Highest priority</option></select></div>
+        <div class="field"><label for="ts-sort">Sort by</label><select id="ts-sort" v-model="filters.sort" class="input"><option value="updated">Recently updated</option><option value="created">Newest created</option><option value="priority">Highest priority</option><option value="due">Due soonest</option></select></div>
+        <div class="field"><label for="ts-late">Deadline</label><select id="ts-late" v-model="filters.overdue" class="input"><option value="">All</option><option value="true">Late only</option></select></div>
         <button class="btn btn-outline" type="button" @click="clearFilters">Clear filters</button>
       </div>
-      <div class="table-wrap"><table><thead><tr><th>Ticket</th><th>Status</th><th>Priority</th><th>Category</th><th>Assignee</th><th>Updated</th></tr></thead><tbody>
-        <tr v-for="row in rows" :key="row.id"><td><RouterLink :to="'/tickets/' + row.id" class="cell-primary">#{{ row.number }} · {{ row.subject }}</RouterLink><div class="cell-secondary">{{ row.source }}</div></td><td><span class="badge badge-outline">{{ label(row.status) }}</span></td><td><span class="badge" :class="row.priority === 'urgent' ? 'badge-destructive' : row.priority === 'high' ? 'badge-warning' : 'badge-outline'">{{ row.priority }}</span></td><td>{{ categories.find(c => c.id === row.category_id)?.name ?? '—' }}</td><td>{{ name(row.assignee_user_id) }}</td><td>{{ formatTime(row.updated_at) }}</td></tr>
+      <div class="table-wrap"><table><thead><tr><th>Ticket</th><th>Status</th><th>Priority</th><th>Deadline</th><th>Category</th><th>Assignee</th><th>Updated</th></tr></thead><tbody>
+        <tr v-for="row in rows" :key="row.id"><td><RouterLink :to="'/tickets/' + row.id" class="cell-primary">#{{ row.number }} · {{ row.subject }}</RouterLink><div class="cell-secondary">{{ row.source }}</div></td><td><span class="badge badge-outline">{{ label(row.status) }}</span></td><td><span class="badge" :class="row.priority === 'urgent' ? 'badge-destructive' : row.priority === 'high' ? 'badge-warning' : 'badge-outline'">{{ row.priority }}</span></td><td><span v-if="row.sla_state" class="badge" :class="slaBadge(row.sla_state)">{{ slaText(row.sla_state) }}</span></td><td>{{ categories.find(c => c.id === row.category_id)?.name ?? '—' }}</td><td>{{ name(row.assignee_user_id) }}</td><td>{{ formatTime(row.updated_at) }}</td></tr>
       </tbody></table><p v-if="!rows.length" class="empty" role="status">{{ loading ? 'Loading tickets…' : 'No matching tickets.' }}</p></div>
       <div class="card-content actions"><label for="ts-size">Rows per page</label><select id="ts-size" v-model.number="pageSize" class="input"><option :value="25">25</option><option :value="50">50</option><option :value="100">100</option></select><button class="btn btn-outline" type="button" :disabled="loading || offset === 0" @click="page(-1)">Previous</button><span>{{ total ? offset + 1 : 0 }}–{{ Math.min(offset + rows.length, total) }} of {{ total }}</span><button class="btn btn-outline" type="button" :disabled="loading || offset + pageSize >= total" @click="page(1)">Next</button></div>
     </div>
-    <p class="muted">SLA deadlines and overdue filters will be available in a later phase.</p>
   </div>
   <p v-else class="error-text" role="alert">You do not have permission to read tickets.</p>
 </template>
