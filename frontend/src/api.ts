@@ -260,3 +260,14 @@ export interface DashboardSummary {
   payments?: { days: { day: string; amount_minor: number; count: number }[]; today_minor: number; total_minor: number; currency: string }
   routers?: { active: number; retired: number }
 }
+
+export interface MpesaReport {
+  environment: 'production' | 'sandbox'
+  totals: {
+    receipts: number; amount_minor: number; verified: number; pending: number; failed: number
+    matched: number; matched_amount_minor: number; unmatched: number; held: number; dismissed: number
+  }
+  days: { day: string; receipts: number; amount_minor: number; matched_amount_minor: number }[]
+  waiting_for_staff: { receipts: number; amount_minor: number }
+  open_conflicts: number
+}

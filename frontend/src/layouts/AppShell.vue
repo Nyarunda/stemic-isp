@@ -53,7 +53,7 @@ const groups = computed<{ label: string; items: NavItem[] }[]>(() => [
       { to: '/sms', label: 'SMS notices', show: can('tenant.read') },
       { to: '/support-settings', label: 'Customer support page', show: can('tickets.read') },
       { to: '/portal-settings', label: 'Hotspot portal', show: can('tenant.read') },
-      { to: '/reports/billing', label: 'Billing report', show: can('billing.read') },
+      { to: '/reports/billing', label: 'Reports', show: can('billing.read') },
       { to: '/billing/settings', label: 'Billing settings', show: can('billing.read') },
     ],
   },
