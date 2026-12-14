@@ -859,30 +859,59 @@ async fn tenant_list_pages_searches_and_filters() {
     let (first, _) = app.create_isp(&platform).await;
     let (second, _) = app.create_isp(&platform).await;
     let (third, _) = app.create_isp(&platform).await;
+    let ours = [first.to_string(), second.to_string(), third.to_string()];
 
-    // Pages are newest first and never repeat or skip a row.
-    let page_one = app.get("/api/platform/tenants?limit=2", &platform).await;
-    assert_eq!(page_one.status, StatusCode::OK, "{:?}", page_one.body);
-    let items = page_one.body["items"].as_array().unwrap();
-    assert_eq!(items.len(), 2);
-    assert_eq!(items[0]["id"], third.to_string());
-    assert_eq!(items[1]["id"], second.to_string());
-    assert!(page_one.body["total"].as_i64().unwrap() >= 3);
-    let cursor = page_one.body["next_cursor"].as_str().unwrap().to_string();
-    let page_two = app
-        .get(
-            &format!("/api/platform/tenants?limit=2&cursor={cursor}"),
-            &platform,
-        )
-        .await;
-    let rest = page_two.body["items"].as_array().unwrap();
-    assert_eq!(rest[0]["id"], first.to_string());
-    assert!(rest.iter().all(|r| r["id"] != second.to_string()));
+    // Other tests create organisations at the same time, so walk the whole
+    // list two rows at a time instead of assuming ours are the newest.
+    let mut seen: Vec<(String, String)> = Vec::new();
+    let mut cursor: Option<String> = None;
+    let mut slug_of_second = String::new();
+    loop {
+        let path = match &cursor {
+            Some(c) => format!("/api/platform/tenants?limit=2&cursor={c}"),
+            None => "/api/platform/tenants?limit=2".to_string(),
+        };
+        let page = app.get(&path, &platform).await;
+        assert_eq!(page.status, StatusCode::OK, "{:?}", page.body);
+        let items = page.body["items"].as_array().unwrap();
+        assert!(items.len() <= 2);
+        for row in items {
+            let id = row["id"].as_str().unwrap().to_string();
+            if id == second.to_string() {
+                slug_of_second = row["slug"].as_str().unwrap().to_string();
+            }
+            seen.push((row["created_at"].as_str().unwrap().to_string(), id));
+        }
+        assert!(page.body["total"].as_i64().unwrap() >= 3);
+        match page.body["next_cursor"].as_str() {
+            Some(c) => cursor = Some(c.to_string()),
+            None => break,
+        }
+    }
+    // Never a repeat, always newest first, and all of ours appear.
+    let mut ids: Vec<&String> = seen.iter().map(|r| &r.1).collect();
+    let count = ids.len();
+    ids.sort();
+    ids.dedup();
+    assert_eq!(ids.len(), count, "a row appeared on two pages");
+    assert!(
+        seen.windows(2).all(|w| w[0].0 >= w[1].0),
+        "not newest first"
+    );
+    for id in &ours {
+        assert!(
+            seen.iter().any(|r| &r.1 == id),
+            "{id} missing from the pages"
+        );
+    }
 
     // Search finds by slug (and treats wildcards as plain characters).
-    let slug = items[1]["slug"].as_str().unwrap().to_string();
+    assert!(!slug_of_second.is_empty());
     let found = app
-        .get(&format!("/api/platform/tenants?q={slug}"), &platform)
+        .get(
+            &format!("/api/platform/tenants?q={slug_of_second}"),
+            &platform,
+        )
         .await;
     assert_eq!(found.body["total"], 1, "{:?}", found.body);
     let wildcard = app.get("/api/platform/tenants?q=%25", &platform).await;
