@@ -12,5 +12,14 @@ rest stemic_rest {
         header = "Content-Type: application/json"
         timeout = 2
     }
+    accounting {
+        uri    = "${..connect_uri}/api/internal/radius/account"
+        method = "post"
+        body   = "json"
+        data   = '{"status":"%{Acct-Status-Type}","session_id":"%{Acct-Session-Id}","username":"%{json_encode:User-Name}","nas_identifier":"%{json_encode:NAS-Identifier}","input_octets":%{%{Acct-Input-Octets}:-0},"output_octets":%{%{Acct-Output-Octets}:-0},"session_seconds":%{%{Acct-Session-Time}:-0}}'
+        header = "Authorization: Bearer REPLACE_WITH_RADIUS_AUTH_TOKEN"
+        header = "Content-Type: application/json"
+        timeout = 2
+    }
     pool { start = 1  min = 1  max = 8  spare = 2  uses = 0  retry_delay = 5 }
 }

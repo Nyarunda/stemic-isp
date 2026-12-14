@@ -37,7 +37,7 @@ pub struct Ask {
     nas_identifier: String,
 }
 
-fn refuse() -> Response {
+pub(crate) fn refuse() -> Response {
     // The same answer for every refusal; FreeRADIUS turns 401 into Access-Reject.
     (
         StatusCode::UNAUTHORIZED,
@@ -46,7 +46,7 @@ fn refuse() -> Response {
         .into_response()
 }
 
-fn token_ok(state: &AppState, headers: &HeaderMap) -> bool {
+pub(crate) fn token_ok(state: &AppState, headers: &HeaderMap) -> bool {
     let Some(expected) = state.config.radius_token_sha256 else {
         return false;
     };
@@ -80,8 +80,8 @@ pub async fn authorize(
     if !token_ok(&state, &headers) {
         return Ok(refuse());
     }
-    let (Some(tenant_id), Some(mac)) = (
-        radius::tenant_from_nas(&ask.nas_identifier),
+    let (Some((tenant_id, router_id)), Some(mac)) = (
+        radius::nas_from_identifier(&ask.nas_identifier),
         radius::normalise_mac(&ask.calling_station_id),
     ) else {
         return Ok(refuse());
@@ -96,7 +96,8 @@ pub async fn authorize(
         .bind(tenant_id)
         .fetch_optional(&mut *tx)
         .await?;
-    if active.as_deref() != Some("active") {
+    if active.as_deref() != Some("active") || !router_is_ours(&mut tx, tenant_id, router_id).await?
+    {
         tx.commit().await?;
         return Ok(refuse());
     }
@@ -112,6 +113,18 @@ pub async fn authorize(
         tx.commit().await?;
         return Ok(refuse());
     }
+    // A seven-digit user name is a monthly customer's account number.
+    if ask.username.len() == 7 && ask.username.bytes().all(|b| b.is_ascii_digit()) {
+        return crate::routes::radius_service::pppoe(
+            &state,
+            tx,
+            tenant_id,
+            &mac,
+            &ask.username,
+            &ask.password,
+        )
+        .await;
+    }
     let code =
         normalise_code(&ask.username).filter(|c| Some(c) == normalise_code(&ask.password).as_ref());
     let key = secrets_store::get(&mut tx, &state.config.keyring, tenant_id, KEY_NAME).await?;
@@ -120,13 +133,13 @@ pub async fn authorize(
             let hash = hash_code(&key, tenant_id, &code)?;
             let device = device_key(&key, tenant_id, &mac)?;
             // A voucher code, or the code a portal buyer was shown after paying.
-            sqlx::query_as::<_, (Uuid, i32, OffsetDateTime)>(
-                "SELECT p.id, p.duration_minutes, p.created_at \
+            sqlx::query_as::<_, (Uuid, i32, OffsetDateTime, bool)>(
+                "SELECT p.id, p.duration_minutes, p.created_at, false \
                    FROM isp.vouchers v \
                    JOIN isp.hotspot_passes p ON p.tenant_id = v.tenant_id AND p.voucher_id = v.id \
                   WHERE v.tenant_id = $1 AND v.code_hash = $2 AND v.state = 'redeemed' \
                  UNION ALL \
-                 SELECT p.id, p.duration_minutes, p.created_at \
+                 SELECT p.id, p.duration_minutes, p.created_at, true \
                    FROM isp.hotspot_access_codes c \
                    JOIN isp.hotspot_passes p ON p.tenant_id = c.tenant_id AND p.id = c.pass_id \
                   WHERE c.tenant_id = $1 AND c.code_hash = $2",
@@ -139,7 +152,7 @@ pub async fn authorize(
         }
         _ => None,
     };
-    let Some(((pass_id, minutes, created_at), device)) = found else {
+    let Some(((pass_id, minutes, created_at, from_order), device)) = found else {
         record_failure(&mut tx, tenant_id, &mac).await?;
         tx.commit().await?;
         return Ok(refuse());
@@ -158,7 +171,19 @@ pub async fn authorize(
     .await?;
     let grant = stored.map(|(device_key, end_at)| Grant { device_key, end_at });
     let now = OffsetDateTime::now_utc();
-    let verdict = radius::decide(now, created_at, i64::from(minutes), grant.as_ref(), &device);
+    let clock = if from_order {
+        radius::Clock::Payment
+    } else {
+        radius::Clock::FirstUse
+    };
+    let verdict = radius::decide(
+        now,
+        created_at,
+        i64::from(minutes),
+        clock,
+        grant.as_ref(),
+        &device,
+    );
     let timeout = match verdict {
         Verdict::Reject(_) => {
             record_failure(&mut tx, tenant_id, &mac).await?;
@@ -213,11 +238,30 @@ pub async fn authorize(
     Ok((StatusCode::OK, Json(reply)).into_response())
 }
 
-async fn record_failure(tx: &mut sqlx::PgConnection, tenant_id: Uuid, mac: &str) -> ApiResult<()> {
+pub(crate) async fn record_failure(
+    tx: &mut sqlx::PgConnection,
+    tenant_id: Uuid,
+    mac: &str,
+) -> ApiResult<()> {
     sqlx::query("INSERT INTO isp.voucher_attempts (tenant_id, ip, ok) VALUES ($1, $2, false)")
         .bind(tenant_id)
         .bind(format!("radius:{mac}"))
         .execute(&mut *tx)
         .await?;
     Ok(())
+}
+
+/// The request must come from a router this ISP has added and not retired.
+pub(crate) async fn router_is_ours(
+    tx: &mut sqlx::PgConnection,
+    tenant_id: Uuid,
+    router_id: Uuid,
+) -> ApiResult<bool> {
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM isp.routers WHERE tenant_id = $1 AND id = $2 AND retired_at IS NULL)",
+    )
+    .bind(tenant_id)
+    .bind(router_id)
+    .fetch_one(&mut *tx)
+    .await?)
 }

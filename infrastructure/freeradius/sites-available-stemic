@@ -23,6 +23,14 @@ server stemic {
             ok
         }
     }
+    listen {
+        type = acct
+        ipaddr = *
+        port = 1813
+    }
+    accounting {
+        stemic_rest
+    }
     post-auth {
         Post-Auth-Type REJECT {
             attr_filter.access_reject

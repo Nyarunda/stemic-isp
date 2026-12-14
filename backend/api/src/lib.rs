@@ -20,6 +20,9 @@ pub mod mpesa_status;
 pub mod network_incidents;
 pub mod outbox;
 pub mod radius;
+pub mod radius_coa;
+pub mod radius_disconnect;
+pub mod router_config;
 pub mod router_manager;
 pub mod routes;
 pub mod secrets_store;
@@ -84,6 +87,11 @@ pub fn app(state: AppState) -> Router {
         .route("/auth/phone/code", post(phone::send_code))
         .route("/auth/phone/verify", post(phone::verify_code))
         .route("/platform/overview", get(platform::overview))
+        .route(
+            "/platform/readiness",
+            get(routes::platform_health::readiness),
+        )
+        .route("/platform/health", get(routes::platform_health::health))
         .route("/platform/tenants", get(platform::list_tenants))
         .route(
             "/platform/tenants/{id}/members",
@@ -156,6 +164,14 @@ pub fn app(state: AppState) -> Router {
             get(routes::tickets::categories).put(routes::tickets::save_category),
         )
         .route("/readiness", get(routes::readiness::get))
+        .route(
+            "/customers/{id}/disconnect",
+            post(routes::radius_service::disconnect_customer),
+        )
+        .route(
+            "/customers/{id}/access-secret",
+            post(routes::radius_service::issue_secret),
+        )
         .route("/network/incidents", get(routes::network_incidents::list))
         .route(
             "/network/incidents/{id}/acknowledge",
@@ -376,6 +392,11 @@ pub fn app(state: AppState) -> Router {
         .route("/invoices/{id}/void", post(subscriptions::void_invoice))
         .route("/routers", get(routers::list).post(routers::register))
         .route("/routers/{id}", get(routers::get).patch(routers::update))
+        .route("/routers/{id}/radius-preview", get(routers::radius_preview))
+        .route(
+            "/routers/{id}/disconnect-target",
+            put(routers::put_disconnect_target),
+        )
         .route(
             "/routers/{id}/observation",
             get(router_manager::observation),
@@ -415,6 +436,10 @@ pub fn app(state: AppState) -> Router {
             "/api/public/pay-callbacks/{tenant_id}/{token}/stk/{request_id}",
             post(mpesa_callbacks::stk_result)
                 .layer(DefaultBodyLimit::max(crate::mpesa_c2b::MAX_BODY_BYTES)),
+        )
+        .route(
+            "/api/internal/radius/account",
+            post(routes::radius_service::account).layer(DefaultBodyLimit::max(4096)),
         )
         .route(
             "/api/internal/radius/authorize",

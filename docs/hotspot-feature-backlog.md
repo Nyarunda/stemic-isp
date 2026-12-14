@@ -38,7 +38,7 @@ and the privileged executor design and must not be built before them.
 | 10 | Router and hotspot health tools | Fewer support calls | Partial: read-only router health observation exists | Surface it in the screen | Medium |
 | 11 | Edit hotspot DNS name and WiFi (SSID and password) | Routine site changes | Not seen | Router mutation (Blocked) | Low |
 | 12 | Safe "repair hotspot" (rebuild hotspot server, profile, address, pool, DHCP and NAT) | Recovery from a broken router config | Not seen | Router mutation (Blocked) | Medium |
-| 13 | Customer tickets and escalation | Support workflow | Not seen for customers (platform support exists) | None | Medium |
+| 13 | Customer tickets and escalation | Support workflow | Built (tickets, public support page, SLA, escalation, network incidents) | None | Medium |
 | 14 | Expenditure tracking | ISP profit view | Not seen (the journal exists) | Journal | Low |
 | 15 | Scheduling or calendar | Planned plan changes and maintenance | Not seen | None | Low |
 

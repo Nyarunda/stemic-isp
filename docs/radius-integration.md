@@ -14,21 +14,41 @@ against a RADIUS server or a router. Live work waits for the owner's own test.
 - The authorization answer now also carries `Mikrotik-Rate-Limit` as `up/down` from the plan.
 - A lost code after first use cannot be shown again (only a hash is kept); the ISP would have to deal with that case by hand. A staff re-issue tool is not built.
 
-## The rules
+## Slice 3 (roadmap 21): monthly customers, usage and the clock rule
+- **Monthly (PPPoE) customers.** Staff press "issue secret" for a customer (`POST /api/customers/{id}/access-secret`, owners and admins). The user name is the seven-digit account number; the secret is shown once and only its keyed hash is kept; issuing again replaces it. Migration 0046.
+- **Enable and suspend with no router command.** A login is accepted only when the existing billing rule (`isp.access_intent`) says `full` or `grace`: customer active, a paid period running, or inside the plan's grace days. Suspending a customer, a payment reversal, or a period running out stops the next login. Every answer carries Session-Timeout (at most one hour, sooner near the end of the paid period), so a session already running is re-checked at least hourly and cut by the router itself when the answer changes.
+- **Speeds.** The period's own speeds (snapshotted when it was paid) are sent as `Mikrotik-Rate-Limit` up/down; grace uses the plan's grace speeds, or full speed if none are set.
+- **Data cap (FUP).** `POST /api/internal/radius/account` (FreeRADIUS accounting) stores the latest counters per session; they only go up and a closed session never reopens. Usage in the current period is the sum of the customer's sessions since the period started (decimal megabytes). At the cap the customer gets the plan's slower FUP speeds at the next login or hourly re-check. A cap with no slower speeds is a hard stop. A running session is slowed at its next re-check, not instantly (instant change needs a RADIUS change-of-authorisation message to the router, which is not built).
+- **Clock rule (resolves a conflict in the docs).** Pre-printed vouchers start at the first login. Portal purchases start at payment (as `decisions.md` says), and if the first login is late up to 15 minutes of delay is given back. A pass left unused for hours has therefore already run out. Change `ADD_BACK_MINUTES` in `radius.rs` if you want a different cap.
+
+## The rules (hotspot passes)
 1. Login uses the voucher code as user name and password. Only a redeemed voucher with a pass counts; the code is checked by its keyed hash, per ISP.
 2. The first accepted login starts the clock: end = start + the minutes that were bought. The answer is Session-Timeout, cut by 30 seconds so the router always stops first.
 3. A later login by the same device gets only what is left. The stored end never moves, so reconnecting cannot reset or extend time.
 4. A pass belongs to the first device that used it (the address the router reports over RADIUS, not anything a browser says). Another device is refused.
 5. A pass not first used within 24 hours of redemption is lost.
-6. The ISP comes from the router's NAS-Identifier, `stemic-<ISP id>`. A paused or closed ISP is refused.
+6. The ISP comes from the router's NAS-Identifier, `stemic-<ISP id>-<router id>`, and that router must exist, belong to that ISP and not be retired. A paused or closed ISP is refused. The router page's "RADIUS settings preview" (`GET /api/routers/{id}/radius-preview`) prints the exact identity.
 7. Ten wrong tries from one device in ten minutes and that device is refused for a while. Attempts store the device pseudonym only, never codes.
 8. If the API, database or token is unavailable the answer is a refusal. There is no fallback grant. A running session ends on its own at the router when its timeout runs out.
 
-## Not built yet (stated plainly)
-- Accounting (Acct-Session-Time and data used) is not read; the timeout is the only limit enforced.
-- Router-to-ISP mapping is by NAS-Identifier only. A router that lies about its identifier could try another ISP's codes; it still needs a valid code and the first-device rule. Per-router client secrets (see the clients template) and later a router table lookup close this.
-- RadSec (encrypted RADIUS) between router and server; today's templates use plain RADIUS over the private WireGuard link.
-- Proof on real hardware: bounded delay, clock and reboot behaviour, cutoff of an existing session, and no bypass by reconnecting. These are the tests you will run on your server and router. This code makes none of those claims.
+## Not built or not proven (stated plainly)
+- **Instant mid-session change.** Built, off by default, never run against a router. `POST /api/customers/{id}/disconnect`
+  queues a Disconnect-Request for the customer's open sessions. An owner saves where to send it with
+  `PUT /api/routers/{id}/disconnect-target` (IPv4 address, port 3799, a shared secret sealed like a router login;
+  needs router credentials permission and MFA). The sender only runs if you start the API with
+  `RADIUS_DISCONNECT_WORKER=1`; it sends one signed UDP packet to the saved address, accepts only a correctly signed
+  reply, retries a lost reply up to 3 times and records the result (acked, refused, failed, no target). On the router,
+  enable incoming RADIUS (`/radius incoming set accept=yes`) and allow UDP 3799 from the server only. Until you have
+  tested it on your router, treat the hourly re-check as the only guaranteed cut-off.
+- **Router mapping.** Done: the NAS identifier must name a live router of that ISP. A router that knows another
+  ISP's identifier could still claim it; per-router shared secrets in `clients.conf` close that, and the owner
+  sets them on the server.
+- **RadSec.** `infrastructure/freeradius/radsec-site.example` is a configuration template only (see its header).
+  Not tested; the default remains plain RADIUS over the private WireGuard link.
+- **Router writes.** The code that changes a router (hotspot provisioning, WireGuard peers, firewall isolation)
+  stays off, waiting for the independent lab security review and the owner's authorisation. RADIUS does not
+  need it. What exists is a preview: text for you to read and paste yourself. The platform never applies it.
+- **Hardware proof.** Nothing here has run on real hardware. Use `pilot-runbook.md` for one planned test run.
 
 ## Test plan for your server and router (later)
 1. Create the API token, install FreeRADIUS from the templates, add one router client.
