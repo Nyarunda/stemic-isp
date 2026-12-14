@@ -34,8 +34,8 @@ use crate::routes::{
     auth as auth_routes, billing, billing_settings, customers, health, invitations,
     journal as journal_routes, mpesa, mpesa_callbacks, mpesa_receipts as mpesa_receipt_routes,
     phone, plans, platform, platform_staff, platform_support, portal, refunds, reports, reversal,
-    routers, settlement, sms as sms_routes, subscriptions, tenant, voucher_voids, vouchers,
-    wireguard,
+    routers, settlement, sms as sms_routes, subscriptions, support_portal, tenant, voucher_voids,
+    vouchers, wireguard,
 };
 use crate::state::AppState;
 
@@ -151,6 +151,40 @@ pub fn app(state: AppState) -> Router {
             get(routes::tickets::categories).put(routes::tickets::save_category),
         )
         .route("/tickets/summary", get(routes::tickets::summary))
+        .route(
+            "/tickets/portal-settings",
+            get(support_portal::get_settings).put(support_portal::put_settings),
+        )
+        .route("/tickets/{id}/callback", get(support_portal::callback))
+        .route("/public/support/{slug}", get(support_portal::page))
+        .route(
+            "/public/support/{slug}/verify",
+            post(support_portal::request_code),
+        )
+        .route(
+            "/public/support/{slug}/verify/confirm",
+            post(support_portal::confirm_code),
+        )
+        .route(
+            "/public/support/{slug}/tickets",
+            post(support_portal::create_ticket),
+        )
+        .route(
+            "/public/support/{slug}/tickets/mine",
+            post(support_portal::my_tickets),
+        )
+        .route(
+            "/public/support/{slug}/tickets/view",
+            post(support_portal::view_ticket),
+        )
+        .route(
+            "/public/support/{slug}/tickets/reply",
+            post(support_portal::reply),
+        )
+        .route(
+            "/public/support/{slug}/tickets/recover",
+            post(support_portal::recover),
+        )
         .route(
             "/tickets/{id}",
             get(routes::tickets::detail).patch(routes::tickets::update),

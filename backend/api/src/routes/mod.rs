@@ -21,6 +21,7 @@ pub mod routers;
 pub mod settlement;
 pub mod sms;
 pub mod subscriptions;
+pub mod support_portal;
 pub mod tenant;
 pub mod tickets;
 pub mod validate;

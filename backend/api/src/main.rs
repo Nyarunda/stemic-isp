@@ -115,6 +115,23 @@ async fn main() -> Result<(), Box<dyn Error>> {
             }
         }
     });
+    // Public support security records (codes, grants, rate and request keys) are
+    // removed after their retention; one bounded pass every hour.
+    let support_state = state.clone();
+    let support_worker = tokio::spawn(async move {
+        let period = Duration::from_secs(3600);
+        let mut tick = tokio::time::interval_at(
+            tokio::time::Instant::now() + Duration::from_secs(120),
+            period,
+        );
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        loop {
+            tick.tick().await;
+            if let Err(error) = isp_api::routes::support_portal::cleanup(&support_state).await {
+                tracing::warn!(%error, "public support cleanup failed");
+            }
+        }
+    });
     // M-Pesa receipts: verified production receipts are matched and allocated,
     // failures back off and park for staff. A bounded pass every thirty seconds;
     // does nothing while no receipt exists.
@@ -159,6 +176,8 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let _ = clock_worker.await;
     voucher_worker.abort();
     let _ = voucher_worker.await;
+    support_worker.abort();
+    let _ = support_worker.await;
     sms_worker.abort();
     let _ = sms_worker.await;
     receipt_worker.abort();

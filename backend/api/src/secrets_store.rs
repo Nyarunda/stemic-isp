@@ -61,7 +61,7 @@ pub fn validate_name(name: &str) -> ApiResult<()> {
 }
 
 /// The ISP's active data key, created on first use.
-async fn active_data_key(
+pub async fn active_data_key(
     conn: &mut PgConnection,
     keyring: &Keyring,
     tenant_id: Uuid,
@@ -97,6 +97,25 @@ async fn active_data_key(
     .execute(&mut *conn)
     .await?;
     Ok((version, key))
+}
+
+/// A specific data key version of the ISP, unwrapped by the keyring.
+pub async fn data_key(
+    conn: &mut PgConnection,
+    keyring: &Keyring,
+    tenant_id: Uuid,
+    version: i32,
+) -> ApiResult<Key> {
+    let row: Option<(Vec<u8>, i32)> = sqlx::query_as(
+        "SELECT wrapped_key, kek_version FROM isp.tenant_data_keys WHERE tenant_id = $1 AND version = $2",
+    )
+    .bind(tenant_id)
+    .bind(version)
+    .fetch_optional(&mut *conn)
+    .await?;
+    let (wrapped, kek_version) =
+        row.ok_or_else(|| ApiError::Internal("missing data key".into()))?;
+    Ok(keyring.unwrap_key(to_u32(kek_version)?, &wrapped, &dek_aad(tenant_id, version))?)
 }
 
 /// Stores (or replaces) a secret. The connection must carry the ISP's scope.
