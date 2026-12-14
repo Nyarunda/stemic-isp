@@ -51,7 +51,7 @@ const sla = ref<SlaSettings | null>(null)
 const slaDialog = ref(false)
 const slaBusy = ref(false)
 const slaError = ref('')
-const slaForm = reactive<{ rows: { priority: string; first: number; resolve: number }[]; phone: string }>({ rows: [], phone: '' })
+const slaForm = reactive<{ rows: { priority: string; first: number; resolve: number }[]; phone: string; incidentTickets: boolean }>({ rows: [], phone: '', incidentTickets: true })
 const today = new Date().toISOString().slice(0, 10)
 const report = reactive({ from: today.slice(0, 8) + '01', to: today })
 const reportHref = computed(() => `/api/reports/export/sla?from=${report.from}&to=${report.to}`)
@@ -65,6 +65,7 @@ function openSla() {
   slaError.value = ''
   slaForm.rows = sla.value.targets.map(t => ({ priority: t.priority, first: t.first_response_minutes, resolve: t.resolution_minutes }))
   slaForm.phone = sla.value.escalation_phone ?? ''
+  slaForm.incidentTickets = sla.value.incident_tickets
   slaDialog.value = true
 }
 async function saveSla() {
@@ -75,6 +76,7 @@ async function saveSla() {
     const saved = await api<SlaSettings>('PUT', '/tickets/sla', {
       targets: slaForm.rows.map(r => ({ priority: r.priority, first_response_minutes: Math.trunc(Number(r.first) || 0), resolution_minutes: Math.trunc(Number(r.resolve) || 0) })),
       escalation_phone: slaForm.phone.trim() || null,
+      incident_tickets: slaForm.incidentTickets,
     })
     if (session.me?.active_tenant?.id !== tenantId) return
     sla.value = saved
@@ -142,6 +144,7 @@ watch(() => session.me?.active_tenant?.id, () => { void load(); void loadSla() }
           <div class="field"><label :for="'sla-r' + i">{{ label(r.priority) }}: resolved (minutes)</label><input :id="'sla-r' + i" v-model.number="r.resolve" class="input" type="number" min="5" max="129600" required /><p class="hint">{{ minutesText(Number(r.resolve) || 0) }}</p></div>
         </template>
         <div class="field span-2"><label for="sla-phone">Escalation contact phone (optional)</label><input id="sla-phone" v-model="slaForm.phone" class="input" inputmode="tel" autocomplete="off" placeholder="0712 345 678" /><p class="hint">Gets one text per late ticket, with the ticket number only. Needs SMS switched on for your ISP.</p></div>
+        <div class="field span-2"><label><input v-model="slaForm.incidentTickets" type="checkbox" /> Open a ticket automatically when a router has an incident</label></div>
         <div class="dialog-actions">
           <button class="btn" type="submit" :disabled="slaBusy">{{ slaBusy ? 'Saving…' : 'Save targets' }}</button>
           <button class="btn btn-outline" type="button" :disabled="slaBusy" @click="slaDialog = false">Cancel</button>

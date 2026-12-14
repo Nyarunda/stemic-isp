@@ -1,0 +1,267 @@
+//! The authorization question FreeRADIUS asks for a hotspot login.
+//!
+//! Off unless `RADIUS_AUTH_TOKEN` is set, and then only for the caller that
+//! holds it (FreeRADIUS on this server). It never talks to a router, never
+//! changes a router, and answers every refusal the same way so a guesser
+//! learns nothing. See docs/radius-integration.md.
+
+use axum::extract::State;
+use axum::http::{header, HeaderMap, StatusCode};
+use axum::response::{IntoResponse, Response};
+use axum::Json;
+use hmac::{Hmac, Mac};
+use serde::Deserialize;
+use serde_json::json;
+use sha2::{Digest, Sha256};
+use subtle::ConstantTimeEq;
+use time::OffsetDateTime;
+use uuid::Uuid;
+
+use crate::audit::{self, AuditEvent, Outcome};
+use crate::db::{self, Scope};
+use crate::error::{ApiError, ApiResult};
+use crate::radius::{self, Grant, Verdict};
+use crate::routes::vouchers::{hash_code, normalise_code, KEY_NAME};
+use crate::secrets_store;
+use crate::state::AppState;
+
+/// Wrong tries allowed per device per ten minutes before it is simply refused.
+const FAILS_PER_DEVICE: i64 = 10;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Ask {
+    username: String,
+    password: String,
+    calling_station_id: String,
+    nas_identifier: String,
+}
+
+pub(crate) fn refuse() -> Response {
+    // The same answer for every refusal; FreeRADIUS turns 401 into Access-Reject.
+    (
+        StatusCode::UNAUTHORIZED,
+        Json(json!({ "error": "refused" })),
+    )
+        .into_response()
+}
+
+pub(crate) fn token_ok(state: &AppState, headers: &HeaderMap) -> bool {
+    let Some(expected) = state.config.radius_token_sha256 else {
+        return false;
+    };
+    let given = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer "))
+        .unwrap_or("");
+    let digest = Sha256::digest(given.as_bytes());
+    bool::from(digest.as_slice().ct_eq(&expected))
+}
+
+fn device_key(key: &[u8], tenant_id: Uuid, mac: &str) -> ApiResult<Vec<u8>> {
+    let mut mac_ctx = <Hmac<Sha256> as Mac>::new_from_slice(key)
+        .map_err(|_| ApiError::Internal("voucher key".into()))?;
+    mac_ctx.update(b"hotspot-device");
+    mac_ctx.update(tenant_id.as_bytes());
+    mac_ctx.update(mac.as_bytes());
+    Ok(mac_ctx.finalize().into_bytes().to_vec())
+}
+
+pub async fn authorize(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(ask): Json<Ask>,
+) -> ApiResult<Response> {
+    // Not configured: the endpoint does not exist.
+    if state.config.radius_token_sha256.is_none() {
+        return Err(ApiError::NotFound);
+    }
+    if !token_ok(&state, &headers) {
+        return Ok(refuse());
+    }
+    let (Some((tenant_id, router_id)), Some(mac)) = (
+        radius::nas_from_identifier(&ask.nas_identifier),
+        radius::normalise_mac(&ask.calling_station_id),
+    ) else {
+        return Ok(refuse());
+    };
+    let scope = Scope {
+        tenant_id: Some(tenant_id),
+        system_worker: true,
+        ..Scope::default()
+    };
+    let mut tx = db::begin_scoped(&state.pool, &scope).await?;
+    let active: Option<String> = sqlx::query_scalar("SELECT status FROM isp.tenants WHERE id = $1")
+        .bind(tenant_id)
+        .fetch_optional(&mut *tx)
+        .await?;
+    if active.as_deref() != Some("active") || !router_is_ours(&mut tx, tenant_id, router_id).await?
+    {
+        tx.commit().await?;
+        return Ok(refuse());
+    }
+    let fails: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM isp.voucher_attempts WHERE tenant_id = $1 AND ip = $2 \
+           AND NOT ok AND created_at > now() - interval '10 minutes'",
+    )
+    .bind(tenant_id)
+    .bind(format!("radius:{mac}"))
+    .fetch_one(&mut *tx)
+    .await?;
+    if fails >= FAILS_PER_DEVICE {
+        tx.commit().await?;
+        return Ok(refuse());
+    }
+    // A seven-digit user name is a monthly customer's account number.
+    if ask.username.len() == 7 && ask.username.bytes().all(|b| b.is_ascii_digit()) {
+        return crate::routes::radius_service::pppoe(
+            &state,
+            tx,
+            tenant_id,
+            &mac,
+            &ask.username,
+            &ask.password,
+        )
+        .await;
+    }
+    let code =
+        normalise_code(&ask.username).filter(|c| Some(c) == normalise_code(&ask.password).as_ref());
+    let key = secrets_store::get(&mut tx, &state.config.keyring, tenant_id, KEY_NAME).await?;
+    let found = match (code, key) {
+        (Some(code), Some(key)) => {
+            let hash = hash_code(&key, tenant_id, &code)?;
+            let device = device_key(&key, tenant_id, &mac)?;
+            // A voucher code, or the code a portal buyer was shown after paying.
+            sqlx::query_as::<_, (Uuid, i32, OffsetDateTime, bool)>(
+                "SELECT p.id, p.duration_minutes, p.created_at, false \
+                   FROM isp.vouchers v \
+                   JOIN isp.hotspot_passes p ON p.tenant_id = v.tenant_id AND p.voucher_id = v.id \
+                  WHERE v.tenant_id = $1 AND v.code_hash = $2 AND v.state = 'redeemed' \
+                 UNION ALL \
+                 SELECT p.id, p.duration_minutes, p.created_at, true \
+                   FROM isp.hotspot_access_codes c \
+                   JOIN isp.hotspot_passes p ON p.tenant_id = c.tenant_id AND p.id = c.pass_id \
+                  WHERE c.tenant_id = $1 AND c.code_hash = $2",
+            )
+            .bind(tenant_id)
+            .bind(hash)
+            .fetch_optional(&mut *tx)
+            .await?
+            .map(|row| (row, device))
+        }
+        _ => None,
+    };
+    let Some(((pass_id, minutes, created_at, from_order), device)) = found else {
+        record_failure(&mut tx, tenant_id, &mac).await?;
+        tx.commit().await?;
+        return Ok(refuse());
+    };
+    // Two first logins at once must not both start the clock.
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 7312))")
+        .bind(pass_id.to_string())
+        .execute(&mut *tx)
+        .await?;
+    let stored: Option<(Vec<u8>, OffsetDateTime)> = sqlx::query_as(
+        "SELECT device_key, end_at FROM isp.hotspot_access_grants WHERE tenant_id = $1 AND pass_id = $2",
+    )
+    .bind(tenant_id)
+    .bind(pass_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let grant = stored.map(|(device_key, end_at)| Grant { device_key, end_at });
+    let now = OffsetDateTime::now_utc();
+    let clock = if from_order {
+        radius::Clock::Payment
+    } else {
+        radius::Clock::FirstUse
+    };
+    let verdict = radius::decide(
+        now,
+        created_at,
+        i64::from(minutes),
+        clock,
+        grant.as_ref(),
+        &device,
+    );
+    let timeout = match verdict {
+        Verdict::Reject(_) => {
+            record_failure(&mut tx, tenant_id, &mac).await?;
+            tx.commit().await?;
+            return Ok(refuse());
+        }
+        Verdict::Resume { timeout_seconds } => timeout_seconds,
+        Verdict::Start {
+            end_at,
+            timeout_seconds,
+        } => {
+            sqlx::query(
+                "INSERT INTO isp.hotspot_access_grants (tenant_id, pass_id, device_key, started_at, end_at) \
+                 VALUES ($1, $2, $3, $4, $5)",
+            )
+            .bind(tenant_id)
+            .bind(pass_id)
+            .bind(&device)
+            .bind(now)
+            .bind(end_at)
+            .execute(&mut *tx)
+            .await?;
+            audit::record(
+                &mut tx,
+                &AuditEvent::new("hotspot.access.started", Outcome::Success)
+                    .tenant(tenant_id)
+                    .target("hotspot_pass", pass_id),
+            )
+            .await?;
+            timeout_seconds
+        }
+    };
+    // The plan's speeds, as the router wants them: upload/download.
+    let speeds: Option<(i32, i32)> = sqlx::query_as(
+        "SELECT sp.up_kbps, sp.down_kbps FROM isp.hotspot_passes p \
+           LEFT JOIN isp.hotspot_orders o ON o.tenant_id = p.tenant_id AND o.id = p.order_id \
+           LEFT JOIN isp.vouchers v ON v.tenant_id = p.tenant_id AND v.id = p.voucher_id \
+           LEFT JOIN isp.voucher_batches b ON b.tenant_id = v.tenant_id AND b.id = v.batch_id \
+           JOIN isp.service_plans sp ON sp.tenant_id = p.tenant_id AND sp.id = coalesce(o.plan_id, b.plan_id) \
+          WHERE p.tenant_id = $1 AND p.id = $2",
+    )
+    .bind(tenant_id)
+    .bind(pass_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    let mut reply = json!({ "reply:Session-Timeout": { "value": [timeout], "op": ":=" } });
+    if let Some((up, down)) = speeds {
+        reply["reply:Mikrotik-Rate-Limit"] =
+            json!({ "value": [format!("{up}k/{down}k")], "op": ":=" });
+    }
+    Ok((StatusCode::OK, Json(reply)).into_response())
+}
+
+pub(crate) async fn record_failure(
+    tx: &mut sqlx::PgConnection,
+    tenant_id: Uuid,
+    mac: &str,
+) -> ApiResult<()> {
+    sqlx::query("INSERT INTO isp.voucher_attempts (tenant_id, ip, ok) VALUES ($1, $2, false)")
+        .bind(tenant_id)
+        .bind(format!("radius:{mac}"))
+        .execute(&mut *tx)
+        .await?;
+    Ok(())
+}
+
+/// The request must come from a router this ISP has added and not retired.
+pub(crate) async fn router_is_ours(
+    tx: &mut sqlx::PgConnection,
+    tenant_id: Uuid,
+    router_id: Uuid,
+) -> ApiResult<bool> {
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM isp.routers WHERE tenant_id = $1 AND id = $2 AND retired_at IS NULL)",
+    )
+    .bind(tenant_id)
+    .bind(router_id)
+    .fetch_one(&mut *tx)
+    .await?)
+}

@@ -471,3 +471,105 @@ mod tests {
         assert!(fingerprint("abcd").is_err());
     }
 }
+
+#[derive(Deserialize)]
+pub struct PreviewQuery {
+    #[serde(default)]
+    pub radius_address: String,
+}
+
+/// The RADIUS settings this router would need, as text to read. Read-only: it
+/// builds a document, touches no router, and never contains a secret.
+pub async fn radius_preview(
+    State(state): State<AppState>,
+    ctx: AuthContext,
+    Path(id): Path<Uuid>,
+    Query(q): Query<PreviewQuery>,
+) -> ApiResult<Json<serde_json::Value>> {
+    let tenant = ctx.require_tenant(Permission::RoutersRead)?;
+    let mut tx = db::begin_scoped(&state.pool, &ctx.tenant_scope(tenant)).await?;
+    let row = load(&mut tx, tenant.tenant_id, id).await?;
+    tx.commit().await?;
+    let text = crate::router_config::render(&crate::router_config::Preview {
+        tenant: tenant.tenant_id,
+        router: id,
+        router_name: &row.name,
+        radius_address: q.radius_address.trim(),
+    });
+    Ok(Json(json!({
+        "nas_identifier": crate::router_config::nas_identifier(tenant.tenant_id, id),
+        "preview_only": true,
+        "text": text,
+    })))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DisconnectTarget {
+    pub host: String,
+    #[serde(default)]
+    pub port: Option<u16>,
+    /// The shared secret the router uses for disconnect messages. Sealed on save; never shown again.
+    pub secret: String,
+}
+
+/// Where instant-disconnect messages for this router go. The secret is sealed like a router login.
+pub async fn put_disconnect_target(
+    State(state): State<AppState>,
+    meta: ClientMeta,
+    ctx: AuthContext,
+    Path(id): Path<Uuid>,
+    Json(request): Json<DisconnectTarget>,
+) -> ApiResult<Json<serde_json::Value>> {
+    let tenant = ctx.require_tenant(Permission::RoutersManage)?;
+    require_credential_mfa(&ctx)?;
+    let ip: Ipv4Addr = request
+        .host
+        .trim()
+        .parse()
+        .map_err(|_| ApiError::BadRequest("host must be an IPv4 address".into()))?;
+    if ip.is_unspecified() || ip.is_multicast() || ip.is_broadcast() || ip.is_link_local() {
+        return Err(ApiError::BadRequest("that address cannot be used".into()));
+    }
+    let port = request.port.unwrap_or(3799);
+    if port == 0 || request.secret.len() < 16 || request.secret.len() > 128 {
+        return Err(ApiError::BadRequest(
+            "port 1-65535 and a secret of 16 to 128 characters are required".into(),
+        ));
+    }
+    let mut tx = db::begin_scoped(&state.pool, &ctx.tenant_scope(tenant)).await?;
+    for permission in [Permission::RoutersManage, Permission::RoutersCredentials] {
+        auth::revalidate_tenant_mutation(&mut tx, &ctx, tenant.tenant_id, permission, true).await?;
+    }
+    load(&mut tx, tenant.tenant_id, id).await?;
+    secrets_store::put(
+        &mut tx,
+        &state.config.keyring,
+        tenant.tenant_id,
+        &crate::radius_disconnect::secret_name(id),
+        request.secret.as_bytes(),
+    )
+    .await?;
+    sqlx::query(
+        "INSERT INTO isp.router_coa (tenant_id, router_id, host, port, enabled) VALUES ($1,$2,$3,$4,true) \
+         ON CONFLICT (tenant_id, router_id) DO UPDATE SET host = EXCLUDED.host, port = EXCLUDED.port, \
+             enabled = true, updated_at = now()",
+    )
+    .bind(tenant.tenant_id)
+    .bind(id)
+    .bind(ip.to_string())
+    .bind(i32::from(port))
+    .execute(&mut *tx)
+    .await?;
+    audit::record(
+        &mut tx,
+        &AuditEvent::new("routers.disconnect_target.set", Outcome::Success)
+            .tenant(tenant.tenant_id)
+            .actor(ctx.user_id)
+            .target("router", id)
+            .ip(meta.ip.as_deref()),
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(Json(json!({ "saved": true, "port": port })))
+}

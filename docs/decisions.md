@@ -27,12 +27,23 @@ Status: implementation baseline through Phase 1B (platform foundation), not a pr
 - **Secrets.** AES-256-GCM, associated data binds tenant and name (and key version for data keys). Master keys come from `ISP_MASTER_KEYS` (KMS later). Values are write-only over HTTP.
 - **Dependency audit.** Two RustSec advisories are ignored because the crates (sqlx's optional MySQL/SQLite drivers) are in the lockfile but never compiled; CI fails if they enter the build graph.
 
-## Known limitations (Phase 1B)
+## Known limitations
 
-- TOTP codes are not yet protected against replay within their 90-second window (store the last used time step per user).
-- No password reset, invitation emails or recovery codes yet; the platform admin resets access.
-- Login rate limiting is per account (lockout); there is no per-IP limiter yet.
-- The client IP is the TCP peer address; behind a reverse proxy, trusted `X-Forwarded-For` handling must be added.
-- The outbox relay is a library with tests; no background relay runs until the first real consumer exists.
-- Master keys live in environment variables; production should load them from a KMS or secrets manager.
-- Custom roles, consent-based support sessions into an ISP, and session listing for users come in later increments.
+Reviewed against the code at schema version 46. "Open" means still true; "Changed" means the old
+text was out of date.
+
+- **Changed:** invitations now exist (see `phase-1c-invitations.md`); ISP owners and platform staff
+  are invited by link, not by an admin typing a password.
+- **Changed:** the client IP is read from a trusted proxy header when trusted proxies are configured
+  (`phase-1c-proxy-performance.md`). The platform health page flags a deployment with none set.
+- **Open:** a self-service password reset and recovery codes were not found in the code; access is
+  recovered by the platform staff. Confirm before promising customers otherwise.
+- **Open:** TOTP replay inside the code's validity window was not found to be blocked. Treat it as
+  open until a test proves otherwise.
+- **Partly open:** the per-IP limiter exists for voucher redemption (and RADIUS device attempts), not
+  for staff sign-in, which is limited per account only.
+- **Open:** master keys live in environment variables; production should load them from a secrets
+  manager. The credential sealer is design-only.
+- **Open:** custom roles and listing a user's own sessions come later.
+- **Open:** nothing has run on real hardware. Router writes (hotspot provisioning, WireGuard peers,
+  firewall isolation) are not enabled; see `radius-integration.md` and `pilot-readiness.md`.

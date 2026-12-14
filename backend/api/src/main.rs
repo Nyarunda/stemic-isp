@@ -99,6 +99,22 @@ async fn main() -> Result<(), Box<dyn Error>> {
             }
         }
     });
+    // Instant disconnects stay off unless the operator turns the worker on.
+    let disconnect_state = state.clone();
+    let disconnect_worker = if std::env::var("RADIUS_DISCONNECT_WORKER").as_deref() == Ok("1") {
+        Some(tokio::spawn(async move {
+            let mut tick = tokio::time::interval(Duration::from_secs(5));
+            tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            loop {
+                tick.tick().await;
+                if let Err(error) = isp_api::radius_disconnect::run_pass(&disconnect_state).await {
+                    tracing::warn!(%error, "disconnect pass failed");
+                }
+            }
+        }))
+    } else {
+        None
+    };
     // Expire unredeemed vouchers whose batch has run out; one bounded pass every ten minutes.
     let voucher_state = state.clone();
     let voucher_worker = tokio::spawn(async move {
@@ -129,6 +145,23 @@ async fn main() -> Result<(), Box<dyn Error>> {
             tick.tick().await;
             if let Err(error) = isp_api::ticket_escalation::run(&sla_state).await {
                 tracing::warn!(%error, "ticket escalation pass failed");
+            }
+        }
+    });
+    // Network incidents from router health data already stored: read-only, no
+    // router contact; a bounded pass every minute.
+    let incident_state = state.clone();
+    let incident_worker = tokio::spawn(async move {
+        let period = Duration::from_secs(60);
+        let mut tick = tokio::time::interval_at(
+            tokio::time::Instant::now() + Duration::from_secs(45),
+            period,
+        );
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        loop {
+            tick.tick().await;
+            if let Err(error) = isp_api::network_incidents::run(&incident_state).await {
+                tracing::warn!(%error, "network incident pass failed");
             }
         }
     });
@@ -197,8 +230,14 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let _ = support_worker.await;
     sla_worker.abort();
     let _ = sla_worker.await;
+    incident_worker.abort();
+    let _ = incident_worker.await;
     sms_worker.abort();
     let _ = sms_worker.await;
+    if let Some(worker) = disconnect_worker {
+        worker.abort();
+        let _ = worker.await;
+    }
     receipt_worker.abort();
     let _ = receipt_worker.await;
     pool.close().await;

@@ -45,6 +45,7 @@ const groups = computed<{ label: string; items: NavItem[] }[]>(() => [
   {
     label: 'Business',
     items: [
+      { to: '/readiness', label: 'Go-live checklist', show: can('tenant.manage') },
       { to: '/customers', label: 'Customers', show: can('customers.read') },
       { to: '/tickets', label: 'Support tickets', show: can('tickets.read') },
       { to: '/plans', label: 'Plans and services', show: can('plans.read') },
@@ -59,7 +60,10 @@ const groups = computed<{ label: string; items: NavItem[] }[]>(() => [
   },
   {
     label: 'Network',
-    items: [{ to: '/routers', label: 'Router inventory', show: can('routers.read') }],
+    items: [
+      { to: '/routers', label: 'Router inventory', show: can('routers.read') },
+      { to: '/network/incidents', label: 'Network incidents', show: can('routers.read') },
+    ],
   },
   {
     label: 'Administration',
@@ -73,8 +77,8 @@ const groups = computed<{ label: string; items: NavItem[] }[]>(() => [
   {
     label: 'Platform',
     items: [
-      { to: '/platform/overview', label: 'Dashboard', show: canPlatform('platform.tenants.read') },
-      { to: '/platform/tenants', label: 'Customer', show: canPlatform('platform.tenants.read') },
+      { to: '/platform/overview', label: 'Platform overview', show: canPlatform('platform.tenants.read') },
+      { to: '/platform/tenants', label: 'ISP organisations', show: canPlatform('platform.tenants.read') },
       { to: '/platform/staff', label: 'Support team', show: canPlatform('platform.staff.manage') },
     ],
   },

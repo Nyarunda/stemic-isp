@@ -14,6 +14,9 @@ const loading = ref(false)
 const busy = ref(false)
 const error = ref('')
 const added = ref<Customer | null>(null)
+// A network login shown once after staff issue it.
+const login = ref<{ name: string; username: string; password: string } | null>(null)
+const loginAsk = ref<Customer | null>(null)
 const pending = ref<{ row: Customer; name: keyof typeof actions } | null>(null)
 const search = ref('')
 const status = ref('')
@@ -106,6 +109,7 @@ function rowActions(row: Customer): Action[] {
   if (canBilling.value) list.push({ key: 'billing', label: 'Billing' })
   if (canManage.value && row.status !== 'closed') {
     list.push({ key: 'edit', label: 'Edit' })
+    list.push({ key: 'network-login', label: 'Network login' })
     list.push(row.status === 'active' ? { key: 'suspend', label: 'Suspend' } : { key: 'reactivate', label: 'Reactivate' })
     list.push({ key: 'close', label: 'Close', destructive: true })
   } else if (canManage.value && !row.erased_at) list.push({ key: 'erase', label: 'Erase details', destructive: true })
@@ -118,7 +122,27 @@ function rowAction(row: Customer, key: string) {
   else if (key === 'new-ticket') void router.push({ path: '/tickets', query: { customer_id: row.id, create: '1' } })
   else if (key === 'billing') void router.push(`/customers/${row.id}/billing`)
   else if (key === 'edit') openForm('edit', row)
+  else if (key === 'network-login') { error.value = ''; loginAsk.value = row }
   else if (key in actions) { error.value = ''; pending.value = { row, name: key } }
+}
+
+async function issueLogin() {
+  const row = loginAsk.value
+  if (!row || busy.value) return
+  const tenantId = session.me?.active_tenant?.id
+  busy.value = true
+  error.value = ''
+  try {
+    const r = await api<{ username: string; password: string }>('POST', `/customers/${row.id}/access-secret`, {})
+    if (session.me?.active_tenant?.id === tenantId) {
+      login.value = { name: row.name, username: r.username, password: r.password }
+      loginAsk.value = null
+    }
+  } catch (e) {
+    if (session.me?.active_tenant?.id === tenantId) error.value = e instanceof Error ? e.message : String(e)
+  } finally {
+    busy.value = false
+  }
 }
 
 async function confirmAction() {
@@ -182,6 +206,22 @@ onUnmounted(() => { generation++; clearTimeout(timer) })
         <button class="btn" :class="{ 'btn-destructive': actions[pending.name]!.destructive }" type="button" :disabled="busy" @click="confirmAction">{{ busy ? 'Working…' : actions[pending.name]!.button }}</button>
         <button class="btn btn-outline" type="button" :disabled="busy" @click="pending = null">Cancel</button>
       </div>
+    </AppDialog>
+
+    <AppDialog v-if="loginAsk" title="Network login" :busy="busy" @close="loginAsk = null">
+      <p v-if="error" class="error-text" role="alert">{{ error }}</p>
+      <p>Make a new network password for <strong>{{ loginAsk.name }}</strong>? Any earlier password stops working. It is shown once.</p>
+      <div class="dialog-actions">
+        <button class="btn" type="button" :disabled="busy" @click="issueLogin">{{ busy ? 'Working…' : 'Make password' }}</button>
+        <button class="btn btn-outline" type="button" :disabled="busy" @click="loginAsk = null">Cancel</button>
+      </div>
+    </AppDialog>
+
+    <AppDialog v-if="login" title="Network login" @close="login = null">
+      <p>For <strong>{{ login.name }}</strong>. Write it down now; it is not shown again.</p>
+      <p>User name: <strong class="mono">{{ login.username }}</strong></p>
+      <p>Password: <strong class="mono">{{ login.password }}</strong></p>
+      <div class="dialog-actions"><button class="btn" type="button" @click="login = null">Done</button></div>
     </AppDialog>
 
     <AppDialog v-if="added" title="Customer added" @close="added = null">

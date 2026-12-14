@@ -19,6 +19,9 @@ const voucherPhone = ref('')
 const redeemed = ref<{ plan_name: string; duration_minutes: number } | null>(null)
 interface StkView { id: string; order_id: string; state: string; amount_minor: number; phone_hint: string }
 const stk = ref<StkView | null>(null)
+const accessCode = ref('')
+const codeBusy = ref(false)
+const codeError = ref('')
 let payKey = newKey()
 const checking = ref(false)
 const polling = ref(false)
@@ -128,6 +131,24 @@ async function buy() {
   }
 }
 
+// The code that connects a paid pass to the WiFi. Asking again gives a new one
+// and the old one stops working, until the pass is first used.
+async function showCode() {
+  if (!order.value || codeBusy.value) return
+  codeBusy.value = true
+  codeError.value = ''
+  try {
+    const r = await api<{ code: string }>('POST', `/public/portal/${encodeURIComponent(slug.value)}/orders/${order.value.id}/access-code`)
+    accessCode.value = r.code
+  } catch (e) {
+    codeError.value = e instanceof ApiError && e.status === 409
+      ? 'This pass is already in use, or too many new codes were made. Ask the ISP for help.'
+      : 'Could not show your code. Please try again.'
+  } finally {
+    codeBusy.value = false
+  }
+}
+
 async function redeemVoucher() {
   if (busy.value) return
   busy.value = true
@@ -170,7 +191,10 @@ onUnmounted(() => { disposed = true; stopPolling() })
       </section>
       <section v-else-if="order?.status === 'paid'" class="card done" role="status">
         <h2>Payment received</h2>
-        <p>Your {{ formatDuration(order.duration_minutes) }} pass is recorded. Keep this page open while we connect you.</p>
+        <p>Your {{ formatDuration(order.duration_minutes) }} pass is recorded.</p>
+        <p v-if="accessCode" class="code" role="status">Your code: <strong>{{ accessCode }}</strong><br />Use it as the user name and the password on the WiFi login page. Keep it private.</p>
+        <button v-else type="button" :disabled="codeBusy" @click="showCode">{{ codeBusy ? 'Please wait…' : 'Show my WiFi code' }}</button>
+        <p v-if="codeError" class="msg" role="alert">{{ codeError }}</p>
       </section>
       <template v-else>
         <p v-if="!page.plans.length" class="msg">No passes are on sale right now.</p>
@@ -213,6 +237,8 @@ onUnmounted(() => { disposed = true; stopPolling() })
 </template>
 
 <style scoped>
+.code { font-size: 1.05rem; word-break: break-all; }
+.code strong { letter-spacing: 0.06em; }
 .portal { min-height: 100vh; background: var(--bg); color: var(--text); padding: 20px 16px 40px; max-width: 480px; margin: 0 auto; font-size: 16px; }
 header h1 { font-size: 26px; margin: 8px 0 4px; }
 .muted { color: var(--muted); }
