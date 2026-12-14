@@ -46,6 +46,7 @@ router.beforeEach(async (to) => {
   // The hotspot portal is for people on an ISP's WiFi: no sign-in, no session.
   if (to.path.startsWith('/portal/') || to.path.startsWith('/support/')) return true
   if (!session.loaded) await loadSession()
+  if (session.unavailable) return true
   const me = session.me
   if (to.path === '/invite') return true
   if (to.meta.public) return me ? (nextStep(me) ?? '/') : true

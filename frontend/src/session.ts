@@ -3,15 +3,21 @@ import { api, ApiError, type Me } from './api'
 
 // Client-side view of the session, for navigation only. Every permission is
 // enforced again by the API; hiding a menu item is not security.
-export const session = reactive<{ me: Me | null; loaded: boolean }>({ me: null, loaded: false })
+export const session = reactive<{ me: Me | null; loaded: boolean; unavailable: boolean }>({ me: null, loaded: false, unavailable: false })
 
 export async function loadSession(): Promise<Me | null> {
   try {
     session.me = await api<Me>('GET', '/auth/me')
   } catch (error) {
-    if (!(error instanceof ApiError) || error.status !== 401) throw error
-    session.me = null
+    if (error instanceof ApiError && error.status === 401) {
+      session.me = null
+    } else {
+      // The server is down, restarting or failing: show one generic page, never a blank screen.
+      session.unavailable = true
+      return null
+    }
   }
+  session.unavailable = false
   session.loaded = true
   return session.me
 }
