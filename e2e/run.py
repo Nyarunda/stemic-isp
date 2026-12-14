@@ -353,7 +353,10 @@ def browser_tests(playwright, state):
                 page.click(".pay")
             order_id = created.value.json()["id"]
             # No Safaricom in this run: the prompt stays pending until the order is marked paid.
-            page.wait_for_selector("text=Waiting for your M-Pesa prompt", timeout=15000)
+            try:
+                page.wait_for_selector("text=Waiting for your M-Pesa prompt", timeout=15000)
+            except Exception:  # noqa: BLE001 - say what the page showed instead of only timing out
+                raise RuntimeError("no waiting message; page said: " + visible_text(page)[-600:].replace("\n", " | "))
             Client().ok("POST", f"/api/public/portal/{a['slug']}/orders/{order_id}/mock-pay")
             page.wait_for_selector(".done", timeout=20000)
             expect("Payment received" in visible_text(page), "no payment confirmation")
