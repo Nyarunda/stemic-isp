@@ -1,16 +1,20 @@
 <script setup lang="ts">
 import AppDialog from '../components/AppDialog.vue'
+import RowActions, { type Action } from '../components/RowActions.vue'
+import { useRouter } from 'vue-router'
 import { notify } from '../ui'
 import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { api, formatTime, type Customer } from '../api'
 import { can, session } from '../session'
 
+const router = useRouter()
 const rows = ref<Customer[]>([])
 const next = ref<string | null>(null)
 const loading = ref(false)
 const busy = ref(false)
 const error = ref('')
-const notice = ref('')
+const added = ref<Customer | null>(null)
+const pending = ref<{ row: Customer; name: keyof typeof actions } | null>(null)
 const search = ref('')
 const status = ref('')
 const mode = ref<'create' | 'edit' | null>(null)
@@ -70,18 +74,15 @@ async function save() {
   const tenantId = session.me?.active_tenant?.id
   busy.value = true
   error.value = ''
-  notice.value = ''
   try {
     const details = { name: form.name, phone: form.phone, email: form.email || null, site: form.site, notes: form.notes }
     if (mode.value === 'create') {
-      const created = await api<Customer>('POST', '/customers', details)
-      notice.value = `Customer added. Account number ${created.account_number}.`
+      added.value = await api<Customer>('POST', '/customers', details)
     } else if (selected.value) {
       await api<Customer>('PATCH', '/customers/' + selected.value.id, { revision: selected.value.revision, details })
-      notice.value = 'Customer saved.'
     }
     if (session.me?.active_tenant?.id !== tenantId) return
-    notify('success','saved')
+    notify('success', mode.value === 'create' ? 'created' : 'saved')
     clearForm()
     await load()
   } catch (e) {
@@ -91,33 +92,47 @@ async function save() {
   }
 }
 
-const actions: Record<string, { path: string; confirm?: string; done: string }> = {
-  suspend: { path: 'suspend', done: 'Customer suspended.' },
-  reactivate: { path: 'reactivate', done: 'Customer reactivated.' },
-  close: {
-    path: 'close',
-    confirm: 'Close this customer? Closing is final. The account number is kept and never reused.',
-    done: 'Customer closed.',
-  },
-  erase: {
-    path: 'erase',
-    confirm: 'Erase personal details? Name, phone, email, location and notes are blanked and cannot be recovered. The account number stays.',
-    done: 'Personal details erased.',
-  },
+const actions: Record<string, { path: string; title: string; confirm: string; button: string; destructive?: boolean }> = {
+  suspend: { path: 'suspend', title: 'Suspend customer', confirm: 'Service is paused until you reactivate this customer.', button: 'Suspend' },
+  reactivate: { path: 'reactivate', title: 'Reactivate customer', confirm: 'This customer returns to active.', button: 'Reactivate' },
+  close: { path: 'close', title: 'Close customer', confirm: 'Closing is final. The account number is kept and never reused.', button: 'Close customer', destructive: true },
+  erase: { path: 'erase', title: 'Erase personal details', confirm: 'Name, phone, email, location and notes are blanked and cannot be recovered. The account number stays.', button: 'Erase details', destructive: true },
 }
 
-async function act(row: Customer, name: keyof typeof actions) {
-  const action = actions[name]!
-  if (busy.value || (action.confirm && !window.confirm(action.confirm))) return
+function rowActions(row: Customer): Action[] {
+  const list: Action[] = []
+  if (can('tickets.read')) list.push({ key: 'tickets', label: 'Tickets' })
+  if (can('tickets.manage') && row.status !== 'closed') list.push({ key: 'new-ticket', label: 'New ticket' })
+  if (canBilling.value) list.push({ key: 'billing', label: 'Billing' })
+  if (canManage.value && row.status !== 'closed') {
+    list.push({ key: 'edit', label: 'Edit' })
+    list.push(row.status === 'active' ? { key: 'suspend', label: 'Suspend' } : { key: 'reactivate', label: 'Reactivate' })
+    list.push({ key: 'close', label: 'Close', destructive: true })
+  } else if (canManage.value && !row.erased_at) list.push({ key: 'erase', label: 'Erase details', destructive: true })
+  return list
+}
+
+function rowAction(row: Customer, key: string) {
+  if (busy.value) return
+  if (key === 'tickets') void router.push({ path: '/tickets', query: { customer_id: row.id } })
+  else if (key === 'new-ticket') void router.push({ path: '/tickets', query: { customer_id: row.id, create: '1' } })
+  else if (key === 'billing') void router.push(`/customers/${row.id}/billing`)
+  else if (key === 'edit') openForm('edit', row)
+  else if (key in actions) { error.value = ''; pending.value = { row, name: key } }
+}
+
+async function confirmAction() {
+  const item = pending.value
+  if (!item || busy.value) return
+  const action = actions[item.name]!
   const tenantId = session.me?.active_tenant?.id
   busy.value = true
   error.value = ''
-  notice.value = ''
   try {
-    await api<Customer>('POST', `/customers/${row.id}/${action.path}`, { revision: row.revision })
+    await api<Customer>('POST', `/customers/${item.row.id}/${action.path}`, { revision: item.row.revision })
     if (session.me?.active_tenant?.id === tenantId) {
-      notify('success','updated')
-      notice.value = action.done
+      notify('success', 'updated')
+      pending.value = null
       await load()
     }
   } catch (e) {
@@ -129,7 +144,7 @@ async function act(row: Customer, name: keyof typeof actions) {
 
 onMounted(() => load())
 watch([search, status], reloadSoon)
-watch(() => session.me?.active_tenant?.id, () => { clearForm(); notice.value = ''; void load() })
+watch(() => session.me?.active_tenant?.id, () => { clearForm(); pending.value = null; added.value = null; void load() })
 onUnmounted(() => { generation++; clearTimeout(timer) })
 </script>
 
@@ -142,24 +157,38 @@ onUnmounted(() => { generation++; clearTimeout(timer) })
       </div>
       <button v-if="canManage" class="btn" type="button" :disabled="busy" @click="openForm('create')">Add customer</button>
     </div>
-    <p v-if="notice" class="notice" role="status">{{ notice }}</p>
-    <p v-if="error" class="error-text" role="alert">{{ error }}</p>
+    <p v-if="error && !mode && !pending" class="error-text" role="alert">{{ error }}</p>
 
     <AppDialog v-if="mode" :title="mode === 'create' ? 'Add customer' : 'Edit customer'" :busy="busy" @close="clearForm">
-    <form class="card" @submit.prevent="save">
-      <p v-if="error" class="error-text" role="alert">{{ error }}</p>
-      <div class="card-content form-grid">
+      <form class="dialog-form" :aria-label="mode === 'create' ? 'Add customer' : 'Edit customer'" @submit.prevent="save">
+        <p v-if="error" class="error-text" role="alert">{{ error }}</p>
         <div class="field"><label for="c-name">Name</label><input id="c-name" v-model="form.name" class="input" maxlength="120" required /></div>
         <div class="field"><label for="c-phone">Mobile number</label><input id="c-phone" v-model="form.phone" class="input" type="tel" inputmode="tel" placeholder="0712 345 678" required /></div>
         <div class="field"><label for="c-email">Email (optional)</label><input id="c-email" v-model="form.email" class="input" type="email" maxlength="254" /></div>
         <div class="field"><label for="c-site">Location</label><input id="c-site" v-model="form.site" class="input" maxlength="200" /></div>
-        <div class="field"><label for="c-notes">Notes (staff only)</label><textarea id="c-notes" v-model="form.notes" class="input" maxlength="1000" rows="3" /></div>
-        <div class="actions">
+        <div class="field span-2"><label for="c-notes">Notes (staff only)</label><textarea id="c-notes" v-model="form.notes" class="input" maxlength="1000" rows="3" /></div>
+        <div class="dialog-actions">
           <button class="btn" type="submit" :disabled="busy">{{ busy ? 'Saving…' : 'Save' }}</button>
           <button class="btn btn-outline" type="button" :disabled="busy" @click="clearForm">Cancel</button>
         </div>
+      </form>
+    </AppDialog>
+
+    <AppDialog v-if="pending" :title="actions[pending.name]!.title" :busy="busy" @close="pending = null">
+      <p v-if="error" class="error-text" role="alert">{{ error }}</p>
+      <p><strong>{{ pending.row.name }}</strong> · <span class="mono">{{ pending.row.account_number }}</span></p>
+      <p>{{ actions[pending.name]!.confirm }}</p>
+      <div class="dialog-actions">
+        <button class="btn" :class="{ 'btn-destructive': actions[pending.name]!.destructive }" type="button" :disabled="busy" @click="confirmAction">{{ busy ? 'Working…' : actions[pending.name]!.button }}</button>
+        <button class="btn btn-outline" type="button" :disabled="busy" @click="pending = null">Cancel</button>
       </div>
-    </form>
+    </AppDialog>
+
+    <AppDialog v-if="added" title="Customer added" @close="added = null">
+      <p>Account number for <strong>{{ added.name }}</strong>:</p>
+      <p class="account mono">{{ added.account_number }}</p>
+      <p class="muted">Customers use this number when paying by M-Pesa.</p>
+      <div class="dialog-actions"><button class="btn" type="button" @click="added = null">Done</button></div>
     </AppDialog>
 
     <div class="card card-flush">
@@ -185,20 +214,7 @@ onUnmounted(() => { generation++; clearTimeout(timer) })
               <td class="mono">{{ row.phone ?? '—' }}</td>
               <td><span class="badge badge-outline">{{ row.erased_at ? 'Erased' : row.status }}</span></td>
               <td>{{ formatTime(row.updated_at) }}</td>
-              <td v-if="canManage || canBilling || can('tickets.read')">
-                <div class="actions">
-                  <RouterLink v-if="can('tickets.read')" class="btn btn-outline btn-sm" :to="{ path: '/tickets', query: { customer_id: row.id } }">Tickets</RouterLink>
-                  <RouterLink v-if="can('tickets.manage') && row.status !== 'closed'" class="btn btn-outline btn-sm" :to="{ path: '/tickets', query: { customer_id: row.id, create: '1' } }">New ticket</RouterLink>
-                  <RouterLink v-if="canBilling" class="btn btn-outline btn-sm" :to="`/customers/${row.id}/billing`">Billing</RouterLink>
-                  <template v-if="canManage && row.status !== 'closed'">
-                    <button class="btn btn-outline btn-sm" type="button" :disabled="busy" @click="openForm('edit', row)">Edit</button>
-                    <button v-if="row.status === 'active'" class="btn btn-outline btn-sm" type="button" :disabled="busy" @click="act(row, 'suspend')">Suspend</button>
-                    <button v-else class="btn btn-outline btn-sm" type="button" :disabled="busy" @click="act(row, 'reactivate')">Reactivate</button>
-                    <button class="btn btn-outline btn-sm" type="button" :disabled="busy" @click="act(row, 'close')">Close</button>
-                  </template>
-                  <button v-else-if="canManage && !row.erased_at" class="btn btn-outline btn-sm" type="button" :disabled="busy" @click="act(row, 'erase')">Erase details</button>
-                </div>
-              </td>
+              <td v-if="canManage || canBilling || can('tickets.read')"><RowActions :actions="rowActions(row)" :label="'Actions for ' + row.name" :disabled="busy" @select="rowAction(row, $event)" /></td>
             </tr>
           </tbody>
         </table>
@@ -212,6 +228,7 @@ onUnmounted(() => { generation++; clearTimeout(timer) })
 </template>
 
 <style scoped>
+.account { font-size: 22px; line-height: 30px; margin: 0; }
 .actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 .stack { display: flex; flex-direction: column; gap: 10px; }
 </style>
