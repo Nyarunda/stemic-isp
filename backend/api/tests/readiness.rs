@@ -31,6 +31,11 @@ async fn the_checklist_follows_the_setup_and_never_unblocks_live_money_or_router
 
     let before = app.get("/api/readiness", &owner).await;
     assert_eq!(before.status, StatusCode::OK, "{:?}", before.body);
+    assert_eq!(status(&before.body, "owner"), "ready");
+    assert_eq!(status(&before.body, "staff"), "attention");
+    assert_eq!(status(&before.body, "test_payment"), "attention");
+    assert_eq!(status(&before.body, "channel"), "attention");
+    assert_eq!(before.body["stage"], "setup");
     assert_eq!(status(&before.body, "plans"), "attention");
     assert_eq!(status(&before.body, "routers"), "attention");
     assert_eq!(status(&before.body, "mpesa_sandbox"), "attention");
@@ -61,8 +66,26 @@ async fn the_checklist_follows_the_setup_and_never_unblocks_live_money_or_router
     assert_eq!(made.status, StatusCode::CREATED, "{:?}", made.body);
     let after = app.get("/api/readiness", &owner).await;
     assert_eq!(status(&after.body, "plans"), "ready");
+    // An enabled portal with no pass on offer is still not ready; once a hotspot pass exists it is.
+    assert_eq!(status(&after.body, "channel"), "attention");
+    let portal = app
+        .call(
+            Method::PUT,
+            "/api/portal-settings",
+            Some(&owner),
+            Some(
+                json!({"display_name": "Oxy", "theme": "dark", "accent_color": "#0f766e",
+                "care_phone": "", "notice": "", "enabled": true}),
+            ),
+        )
+        .await;
+    assert_eq!(portal.status, StatusCode::OK, "{:?}", portal.body);
+    let after = app.get("/api/readiness", &owner).await;
+    assert_eq!(status(&after.body, "channel"), "ready");
     assert!(after.body["attention"].as_i64().unwrap() < before.body["attention"].as_i64().unwrap());
     assert_eq!(status(&after.body, "mpesa_live"), "blocked");
+    // Everything is never "ready" while a test payment, routers and checks are missing.
+    assert_eq!(after.body["stage"], "setup");
     let theirs = app.get("/api/readiness", &other).await;
     assert_eq!(status(&theirs.body, "plans"), "attention");
 

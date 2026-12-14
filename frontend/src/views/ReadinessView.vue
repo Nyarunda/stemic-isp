@@ -4,7 +4,7 @@ import { api } from '../api'
 import { session } from '../session'
 
 interface Item { key: string; group: string; label: string; status: 'ready' | 'attention' | 'blocked'; note: string; link: string }
-interface Readiness { items: Item[]; attention: number; blocked: number; summary: string }
+interface Readiness { items: Item[]; attention: number; blocked: number; summary: string; stage: string; note: string }
 
 const data = ref<Readiness | null>(null)
 const loading = ref(true)
@@ -56,6 +56,7 @@ watch(() => session.me?.active_tenant?.id, () => { data.value = null; void load(
     </div>
     <p v-if="error" class="error-text" role="alert">{{ error }}</p>
     <p v-if="data" class="notice" role="status">{{ data.summary }} <template v-if="data.attention">{{ data.attention }} to fix.</template></p>
+    <p v-if="data" class="muted">{{ data.note }}</p>
     <div v-for="group in groups" :key="group.name" class="card">
       <h2>{{ group.name }}</h2>
       <div class="table-wrap">
