@@ -235,8 +235,7 @@ async fn tenant_isolation_and_privilege_escalation() {
     assert_eq!(relink.status, StatusCode::CREATED, "{:?}", relink.body);
     let relink_tenant = relink.body["invitation"]["tenant_id"].as_str().unwrap();
     let relink_view = app.get("/api/platform/tenants", &platform).await;
-    assert!(relink_view
-        .body
+    assert!(relink_view.body["items"]
         .as_array()
         .unwrap()
         .iter()
@@ -851,4 +850,86 @@ async fn concurrent_reuse_of_one_totp_code_succeeds_once() {
         "a TOTP code must be accepted once: {:?} / {:?}",
         a.body, b.body
     );
+}
+
+#[tokio::test]
+async fn tenant_list_pages_searches_and_filters() {
+    let Some(app) = setup().await else { return };
+    let platform = app.platform_session().await;
+    let (first, _) = app.create_isp(&platform).await;
+    let (second, _) = app.create_isp(&platform).await;
+    let (third, _) = app.create_isp(&platform).await;
+    let ours = [first.to_string(), second.to_string(), third.to_string()];
+
+    // Other tests create organisations at the same time, so walk the whole
+    // list two rows at a time instead of assuming ours are the newest.
+    let mut seen: Vec<(String, String)> = Vec::new();
+    let mut cursor: Option<String> = None;
+    let mut slug_of_second = String::new();
+    loop {
+        let path = match &cursor {
+            Some(c) => format!("/api/platform/tenants?limit=2&cursor={c}"),
+            None => "/api/platform/tenants?limit=2".to_string(),
+        };
+        let page = app.get(&path, &platform).await;
+        assert_eq!(page.status, StatusCode::OK, "{:?}", page.body);
+        let items = page.body["items"].as_array().unwrap();
+        assert!(items.len() <= 2);
+        for row in items {
+            let id = row["id"].as_str().unwrap().to_string();
+            if id == second.to_string() {
+                slug_of_second = row["slug"].as_str().unwrap().to_string();
+            }
+            seen.push((row["created_at"].as_str().unwrap().to_string(), id));
+        }
+        assert!(page.body["total"].as_i64().unwrap() >= 3);
+        match page.body["next_cursor"].as_str() {
+            Some(c) => cursor = Some(c.to_string()),
+            None => break,
+        }
+    }
+    // Never a repeat, always newest first, and all of ours appear.
+    let mut ids: Vec<&String> = seen.iter().map(|r| &r.1).collect();
+    let count = ids.len();
+    ids.sort();
+    ids.dedup();
+    assert_eq!(ids.len(), count, "a row appeared on two pages");
+    assert!(
+        seen.windows(2).all(|w| w[0].0 >= w[1].0),
+        "not newest first"
+    );
+    for id in &ours {
+        assert!(
+            seen.iter().any(|r| &r.1 == id),
+            "{id} missing from the pages"
+        );
+    }
+
+    // Search finds by slug (and treats wildcards as plain characters).
+    assert!(!slug_of_second.is_empty());
+    let found = app
+        .get(
+            &format!("/api/platform/tenants?q={slug_of_second}"),
+            &platform,
+        )
+        .await;
+    assert_eq!(found.body["total"], 1, "{:?}", found.body);
+    let wildcard = app.get("/api/platform/tenants?q=%25", &platform).await;
+    assert_eq!(wildcard.body["total"], 0, "{:?}", wildcard.body);
+
+    // Bad input is refused, not guessed.
+    for bad in [
+        "/api/platform/tenants?status=nope",
+        "/api/platform/tenants?cursor=garbage",
+    ] {
+        assert_eq!(
+            app.get(bad, &platform).await.status,
+            StatusCode::BAD_REQUEST,
+            "{bad}"
+        );
+    }
+    let clamped = app
+        .get("/api/platform/tenants?limit=100000", &platform)
+        .await;
+    assert!(clamped.body["items"].as_array().unwrap().len() <= 100);
 }
