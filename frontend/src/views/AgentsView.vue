@@ -363,7 +363,7 @@ onMounted(load)
 
 <style scoped>
 .actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
-.stack { display: flex; flex-direction: column; gap: 16px; }
+.stack { display: flex; flex-direction: column; gap: 10px; }
 .stack > * { flex-shrink: 0; }
 .codes { columns: 2 220px; list-style: none; padding: 0; margin: 12px 0 0; font-family: ui-monospace, monospace; }
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }

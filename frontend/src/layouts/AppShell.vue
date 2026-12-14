@@ -189,7 +189,7 @@ async function signOut() {
   background: color-mix(in srgb, var(--background) 50%, transparent); backdrop-filter: blur(8px);
 }
 .spacer { flex: 1; }
-.content { padding: 24px; max-width: 1200px; width: 100%; margin: 0 auto; }
+.content { padding: 16px 20px; max-width: 1200px; width: 100%; margin: 0 auto; }
 @media (max-width: 800px) {
   .shell { flex-direction: column; }
   .sidebar { width: 100%; height: auto; position: static; }
