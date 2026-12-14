@@ -330,3 +330,136 @@ async fn unredeemed_wrong_or_foreign_codes_and_bad_requests_are_all_refused_alik
     assert_eq!(s, StatusCode::OK);
     let _ = PASSWORD;
 }
+
+async fn paid_order(app: &TestApp, slug: &str, plan: Uuid, phone: &str) -> String {
+    let base = format!("/api/public/portal/{slug}");
+    let created = app
+        .call(
+            Method::POST,
+            &format!("{base}/orders"),
+            None,
+            Some(
+                json!({"plan_id": plan, "phone": phone, "idempotency_key": unique("radius-order")}),
+            ),
+        )
+        .await;
+    assert_eq!(created.status, StatusCode::CREATED, "{:?}", created.body);
+    let id = created.body["id"].as_str().unwrap().to_string();
+    let paid = app
+        .call(
+            Method::POST,
+            &format!("{base}/orders/{id}/mock-pay"),
+            None,
+            None,
+        )
+        .await;
+    assert_eq!(paid.status, StatusCode::OK, "{:?}", paid.body);
+    id
+}
+
+#[tokio::test]
+async fn a_paid_portal_order_gets_a_code_that_logs_in_with_the_plan_speeds() {
+    let Some(app) = common::setup().await else {
+        return;
+    };
+    let (isp, slug, plan, _) = setup_isp(&app).await;
+    let (other, other_slug, ..) = setup_isp(&app).await;
+    let base = format!("/api/public/portal/{slug}");
+
+    // Unpaid: no code.
+    let pending = app
+        .call(
+            Method::POST,
+            &format!("{base}/orders"),
+            None,
+            Some(json!({"plan_id": plan, "phone": "0712 555 001", "idempotency_key": unique("radius-order")})),
+        )
+        .await;
+    let pending_id = pending.body["id"].as_str().unwrap().to_string();
+    let none = app
+        .call(
+            Method::POST,
+            &format!("{base}/orders/{pending_id}/access-code"),
+            None,
+            None,
+        )
+        .await;
+    assert_eq!(none.status, StatusCode::NOT_FOUND);
+
+    let order = paid_order(&app, &slug, plan, "0712 555 002").await;
+    // Another ISP's portal cannot hand out this order's code.
+    let foreign = app
+        .call(
+            Method::POST,
+            &format!("/api/public/portal/{other_slug}/orders/{order}/access-code"),
+            None,
+            None,
+        )
+        .await;
+    assert_eq!(foreign.status, StatusCode::NOT_FOUND);
+
+    let first = app
+        .call(
+            Method::POST,
+            &format!("{base}/orders/{order}/access-code"),
+            None,
+            None,
+        )
+        .await;
+    assert_eq!(first.status, StatusCode::OK, "{:?}", first.body);
+    let code1 = first.body["code"].as_str().unwrap().to_string();
+    let second = app
+        .call(
+            Method::POST,
+            &format!("{base}/orders/{order}/access-code"),
+            None,
+            None,
+        )
+        .await;
+    let code2 = second.body["code"].as_str().unwrap().to_string();
+    assert_ne!(code1, code2);
+
+    let mac = "AA:BB:CC:00:22:44";
+    // The replaced code no longer works; the new one does, with the plan's speeds.
+    let (s, _) = ask(&app, Some(RADIUS_TOKEN), login(isp.tenant, &code1, mac)).await;
+    assert_eq!(s, StatusCode::UNAUTHORIZED);
+    let (s, body) = ask(&app, Some(RADIUS_TOKEN), login(isp.tenant, &code2, mac)).await;
+    assert_eq!(s, StatusCode::OK, "{body:?}");
+    assert_eq!(body["reply:Session-Timeout"]["value"][0], 5 * 60 - 30);
+    assert_eq!(body["reply:Mikrotik-Rate-Limit"]["value"][0], "2000k/5000k");
+    // The same code does not work for another ISP's routers.
+    let (s, _) = ask(
+        &app,
+        Some(RADIUS_TOKEN),
+        login(other.tenant, &code2, "AA:BB:CC:00:22:55"),
+    )
+    .await;
+    assert_eq!(s, StatusCode::UNAUTHORIZED);
+
+    // Once the pass is in use, its code can no longer be replaced.
+    let locked = app
+        .call(
+            Method::POST,
+            &format!("{base}/orders/{order}/access-code"),
+            None,
+            None,
+        )
+        .await;
+    assert_eq!(locked.status, StatusCode::CONFLICT);
+
+    // Before use, a lost code can be replaced a few times, then it stops.
+    let order2 = paid_order(&app, &slug, plan, "0712 555 003").await;
+    let mut last = StatusCode::OK;
+    for _ in 0..6 {
+        last = app
+            .call(
+                Method::POST,
+                &format!("{base}/orders/{order2}/access-code"),
+                None,
+                None,
+            )
+            .await
+            .status;
+    }
+    assert_eq!(last, StatusCode::CONFLICT);
+}

@@ -41,7 +41,7 @@ fn bad(message: &str) -> ApiError {
     ApiError::BadRequest(message.into())
 }
 
-fn random_code() -> String {
+pub(crate) fn random_code() -> String {
     let mut out = String::with_capacity(CODE_LEN);
     let mut byte = [0_u8; 1];
     while out.len() < CODE_LEN {
@@ -54,7 +54,7 @@ fn random_code() -> String {
     out
 }
 
-fn pretty(code: &str) -> String {
+pub(crate) fn pretty(code: &str) -> String {
     format!("{}-{}-{}", &code[0..4], &code[4..8], &code[8..12])
 }
 
@@ -78,7 +78,7 @@ pub(crate) fn hash_code(key: &[u8], tenant_id: Uuid, code: &str) -> ApiResult<Ve
 
 /// The ISP's voucher key, created on first use. Serialised per ISP so two
 /// first batches cannot create two different keys.
-async fn key_for_issue(
+pub(crate) async fn key_for_issue(
     conn: &mut PgConnection,
     state: &AppState,
     tenant_id: Uuid,

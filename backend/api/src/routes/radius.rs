@@ -119,12 +119,17 @@ pub async fn authorize(
         (Some(code), Some(key)) => {
             let hash = hash_code(&key, tenant_id, &code)?;
             let device = device_key(&key, tenant_id, &mac)?;
-            sqlx::query_as::<_, (Uuid, i32, OffsetDateTime, Option<Vec<u8>>, Option<OffsetDateTime>)>(
-                "SELECT p.id, p.duration_minutes, p.created_at, g.device_key, g.end_at \
+            // A voucher code, or the code a portal buyer was shown after paying.
+            sqlx::query_as::<_, (Uuid, i32, OffsetDateTime)>(
+                "SELECT p.id, p.duration_minutes, p.created_at \
                    FROM isp.vouchers v \
                    JOIN isp.hotspot_passes p ON p.tenant_id = v.tenant_id AND p.voucher_id = v.id \
-                   LEFT JOIN isp.hotspot_access_grants g ON g.tenant_id = p.tenant_id AND g.pass_id = p.id \
-                  WHERE v.tenant_id = $1 AND v.code_hash = $2 AND v.state = 'redeemed'",
+                  WHERE v.tenant_id = $1 AND v.code_hash = $2 AND v.state = 'redeemed' \
+                 UNION ALL \
+                 SELECT p.id, p.duration_minutes, p.created_at \
+                   FROM isp.hotspot_access_codes c \
+                   JOIN isp.hotspot_passes p ON p.tenant_id = c.tenant_id AND p.id = c.pass_id \
+                  WHERE c.tenant_id = $1 AND c.code_hash = $2",
             )
             .bind(tenant_id)
             .bind(hash)
@@ -134,7 +139,7 @@ pub async fn authorize(
         }
         _ => None,
     };
-    let Some(((pass_id, minutes, created_at, grant_device, grant_end), device)) = found else {
+    let Some(((pass_id, minutes, created_at), device)) = found else {
         record_failure(&mut tx, tenant_id, &mac).await?;
         tx.commit().await?;
         return Ok(refuse());
@@ -151,7 +156,6 @@ pub async fn authorize(
     .bind(pass_id)
     .fetch_optional(&mut *tx)
     .await?;
-    let _ = (grant_device, grant_end);
     let grant = stored.map(|(device_key, end_at)| Grant { device_key, end_at });
     let now = OffsetDateTime::now_utc();
     let verdict = radius::decide(now, created_at, i64::from(minutes), grant.as_ref(), &device);
@@ -187,12 +191,26 @@ pub async fn authorize(
             timeout_seconds
         }
     };
-    tx.commit().await?;
-    Ok((
-        StatusCode::OK,
-        Json(json!({ "reply:Session-Timeout": { "value": [timeout], "op": ":=" } })),
+    // The plan's speeds, as the router wants them: upload/download.
+    let speeds: Option<(i32, i32)> = sqlx::query_as(
+        "SELECT sp.up_kbps, sp.down_kbps FROM isp.hotspot_passes p \
+           LEFT JOIN isp.hotspot_orders o ON o.tenant_id = p.tenant_id AND o.id = p.order_id \
+           LEFT JOIN isp.vouchers v ON v.tenant_id = p.tenant_id AND v.id = p.voucher_id \
+           LEFT JOIN isp.voucher_batches b ON b.tenant_id = v.tenant_id AND b.id = v.batch_id \
+           JOIN isp.service_plans sp ON sp.tenant_id = p.tenant_id AND sp.id = coalesce(o.plan_id, b.plan_id) \
+          WHERE p.tenant_id = $1 AND p.id = $2",
     )
-        .into_response())
+    .bind(tenant_id)
+    .bind(pass_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    let mut reply = json!({ "reply:Session-Timeout": { "value": [timeout], "op": ":=" } });
+    if let Some((up, down)) = speeds {
+        reply["reply:Mikrotik-Rate-Limit"] =
+            json!({ "value": [format!("{up}k/{down}k")], "op": ":=" });
+    }
+    Ok((StatusCode::OK, Json(reply)).into_response())
 }
 
 async fn record_failure(tx: &mut sqlx::PgConnection, tenant_id: Uuid, mac: &str) -> ApiResult<()> {

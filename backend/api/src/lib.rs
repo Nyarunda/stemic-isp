@@ -334,6 +334,10 @@ pub fn app(state: AppState) -> Router {
             post(portal::pay).get(portal::stk_status),
         )
         .route(
+            "/public/portal/{slug}/orders/{id}/access-code",
+            post(portal::access_code),
+        )
+        .route(
             "/public/portal/{slug}/orders/{id}/mock-pay",
             post(portal::mock_pay),
         )
