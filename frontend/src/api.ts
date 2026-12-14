@@ -74,6 +74,7 @@ export interface StaffMember {
   mfa_enabled: boolean; must_change_password: boolean; permissions: string[]; created_at: string
 }
 export interface StaffCredentials { staff: StaffMember; temporary_password?: string; temporary_password_expires_at: string }
+export interface TenantPage { items: TenantSummary[]; total: number; next_cursor: string | null }
 export interface TenantSummary { id: string; slug: string; display_name: string; status: string; created_at: string; members: number }
 
 export function formatMinor(minor: number, currency = 'KES'): string {
