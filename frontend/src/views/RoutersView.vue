@@ -31,6 +31,16 @@ let generation = 0
 
 // Reads only the stored observation for each active router, a few at a time.
 // It never contacts a router, and a failure shows as "Health unavailable".
+// Routers with an open network incident get a badge linking to the incidents page.
+const incidentRouters = ref<Set<string>>(new Set())
+async function loadIncidents() {
+  try {
+    const page = await api<{ items: { router_id: string }[] }>('GET', '/network/incidents?state=open&limit=200')
+    incidentRouters.value = new Set(page.items.map((i) => i.router_id))
+  } catch {
+    incidentRouters.value = new Set()
+  }
+}
 async function loadHealth(list: RouterInventory[], current: number) {
   const queue = list.filter((row) => !row.retired_at && !(row.id in health))
   async function worker() {
@@ -83,6 +93,7 @@ async function load(append = false) {
     rows.value = append ? [...rows.value, ...result] : result
     next.value = result.length === 50 ? result[result.length - 1]!.id : null
     void loadHealth(result, current)
+    if (!append) void loadIncidents()
   } catch (e) {
     if (generation === current) error.value = e instanceof Error ? e.message : String(e)
   } finally {
@@ -204,6 +215,7 @@ onUnmounted(() => { generation++; clearForm() })
               <td>
                 <span class="badge" :class="healthView(row).tone">{{ healthView(row).text }}</span>
                 <div v-if="healthView(row).note" class="cell-secondary">{{ healthView(row).note }}</div>
+                <RouterLink v-if="incidentRouters.has(row.id)" to="/network/incidents" class="badge badge-destructive">Incident</RouterLink>
               </td>
               <td>{{ formatTime(row.updated_at) }}</td>
               <td v-if="canManage">

@@ -17,6 +17,7 @@ pub mod middleware;
 pub mod mpesa_c2b;
 pub mod mpesa_receipts;
 pub mod mpesa_status;
+pub mod network_incidents;
 pub mod outbox;
 pub mod router_manager;
 pub mod routes;
@@ -152,6 +153,15 @@ pub fn app(state: AppState) -> Router {
         .route(
             "/tickets/categories",
             get(routes::tickets::categories).put(routes::tickets::save_category),
+        )
+        .route("/network/incidents", get(routes::network_incidents::list))
+        .route(
+            "/network/incidents/{id}/acknowledge",
+            post(routes::network_incidents::acknowledge),
+        )
+        .route(
+            "/network/incidents/{id}/ticket",
+            post(routes::network_incidents::ticket),
         )
         .route("/tickets/summary", get(routes::tickets::summary))
         .route(

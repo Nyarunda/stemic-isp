@@ -47,10 +47,16 @@ pub async fn get(State(state): State<AppState>, ctx: AuthContext) -> ApiResult<J
     .fetch_optional(&mut *tx)
     .await?
     .flatten();
+    let incident_tickets: bool = sqlx::query_scalar(
+        "SELECT coalesce((SELECT incident_tickets FROM isp.ticket_sla_settings WHERE tenant_id = $1), true)",
+    )
+    .bind(tenant.tenant_id)
+    .fetch_one(&mut *tx)
+    .await?;
     tx.commit().await?;
-    Ok(Json(
-        json!({ "targets": targets, "escalation_phone": phone }),
-    ))
+    Ok(Json(json!({
+        "targets": targets, "escalation_phone": phone, "incident_tickets": incident_tickets,
+    })))
 }
 
 /// Also accepts the read-only default fields the GET view returns.
@@ -66,6 +72,8 @@ pub struct Target {
 pub struct Put {
     targets: Vec<Target>,
     escalation_phone: Option<String>,
+    /// Open a ticket automatically for each network incident (default on).
+    incident_tickets: Option<bool>,
 }
 
 pub async fn put(
@@ -132,14 +140,16 @@ pub async fn put(
         .await?;
     }
     sqlx::query(
-        "INSERT INTO isp.ticket_sla_settings (tenant_id, escalation_phone, updated_by) \
-         VALUES ($1, $2, $3) \
+        "INSERT INTO isp.ticket_sla_settings (tenant_id, escalation_phone, updated_by, incident_tickets) \
+         VALUES ($1, $2, $3, $4) \
          ON CONFLICT (tenant_id) DO UPDATE SET escalation_phone = EXCLUDED.escalation_phone, \
-             updated_by = EXCLUDED.updated_by, updated_at = now()",
+             updated_by = EXCLUDED.updated_by, incident_tickets = EXCLUDED.incident_tickets, \
+             updated_at = now()",
     )
     .bind(tenant.tenant_id)
     .bind(&phone)
     .bind(ctx.user_id)
+    .bind(body.incident_tickets.unwrap_or(true))
     .execute(&mut *tx)
     .await?;
     // Targets only; the phone number is never written to the audit log.
@@ -155,6 +165,7 @@ pub async fn put(
                     "resolution_minutes": t.resolution_minutes,
                 })).collect::<Vec<_>>(),
                 "escalation_contact_set": phone.is_some(),
+                "incident_tickets": body.incident_tickets.unwrap_or(true),
             })),
     )
     .await?;

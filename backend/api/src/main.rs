@@ -132,6 +132,23 @@ async fn main() -> Result<(), Box<dyn Error>> {
             }
         }
     });
+    // Network incidents from router health data already stored: read-only, no
+    // router contact; a bounded pass every minute.
+    let incident_state = state.clone();
+    let incident_worker = tokio::spawn(async move {
+        let period = Duration::from_secs(60);
+        let mut tick = tokio::time::interval_at(
+            tokio::time::Instant::now() + Duration::from_secs(45),
+            period,
+        );
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        loop {
+            tick.tick().await;
+            if let Err(error) = isp_api::network_incidents::run(&incident_state).await {
+                tracing::warn!(%error, "network incident pass failed");
+            }
+        }
+    });
     // Public support security records (codes, grants, rate and request keys) are
     // removed after their retention; one bounded pass every hour.
     let support_state = state.clone();
@@ -197,6 +214,8 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let _ = support_worker.await;
     sla_worker.abort();
     let _ = sla_worker.await;
+    incident_worker.abort();
+    let _ = incident_worker.await;
     sms_worker.abort();
     let _ = sms_worker.await;
     receipt_worker.abort();

@@ -264,7 +264,7 @@ export interface DashboardSummary {
     attention: { id: string; number: number; subject: string; status: string; priority: string; created_at: string; sla_state: 'ok' | 'breached' }[]
   }
   payments?: { days: { day: string; amount_minor: number; count: number }[]; today_minor: number; total_minor: number; currency: string }
-  routers?: { active: number; retired: number }
+  routers?: { active: number; retired: number; with_incidents?: number }
 }
 
 export interface MpesaReport {

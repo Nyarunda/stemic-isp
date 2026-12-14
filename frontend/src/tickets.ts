@@ -18,7 +18,7 @@ export interface SlaTarget {
   priority: TicketPriority; first_response_minutes: number; resolution_minutes: number
   default_first_response_minutes: number; default_resolution_minutes: number
 }
-export interface SlaSettings { targets: SlaTarget[]; escalation_phone: string | null }
+export interface SlaSettings { targets: SlaTarget[]; escalation_phone: string | null; incident_tickets: boolean }
 const slaWords: Record<SlaState, string> = { ok: 'On time', at_risk: 'Due soon', breached: 'Late', paused: 'Paused', done: 'Done' }
 export function slaText(state: SlaState | undefined): string { return state ? slaWords[state] : '' }
 export function slaBadge(state: SlaState | undefined): string {

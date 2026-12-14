@@ -1,6 +1,6 @@
 # T5: network incidents from router health (design)
 
-Status: design for owner approval. No code or migration yet.
+Status: approved by the owner on 2026-12-14 (3 bad reads over 5 minutes to open, 2 good to resolve; overloaded counts; automatic tickets, switchable off; acknowledge only). Built in migration 0043.
 
 ## Goal
 When a registered router stops answering or runs hot, staff see one incident
@@ -27,7 +27,7 @@ Only timely evidence counts; stale or unknown never opens an incident.
 
 To avoid flapping, an incident **opens after 3 consecutive bad observations
 that span at least 5 minutes** and **resolves after 2 consecutive good ones**.
-Each observation is counted once (by its id). The three kinds are separate
+Each observation is counted once (by its id), and only observations captured in the last 10 minutes are counted. The three kinds are separate
 incidents per router; at most one open incident per router and kind.
 
 ## Storage (migration 0043)
@@ -47,7 +47,7 @@ and last observation id, so the evaluation is a cheap update and never scans
 history (there is none).
 
 ## Evaluation
-A five-minute tick in the API (same pattern as the SLA tick) reads the latest
+A one-minute tick in the API (same pattern as the SLA tick) reads the latest
 observation of each non-retired router, applies the rules above, and opens or
 resolves incidents. It uses only database reads and writes. It never opens a
 connection to a router. It is bounded (a batch of routers per pass, oldest
