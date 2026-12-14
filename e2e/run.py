@@ -101,8 +101,9 @@ NAMES = [
     "Omondi Okello", "Jepkorir Cheruiyot", "Salim Abdalla", "Mercy Wangari", "Ochieng Owino",
     "Faith Nyambura", "Kimani Maina", "Halima Yusuf", "Peter Mbugua", "Grace Anyango",
 ]
-PASSES = [("30 minutes", 30, 1000), ("1 hour", 60, 2000), ("2 hours", 120, 3000),
-          ("6 hours", 360, 6000), ("12 hours", 720, 9000), ("24 hours", 1440, 12000)]
+# With 16% VAT these come to whole shillings, which an M-Pesa prompt requires.
+PASSES = [("30 minutes", 30, 2500), ("1 hour", 60, 5000), ("2 hours", 120, 7500),
+          ("6 hours", 360, 15000), ("12 hours", 720, 22500), ("24 hours", 1440, 30000)]
 
 
 def make_isp(platform, slug, name):
