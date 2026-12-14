@@ -1,0 +1,7 @@
+# One block per router. Each router gets its own long random secret.
+# The router is reached over its private WireGuard address, never the internet.
+client oxywifi-router-1 {
+    ipaddr = 10.99.0.2
+    secret = REPLACE_WITH_A_LONG_RANDOM_SECRET
+    nas_type = other
+}

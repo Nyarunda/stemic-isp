@@ -33,6 +33,8 @@ pub struct Config {
     pub sms: crate::sms::SmsConfig,
     /// Hotspot portal mock payment, for development only: `PORTAL_MOCK_PAYMENTS=true`.
     pub portal_mock_payments: bool,
+    /// SHA-256 of the token FreeRADIUS must present. Unset: no RADIUS authorization endpoint.
+    pub radius_token_sha256: Option<[u8; 32]>,
 }
 
 impl fmt::Debug for Config {
@@ -139,6 +141,14 @@ impl Config {
                 return Err(ConfigError::Invalid("INVITATION_MAIL_FROM"));
             }
         }
+        let radius_token_sha256 = match env::var("RADIUS_AUTH_TOKEN") {
+            Ok(token) if token.len() >= 32 => Some(<[u8; 32]>::from(
+                <sha2::Sha256 as sha2::Digest>::digest(token.as_bytes()),
+            )),
+            Ok(token) if token.is_empty() => None,
+            Ok(_) => return Err(ConfigError::Invalid("RADIUS_AUTH_TOKEN")),
+            Err(_) => None,
+        };
         Ok(Self {
             database_url: required("DATABASE_URL")?,
             bind,
@@ -150,6 +160,7 @@ impl Config {
             invitation_sendmail_path,
             sms,
             portal_mock_payments,
+            radius_token_sha256,
             session_idle: Duration::minutes(optional_number("SESSION_IDLE_MINUTES", 30_i64)?),
             session_absolute: Duration::hours(optional_number("SESSION_ABSOLUTE_HOURS", 12_i64)?),
             max_failed_logins: optional_number("MAX_FAILED_LOGINS", 5)?,

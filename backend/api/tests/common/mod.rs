@@ -19,6 +19,7 @@ use isp_api::config::Config;
 use isp_api::state::AppState;
 use isp_secrets::Keyring;
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use sqlx::postgres::PgPoolOptions;
 use sqlx::PgPool;
 use std::sync::Arc;
@@ -27,6 +28,8 @@ use tower::ServiceExt;
 use uuid::Uuid;
 
 pub const ORIGIN: &str = "https://app.test";
+/// What the test server expects FreeRADIUS to present.
+pub const RADIUS_TOKEN: &str = "test-radius-token-0123456789abcdef-xyz";
 pub const PASSWORD: &str = "correct horse battery staple";
 
 pub fn test_keyring(active: u32) -> Keyring {
@@ -98,6 +101,7 @@ async fn setup_full(
         invitation_sendmail_path: "/usr/sbin/sendmail".into(),
         sms,
         portal_mock_payments: true,
+        radius_token_sha256: Some(<[u8; 32]>::from(Sha256::digest(RADIUS_TOKEN.as_bytes()))),
     };
     let state = AppState::new(app_pool.clone(), config);
     Some(TestApp {

@@ -1,0 +1,332 @@
+//! RADIUS authorization (roadmap 20): off without a token, refuses everything
+//! that is not a redeemed voucher used by its first device, starts the clock
+//! once, never grants more on reconnect, and stays inside one ISP.
+#![allow(clippy::unwrap_used, dead_code)]
+
+mod common;
+
+use axum::body::Body;
+use axum::http::{header, Method, Request, StatusCode};
+use common::{unique, TestApp, PASSWORD, RADIUS_TOKEN};
+use http_body_util::BodyExt;
+use isp_api::db::{self, Scope};
+use serde_json::{json, Value};
+use tower::ServiceExt;
+use uuid::Uuid;
+
+struct Isp {
+    tenant: Uuid,
+    admin: String,
+    support: String,
+    viewer: String,
+}
+
+async fn isp(app: &TestApp) -> Isp {
+    let platform = app.platform_session().await;
+    let (tenant, owner_email) = app.create_isp(&platform).await;
+    let owner = app.owner_session(&owner_email).await;
+    let mut cookies = Vec::new();
+    for role in ["admin", "support", "viewer"] {
+        let email = format!("{}@isp.test", unique(role));
+        app.invite_member(&owner, &email, role).await;
+        cookies.push(app.login(&email, PASSWORD).await.cookie().unwrap());
+    }
+    let mut cookies = cookies.into_iter();
+    Isp {
+        tenant,
+        admin: cookies.next().unwrap(),
+        support: cookies.next().unwrap(),
+        viewer: cookies.next().unwrap(),
+    }
+}
+
+async fn call(
+    app: &TestApp,
+    method: Method,
+    path: &str,
+    cookie: &str,
+    body: Value,
+) -> common::Reply {
+    app.call(method, path, Some(cookie), Some(body)).await
+}
+
+/// An ISP with hotspot on, a portal address, a 10,000 pass, and an agent with
+/// 10% commission and 100,000 of float. Returns (isp, slug, plan, agent).
+async fn setup_isp(app: &TestApp) -> (Isp, String, Uuid, Uuid) {
+    let isp = isp(app).await;
+    let services = call(
+        app,
+        Method::PUT,
+        "/api/services",
+        &isp.admin,
+        json!({"pppoe_enabled": true, "hotspot_enabled": true}),
+    )
+    .await;
+    assert_eq!(services.status, StatusCode::OK, "{:?}", services.body);
+    let plan = call(
+        app,
+        Method::POST,
+        "/api/plans",
+        &isp.admin,
+        json!({"kind": "hotspot", "terms": {"name": unique("Day"), "price_minor": 10_000,
+            "duration_minutes": 5, "down_kbps": 5000, "up_kbps": 2000}}),
+    )
+    .await;
+    assert_eq!(plan.status, StatusCode::CREATED, "{:?}", plan.body);
+    let plan: Uuid = plan.body["id"].as_str().unwrap().parse().unwrap();
+    let saved = call(
+        app,
+        Method::PUT,
+        "/api/portal-settings",
+        &isp.admin,
+        json!({"display_name": "Oxy", "theme": "clean", "accent_color": "#0f766e",
+            "care_phone": "", "notice": "", "enabled": true}),
+    )
+    .await;
+    assert_eq!(saved.status, StatusCode::OK, "{:?}", saved.body);
+    let slug =
+        scoped_scalar::<String>(app, &isp, "SELECT slug FROM isp.tenants WHERE id = $1").await;
+    let agent = call(
+        app,
+        Method::POST,
+        "/api/agents",
+        &isp.admin,
+        json!({"name": unique("Kiosk"), "phone": "0700000000", "commission_bp": 1000}),
+    )
+    .await;
+    assert_eq!(agent.status, StatusCode::CREATED, "{:?}", agent.body);
+    let agent: Uuid = agent.body["id"].as_str().unwrap().parse().unwrap();
+    let top = top_up(app, &isp, agent, 100_000, &unique("topup-key")).await;
+    assert_eq!(top.status, StatusCode::OK, "{:?}", top.body);
+    (isp, slug, plan, agent)
+}
+
+async fn scoped_scalar<T>(app: &TestApp, isp: &Isp, sql: &str) -> T
+where
+    T: for<'r> sqlx::Decode<'r, sqlx::Postgres> + sqlx::Type<sqlx::Postgres> + Send + Unpin,
+{
+    let mut tx = db::begin_scoped(
+        &app.app_pool,
+        &Scope {
+            tenant_id: Some(isp.tenant),
+            ..Scope::default()
+        },
+    )
+    .await
+    .unwrap();
+    let value: T = sqlx::query_scalar(sql)
+        .bind(isp.tenant)
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    value
+}
+
+async fn top_up(app: &TestApp, isp: &Isp, agent: Uuid, amount: i64, key: &str) -> common::Reply {
+    call(
+        app,
+        Method::POST,
+        &format!("/api/agents/{agent}/float"),
+        &isp.admin,
+        json!({"amount_minor": amount, "method": "cash", "idempotency_key": key}),
+    )
+    .await
+}
+
+async fn batch(
+    app: &TestApp,
+    isp: &Isp,
+    agent: Uuid,
+    plan: Uuid,
+    quantity: i64,
+    key: &str,
+) -> common::Reply {
+    call(
+        app,
+        Method::POST,
+        &format!("/api/agents/{agent}/batches"),
+        &isp.admin,
+        json!({"plan_id": plan, "quantity": quantity, "expires_in_days": 30, "idempotency_key": key}),
+    )
+    .await
+}
+
+async fn redeem(app: &TestApp, slug: &str, code: &str, phone: &str) -> common::Reply {
+    app.call(
+        Method::POST,
+        &format!("/api/public/portal/{slug}/vouchers/redeem"),
+        None,
+        Some(json!({"code": code, "phone": phone})),
+    )
+    .await
+}
+
+async fn float(app: &TestApp, isp: &Isp, agent: Uuid) -> i64 {
+    let list = app.get("/api/agents", &isp.admin).await;
+    list.body
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["id"] == agent.to_string())
+        .unwrap()["float_minor"]
+        .as_i64()
+        .unwrap()
+}
+
+async fn balance(app: &TestApp, isp: &Isp, code: &str) -> i64 {
+    let sql = format!(
+        "SELECT coalesce(sum(l.credit_minor - l.debit_minor), 0)::bigint FROM isp.journal_lines l \
+           JOIN isp.accounts a ON a.tenant_id = l.tenant_id AND a.id = l.account_id \
+          WHERE l.tenant_id = $1 AND a.code = '{code}'"
+    );
+    scoped_scalar::<i64>(app, isp, &sql).await
+}
+
+async fn ask(app: &TestApp, token: Option<&str>, body: Value) -> (StatusCode, Value) {
+    let mut request = Request::builder()
+        .method(Method::POST)
+        .uri("/api/internal/radius/authorize")
+        .header(header::CONTENT_TYPE, "application/json");
+    if let Some(token) = token {
+        request = request.header(header::AUTHORIZATION, format!("Bearer {token}"));
+    }
+    let response = app
+        .router
+        .clone()
+        .oneshot(request.body(Body::from(body.to_string())).unwrap())
+        .await
+        .unwrap();
+    let status = response.status();
+    let bytes = response.into_body().collect().await.unwrap().to_bytes();
+    (
+        status,
+        serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+    )
+}
+
+fn login(tenant: Uuid, code: &str, mac: &str) -> Value {
+    json!({"username": code, "password": code, "calling_station_id": mac,
+        "nas_identifier": format!("stemic-{tenant}")})
+}
+
+async fn grants(app: &TestApp, tenant: Uuid) -> i64 {
+    let mut tx = db::begin_scoped(
+        &app.app_pool,
+        &Scope {
+            tenant_id: Some(tenant),
+            ..Scope::default()
+        },
+    )
+    .await
+    .unwrap();
+    let n: i64 = sqlx::query_scalar("SELECT count(*) FROM isp.hotspot_access_grants")
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    n
+}
+
+async fn redeemed_code(app: &TestApp, isp: &Isp, slug: &str, plan: Uuid, agent: Uuid) -> String {
+    let made = batch(app, isp, agent, plan, 1, &unique("radius-batch")).await;
+    assert_eq!(made.status, StatusCode::CREATED, "{:?}", made.body);
+    let code = made.body["codes"][0].as_str().unwrap().to_string();
+    let r = redeem(app, slug, &code, "0711222333").await;
+    assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
+    code
+}
+
+#[tokio::test]
+async fn a_redeemed_voucher_logs_in_once_keeps_its_end_time_and_binds_to_its_device() {
+    let Some(app) = common::setup().await else {
+        return;
+    };
+    let (isp, slug, plan, agent) = setup_isp(&app).await;
+    let code = redeemed_code(&app, &isp, &slug, plan, agent).await;
+    let mac = "AA:BB:CC:00:11:22";
+
+    // Not issued a token: refused. No token configured would be 404 (not testable here).
+    let (s, _) = ask(&app, Some("wrong-token"), login(isp.tenant, &code, mac)).await;
+    assert_eq!(s, StatusCode::UNAUTHORIZED);
+    let (s, _) = ask(&app, None, login(isp.tenant, &code, mac)).await;
+    assert_eq!(s, StatusCode::UNAUTHORIZED);
+    assert_eq!(grants(&app, isp.tenant).await, 0);
+
+    // First login starts the clock: five minutes minus the safety margin.
+    let (s, body) = ask(&app, Some(RADIUS_TOKEN), login(isp.tenant, &code, mac)).await;
+    assert_eq!(s, StatusCode::OK, "{body:?}");
+    let first = body["reply:Session-Timeout"]["value"][0].as_i64().unwrap();
+    assert_eq!(first, 5 * 60 - 30);
+    assert_eq!(grants(&app, isp.tenant).await, 1);
+
+    // The same device again: only what is left, never more, and still one grant.
+    let (s, body) = ask(
+        &app,
+        Some(RADIUS_TOKEN),
+        login(isp.tenant, &code.to_lowercase(), "aa-bb-cc-00-11-22"),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{body:?}");
+    assert!(body["reply:Session-Timeout"]["value"][0].as_i64().unwrap() <= first);
+    assert_eq!(grants(&app, isp.tenant).await, 1);
+
+    // Another device cannot use the same pass.
+    let (s, _) = ask(
+        &app,
+        Some(RADIUS_TOKEN),
+        login(isp.tenant, &code, "de:ad:be:ef:00:01"),
+    )
+    .await;
+    assert_eq!(s, StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn unredeemed_wrong_or_foreign_codes_and_bad_requests_are_all_refused_alike() {
+    let Some(app) = common::setup().await else {
+        return;
+    };
+    let (isp, slug, plan, agent) = setup_isp(&app).await;
+    let (other, ..) = setup_isp(&app).await;
+    let made = batch(&app, &isp, agent, plan, 1, &unique("radius-batch")).await;
+    let unredeemed = made.body["codes"][0].as_str().unwrap().to_string();
+    let code = redeemed_code(&app, &isp, &slug, plan, agent).await;
+    let mac = "AA:BB:CC:00:11:33";
+
+    let mut answers = Vec::new();
+    for body in [
+        login(isp.tenant, &unredeemed, mac),
+        login(isp.tenant, "ABCDEFGHJKMN", mac),
+        // A real code, but presented to another ISP.
+        login(other.tenant, &code, mac),
+        // Not a tenant address, not a device address, password differs from user.
+        json!({"username": code, "password": code, "calling_station_id": mac, "nas_identifier": "router-1"}),
+        login(isp.tenant, &code, "not-a-mac"),
+        json!({"username": code, "password": "ABCDEFGHJKMN", "calling_station_id": mac,
+            "nas_identifier": format!("stemic-{}", isp.tenant)}),
+    ] {
+        let (s, b) = ask(&app, Some(RADIUS_TOKEN), body).await;
+        answers.push((s, b));
+    }
+    for a in &answers {
+        assert_eq!(a, &(StatusCode::UNAUTHORIZED, json!({"error": "refused"})));
+    }
+    assert_eq!(grants(&app, isp.tenant).await, 0);
+    assert_eq!(grants(&app, other.tenant).await, 0);
+
+    // Guessing from one device is cut off, even for a good code afterwards.
+    let spam = "AA:BB:CC:99:99:99";
+    for _ in 0..10 {
+        ask(
+            &app,
+            Some(RADIUS_TOKEN),
+            login(isp.tenant, "ABCDEFGHJKMN", spam),
+        )
+        .await;
+    }
+    let (s, _) = ask(&app, Some(RADIUS_TOKEN), login(isp.tenant, &code, spam)).await;
+    assert_eq!(s, StatusCode::UNAUTHORIZED);
+    let (s, _) = ask(&app, Some(RADIUS_TOKEN), login(isp.tenant, &code, mac)).await;
+    assert_eq!(s, StatusCode::OK);
+    let _ = PASSWORD;
+}
