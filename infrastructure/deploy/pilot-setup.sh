@@ -11,7 +11,12 @@
 # Safe to re-run: existing secrets and the database are kept.
 set -euo pipefail
 
-: "${DOMAIN:?set DOMAIN (a name already pointing at this server)}"
+# Separate addresses (optional): ADMIN_HOST=admin.stemic.net SUPPORT_HOST=support.stemic.net
+#   BASE_DOMAINS=stemic.net,stemic.com,stemic.cloud   (ISPs get <name>.<one of these>)
+# They only take effect once the host-routing change (docs/host-routing.md) is deployed.
+ADMIN_HOST="${ADMIN_HOST:-}"; SUPPORT_HOST="${SUPPORT_HOST:-}"; BASE_DOMAINS="${BASE_DOMAINS:-}"
+DOMAIN="${DOMAIN:-$ADMIN_HOST}"
+: "${DOMAIN:?set DOMAIN, or ADMIN_HOST (a name already pointing at this server)}"
 : "${EMAIL:?set EMAIL (for the HTTPS certificate)}"
 REPO="${REPO:-https://github.com/Nyarunda/stemic-isp}"
 BRANCH="${BRANCH:-main}"
@@ -57,6 +62,9 @@ ISP_MASTER_KEYS=1:${MASTER_KEY}
 ISP_ACTIVE_MASTER_KEY=1
 API_BIND=127.0.0.1:8787
 APP_ORIGIN=https://${DOMAIN}
+ADMIN_HOST=${ADMIN_HOST}
+SUPPORT_HOST=${SUPPORT_HOST}
+ISP_BASE_DOMAINS=${BASE_DOMAINS}
 COOKIE_SECURE=true
 PORTAL_MOCK_PAYMENTS=false
 TRUSTED_PROXIES=127.0.0.1, ::1
@@ -110,10 +118,14 @@ sleep 3
 systemctl is-active --quiet stemic-api || { journalctl -u stemic-api -n 30 --no-pager; exit 1; }
 
 say "8/9 nginx and HTTPS"
+SERVER_NAMES="$DOMAIN"
+[ -n "$SUPPORT_HOST" ] && SERVER_NAMES="$SERVER_NAMES $SUPPORT_HOST"
+CERT_NAMES=(-d "$DOMAIN"); [ -n "$SUPPORT_HOST" ] && CERT_NAMES+=(-d "$SUPPORT_HOST")
+for base in ${BASE_DOMAINS//,/ }; do SERVER_NAMES="$SERVER_NAMES *.$base"; done
 cat > /etc/nginx/sites-available/stemic <<NGINX
 server {
     listen 80;
-    server_name ${DOMAIN};
+    server_name ${SERVER_NAMES};
     root ${APP_DIR}/src/frontend/dist;
     index index.html;
     add_header X-Content-Type-Options nosniff always;
@@ -133,7 +145,7 @@ NGINX
 ln -sf /etc/nginx/sites-available/stemic /etc/nginx/sites-enabled/stemic
 rm -f /etc/nginx/sites-enabled/default
 nginx -t && systemctl reload nginx
-certbot --nginx -d "$DOMAIN" -m "$EMAIL" --agree-tos --no-eff-email --redirect -n
+certbot --nginx "${CERT_NAMES[@]}" -m "$EMAIL" --agree-tos --no-eff-email --redirect -n
 ufw allow OpenSSH >/dev/null; ufw allow 'Nginx Full' >/dev/null; ufw --force enable >/dev/null
 
 say "9/9 First backup and daily schedule"
@@ -155,6 +167,14 @@ DONE. Next, by hand:
  2. Open https://${DOMAIN}/login and then Platform health. Cookies, HTTPS, trusted proxies and RADIUS should read OK.
  3. Copy the newest file in $BACKUP_DIR to another machine, and rehearse the restore (docs/operations.md).
  4. Install FreeRADIUS from infrastructure/freeradius/ and follow docs/pilot-runbook.md.
+ 4b. ISP addresses (only if BASE_DOMAINS was set): every ISP address (oxywifi.stemic.net, ...) needs a
+    wildcard DNS record (*.stemic.net -> this server) and a wildcard certificate, which Let's Encrypt only
+    issues through a DNS challenge. For each base domain, using your DNS provider's certbot plugin
+    (cloudflare, route53, ...) or by hand:
+      certbot certonly --manual --preferred-challenges dns -d "*.stemic.net" -m $EMAIL --agree-tos
+    Then add a second nginx server block for "*.stemic.net" listening on 443 with that certificate, the
+    same location blocks as /etc/nginx/sites-available/stemic, and reload nginx. Platform staff then give
+    each ISP its name on the ISP page (Web addresses).
  5. The RADIUS token is in $ENV_FILE (RADIUS_AUTH_TOKEN). Keep that file private. Back up the master key
     (ISP_MASTER_KEYS) somewhere separate and offline: without it stored router logins cannot be opened.
 Updating later: re-run this script. It keeps your secrets, pulls the branch, rebuilds and migrates.
