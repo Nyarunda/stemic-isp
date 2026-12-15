@@ -11,6 +11,7 @@ pub mod config;
 pub mod daraja;
 pub mod db;
 pub mod error;
+pub mod host;
 pub mod invitation_mail;
 pub mod journal;
 pub mod middleware;
@@ -92,6 +93,16 @@ pub fn app(state: AppState) -> Router {
             get(routes::platform_health::readiness),
         )
         .route("/platform/health", get(routes::platform_health::health))
+        .route("/host", get(routes::hosts::whoami))
+        .route("/platform/host-settings", get(routes::hosts::settings))
+        .route(
+            "/platform/tenants/{id}/hosts",
+            get(routes::hosts::list).post(routes::hosts::add),
+        )
+        .route(
+            "/platform/tenants/{id}/hosts/{host}",
+            axum::routing::delete(routes::hosts::remove),
+        )
         .route("/platform/tenants", get(platform::list_tenants))
         .route(
             "/platform/tenants/{id}/members",

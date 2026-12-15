@@ -26,11 +26,50 @@ pub async fn require_same_origin(
             .headers()
             .get(header::ORIGIN)
             .and_then(|v| v.to_str().ok());
-        if origin != Some(state.config.app_origin.as_str()) {
+        if !origin_allowed(&state, request.headers(), origin).await {
             return ApiError::BadOrigin.into_response();
         }
     }
     next.run(request).await
+}
+
+/// The configured app origin always passes. With separate addresses switched on, an origin also
+/// passes when it is exactly this request's own host (same scheme as the app origin) and that host
+/// is one of ours, so a page on one address cannot act on behalf of another.
+async fn origin_allowed(
+    state: &AppState,
+    headers: &axum::http::HeaderMap,
+    origin: Option<&str>,
+) -> bool {
+    let Some(origin) = origin else {
+        return false;
+    };
+    if origin == state.config.app_origin {
+        return true;
+    }
+    if !state.config.hosts.enforced() {
+        return false;
+    }
+    let scheme = if state.config.app_origin.starts_with("https://") {
+        "https://"
+    } else {
+        "http://"
+    };
+    let Some(origin_host) = origin.strip_prefix(scheme) else {
+        return false;
+    };
+    let Some(request_host) = crate::host::request_host(headers) else {
+        return false;
+    };
+    if crate::host::normalise(origin_host).as_deref() != Some(request_host.as_str())
+        || origin_host != request_host
+    {
+        return false;
+    }
+    !matches!(
+        crate::host::surface(state, headers).await,
+        Ok(crate::host::Surface::Unknown) | Err(_)
+    )
 }
 
 /// Security headers on every response; API responses are never cached.
