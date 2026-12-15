@@ -163,6 +163,9 @@ pub struct Account {
     session_id: String,
     username: String,
     nas_identifier: String,
+    /// The device's address as the router reports it; only its one-way code is kept.
+    #[serde(default)]
+    calling_station_id: String,
     #[serde(default)]
     input_octets: i64,
     #[serde(default)]
@@ -195,7 +198,7 @@ pub async fn account(
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
     let counters_ok = a.input_octets >= 0 && a.output_octets >= 0 && a.session_seconds >= 0;
     let user_ok = a.username.len() == 7 && a.username.bytes().all(|b| b.is_ascii_digit());
-    if !session_ok || !counters_ok || !user_ok {
+    if !session_ok || !counters_ok {
         return done();
     }
     let scope = Scope {
@@ -205,6 +208,12 @@ pub async fn account(
     };
     let mut tx = db::begin_scoped(&state.pool, &scope).await?;
     if !crate::routes::radius::router_is_ours(&mut tx, tenant_id, router_id).await? {
+        tx.commit().await?;
+        return done();
+    }
+    if !user_ok {
+        // A voucher or portal pass: keep only the counters and the device's one-way code.
+        record_hotspot(&state, &mut tx, tenant_id, router_id, &a).await?;
         tx.commit().await?;
         return done();
     }
@@ -341,4 +350,44 @@ pub async fn disconnect_customer(
     .await?;
     tx.commit().await?;
     Ok(Json(json!({ "queued": queued })))
+}
+
+async fn record_hotspot(
+    state: &AppState,
+    tx: &mut sqlx::PgConnection,
+    tenant_id: Uuid,
+    router_id: Uuid,
+    a: &Account,
+) -> ApiResult<()> {
+    let Some(mac) = radius::normalise_mac(&a.calling_station_id) else {
+        return Ok(());
+    };
+    let Some(key) = secrets_store::get(tx, &state.config.keyring, tenant_id, KEY_NAME).await?
+    else {
+        return Ok(());
+    };
+    let device = crate::routes::radius::device_key(&key, tenant_id, &mac)?;
+    sqlx::query(
+        "INSERT INTO isp.hotspot_sessions \
+             (tenant_id, session_id, router_id, device, input_octets, output_octets, session_seconds, closed) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8) \
+         ON CONFLICT (tenant_id, session_id) DO UPDATE SET \
+             updated_at = now(), \
+             input_octets = greatest(isp.hotspot_sessions.input_octets, EXCLUDED.input_octets), \
+             output_octets = greatest(isp.hotspot_sessions.output_octets, EXCLUDED.output_octets), \
+             session_seconds = greatest(isp.hotspot_sessions.session_seconds, EXCLUDED.session_seconds), \
+             closed = EXCLUDED.closed \
+          WHERE NOT isp.hotspot_sessions.closed AND isp.hotspot_sessions.device = EXCLUDED.device",
+    )
+    .bind(tenant_id)
+    .bind(&a.session_id)
+    .bind(router_id)
+    .bind(device)
+    .bind(a.input_octets)
+    .bind(a.output_octets)
+    .bind(a.session_seconds)
+    .bind(a.status == "Stop")
+    .execute(tx)
+    .await?;
+    Ok(())
 }

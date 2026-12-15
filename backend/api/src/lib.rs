@@ -94,6 +94,16 @@ pub fn app(state: AppState) -> Router {
         )
         .route("/platform/health", get(routes::platform_health::health))
         .route("/host", get(routes::hosts::whoami))
+        .route("/online", get(routes::online::list))
+        .route("/online/{session}/end", post(routes::online::end_session))
+        .route(
+            "/blocked-devices",
+            get(routes::online::blocked).post(routes::online::block),
+        )
+        .route(
+            "/blocked-devices/{id}",
+            axum::routing::delete(routes::online::unblock),
+        )
         .route("/platform/host-settings", get(routes::hosts::settings))
         .route(
             "/platform/tenants/{id}/hosts",

@@ -79,10 +79,10 @@ async fn send_one(state: &AppState, tenant: Uuid, id: Uuid) -> ApiResult<bool> {
         },
     )
     .await?;
-    let row: Option<(Uuid, String, i32, String)> = sqlx::query_as(
+    let row: Option<(Uuid, String, i32, Option<String>)> = sqlx::query_as(
         "SELECT d.router_id, d.session_id, d.attempts, c.account_number \
            FROM isp.radius_disconnects d \
-           JOIN isp.customers c ON c.tenant_id = d.tenant_id AND c.id = d.customer_id \
+      LEFT JOIN isp.customers c ON c.tenant_id = d.tenant_id AND c.id = d.customer_id \
           WHERE d.tenant_id = $1 AND d.id = $2 AND d.state = 'pending' FOR UPDATE OF d SKIP LOCKED",
     )
     .bind(tenant)
@@ -114,7 +114,8 @@ async fn send_one(state: &AppState, tenant: Uuid, id: Uuid) -> ApiResult<bool> {
     };
     let nas = nas_identifier(tenant, router);
     let identifier = Uuid::new_v4().as_bytes()[0];
-    let Ok(packet) = disconnect_request(identifier, &secret, &account, &session, &nas) else {
+    let Ok(packet) = disconnect_request(identifier, &secret, account.as_deref(), &session, &nas)
+    else {
         set_state(&mut tx, tenant, id, "failed", attempts).await?;
         tx.commit().await?;
         return Ok(true);

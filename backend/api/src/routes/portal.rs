@@ -39,6 +39,28 @@ pub struct PortalSettings {
     pub care_phone: String,
     pub notice: String,
     pub enabled: bool,
+    /// A picture and where it leads, shown on the page. https addresses only; empty = none.
+    #[serde(default)]
+    pub advert_image_url: String,
+    #[serde(default)]
+    pub advert_link_url: String,
+    #[serde(default)]
+    pub advert_alt: String,
+}
+
+/// An address safe to put in a page: https, no spaces or quote or angle characters, no user info.
+fn safe_https_url(text: &str) -> bool {
+    text.len() <= 300
+        && text.starts_with("https://")
+        && text.len() > "https://".len() + 3
+        && !text[8..]
+            .split(['/', '?', '#'])
+            .next()
+            .unwrap_or("")
+            .contains('@')
+        && text.bytes().all(|b| {
+            b.is_ascii_graphic() && !matches!(b, b'"' | b'\'' | b'<' | b'>' | b'\\' | b'`')
+        })
 }
 
 impl PortalSettings {
@@ -67,11 +89,23 @@ impl PortalSettings {
         if self.notice.chars().count() > 280 {
             return bad("notice must be at most 280 characters");
         }
+        for url in [self.advert_image_url.trim(), self.advert_link_url.trim()] {
+            if !url.is_empty() && !safe_https_url(url) {
+                return bad("advert addresses must be https links without spaces");
+            }
+        }
+        if self.advert_alt.chars().count() > 80 {
+            return bad("the advert description is at most 80 characters");
+        }
+        if self.advert_image_url.trim().is_empty() && !self.advert_link_url.trim().is_empty() {
+            return bad("an advert link needs a picture");
+        }
         Ok(())
     }
 }
 
-const SETTINGS_FIELDS: &str = "display_name, theme, accent_color, care_phone, notice, enabled";
+const SETTINGS_FIELDS: &str = "display_name, theme, accent_color, care_phone, notice, enabled, \
+     advert_image_url, advert_link_url, advert_alt";
 
 async fn load_settings(conn: &mut PgConnection, tenant_id: Uuid) -> ApiResult<PortalSettings> {
     let row = sqlx::query_as::<_, PortalSettings>(&format!(
@@ -95,6 +129,9 @@ async fn load_settings(conn: &mut PgConnection, tenant_id: Uuid) -> ApiResult<Po
         care_phone: String::new(),
         notice: String::new(),
         enabled: false,
+        advert_image_url: String::new(),
+        advert_link_url: String::new(),
+        advert_alt: String::new(),
     })
 }
 
@@ -128,11 +165,13 @@ pub async fn put_settings(
     .await?;
     let saved = sqlx::query_as::<_, PortalSettings>(&format!(
         "INSERT INTO isp.portal_settings (tenant_id, {SETTINGS_FIELDS}, updated_by) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) \
          ON CONFLICT (tenant_id) DO UPDATE SET display_name = EXCLUDED.display_name, \
              theme = EXCLUDED.theme, accent_color = EXCLUDED.accent_color, \
              care_phone = EXCLUDED.care_phone, notice = EXCLUDED.notice, \
-             enabled = EXCLUDED.enabled, updated_by = EXCLUDED.updated_by, updated_at = now() \
+             enabled = EXCLUDED.enabled, advert_image_url = EXCLUDED.advert_image_url, \
+             advert_link_url = EXCLUDED.advert_link_url, advert_alt = EXCLUDED.advert_alt, \
+             updated_by = EXCLUDED.updated_by, updated_at = now() \
          RETURNING {SETTINGS_FIELDS}"
     ))
     .bind(tenant.tenant_id)
@@ -142,6 +181,9 @@ pub async fn put_settings(
     .bind(request.care_phone.trim())
     .bind(request.notice.trim())
     .bind(request.enabled)
+    .bind(request.advert_image_url.trim())
+    .bind(request.advert_link_url.trim())
+    .bind(request.advert_alt.trim())
     .bind(ctx.user_id)
     .fetch_one(&mut *tx)
     .await?;

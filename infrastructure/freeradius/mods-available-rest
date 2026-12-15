@@ -16,7 +16,7 @@ rest stemic_rest {
         uri    = "${..connect_uri}/api/internal/radius/account"
         method = "post"
         body   = "json"
-        data   = '{"status":"%{Acct-Status-Type}","session_id":"%{Acct-Session-Id}","username":"%{json_encode:User-Name}","nas_identifier":"%{json_encode:NAS-Identifier}","input_octets":%{%{Acct-Input-Octets}:-0},"output_octets":%{%{Acct-Output-Octets}:-0},"session_seconds":%{%{Acct-Session-Time}:-0}}'
+        data   = '{"status":"%{Acct-Status-Type}","session_id":"%{Acct-Session-Id}","username":"%{json_encode:User-Name}","nas_identifier":"%{json_encode:NAS-Identifier}","calling_station_id":"%{json_encode:Calling-Station-Id}","input_octets":%{%{Acct-Input-Octets}:-0},"output_octets":%{%{Acct-Output-Octets}:-0},"session_seconds":%{%{Acct-Session-Time}:-0}}'
         header = "Authorization: Bearer REPLACE_WITH_RADIUS_AUTH_TOKEN"
         header = "Content-Type: application/json"
         timeout = 2

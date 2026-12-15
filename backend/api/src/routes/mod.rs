@@ -11,6 +11,7 @@ pub mod mpesa;
 pub mod mpesa_callbacks;
 pub mod mpesa_receipts;
 pub mod network_incidents;
+pub mod online;
 pub mod phone;
 pub mod plans;
 pub mod platform;

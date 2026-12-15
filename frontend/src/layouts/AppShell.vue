@@ -62,6 +62,7 @@ const groups = computed<{ label: string; items: NavItem[] }[]>(() => [
     label: 'Network',
     items: [
       { to: '/routers', label: 'Router inventory', show: can('routers.read') },
+      { to: '/online', label: 'Online now', show: can('customers.read') },
       { to: '/network/incidents', label: 'Network incidents', show: can('routers.read') },
     ],
   },
