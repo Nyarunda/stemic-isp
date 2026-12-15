@@ -3,6 +3,7 @@ import { computed, onMounted, ref } from 'vue'
 import { useRoute } from 'vue-router'
 import { api, ApiError, formatMinor, formatTime, type AuditRow, type JournalEntry, type Member } from '../api'
 import { canPlatform } from '../session'
+import TenantHostsCard from './TenantHostsCard.vue'
 
 const route = useRoute()
 const tenantId = computed(() => String(route.params.id))
@@ -122,6 +123,7 @@ onMounted(() => {
         <p v-if="audit.length === 0" class="empty">No activity.</p>
       </div>
     </div>
+    <TenantHostsCard :tenant-id="tenantId" />
   </div>
 </template>
 

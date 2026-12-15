@@ -4,6 +4,7 @@ pub mod billing_settings;
 pub mod customers;
 pub mod dashboard;
 pub mod health;
+pub mod hosts;
 pub mod invitations;
 pub mod journal;
 pub mod mpesa;

@@ -894,8 +894,13 @@ async fn tenant_list_pages_searches_and_filters() {
     ids.sort();
     ids.dedup();
     assert_eq!(ids.len(), count, "a row appeared on two pages");
+    // Compare as instants: the text form trims trailing zeros, so text order can differ.
+    let instant = |text: &str| {
+        time::OffsetDateTime::parse(text, &time::format_description::well_known::Rfc3339).unwrap()
+    };
     assert!(
-        seen.windows(2).all(|w| w[0].0 >= w[1].0),
+        seen.windows(2)
+            .all(|w| instant(&w[0].0) >= instant(&w[1].0)),
         "not newest first"
     );
     for id in &ours {

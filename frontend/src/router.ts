@@ -4,6 +4,8 @@ import { can, loadSession, nextStep, session } from './session'
 const router = createRouter({
   history: createWebHistory(),
   routes: [
+    { path: '/portal', component: () => import('./views/HostPageView.vue'), meta: { public: true } },
+    { path: '/support', component: () => import('./views/HostPageView.vue'), meta: { public: true } },
     { path: '/support/:slug', component: () => import('./views/SupportPortalView.vue'), meta: { public: true } },
     { path: '/portal/:slug', component: () => import('./views/PortalView.vue'), meta: { public: true } },
     { path: '/invite', component: () => import('./views/InviteView.vue'), meta: { public: true } },
@@ -49,6 +51,7 @@ const router = createRouter({
 
 router.beforeEach(async (to) => {
   // The hotspot portal is for people on an ISP's WiFi: no sign-in, no session.
+  if (to.path === '/portal' || to.path === '/support') return true
   if (to.path.startsWith('/portal/') || to.path.startsWith('/support/')) return true
   if (!session.loaded) await loadSession()
   if (session.unavailable) return true
