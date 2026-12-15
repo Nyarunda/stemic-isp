@@ -543,3 +543,168 @@ async fn router_preview_is_text_only_carries_the_identity_and_no_secret() {
         .await;
     assert_eq!(other.status, StatusCode::NOT_FOUND);
 }
+
+async fn account_hotspot(app: &TestApp, body: Value) -> StatusCode {
+    let request = Request::builder()
+        .method(Method::POST)
+        .uri("/api/internal/radius/account")
+        .header(header::CONTENT_TYPE, "application/json")
+        .header(header::AUTHORIZATION, format!("Bearer {RADIUS_TOKEN}"))
+        .body(Body::from(body.to_string()))
+        .unwrap();
+    app.router.clone().oneshot(request).await.unwrap().status()
+}
+
+#[tokio::test]
+async fn staff_see_who_is_online_end_sessions_and_block_a_device() {
+    let Some(app) = common::setup().await else {
+        return;
+    };
+    let (mine, slug, plan, agent) = setup_isp(&app).await;
+    let nas = nas_for(&app, &mine.owner, mine.tenant).await;
+    let code = redeemed_code(&app, &mine, &slug, plan, agent).await;
+    let mac = "AA:BB:CC:00:11:22";
+    let (s, _) = ask(&app, Some(RADIUS_TOKEN), login(&nas, &code, mac)).await;
+    assert_eq!(s, StatusCode::OK);
+    let s = account_hotspot(
+        &app,
+        json!({"status": "Start", "session_id": "hs-1", "username": code,
+               "nas_identifier": nas, "calling_station_id": mac,
+               "input_octets": 10, "output_octets": 20, "session_seconds": 5}),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK);
+
+    // Everyone who can read customers sees the session; no device address is ever shown.
+    let online = call(&app, Method::GET, "/api/online", &mine.viewer, Value::Null).await;
+    assert_eq!(online.status, StatusCode::OK, "{:?}", online.body);
+    let item = &online.body["items"][0];
+    assert_eq!(item["kind"], "hotspot");
+    assert_eq!(item["session_id"], "hs-1");
+    assert_eq!(item["device"].as_str().unwrap().len(), 8);
+    assert!(!online.body.to_string().to_lowercase().contains("aa:bb"));
+
+    // Only staff who manage customers can end a session or block.
+    let denied = call(
+        &app,
+        Method::POST,
+        "/api/online/hs-1/end",
+        &mine.viewer,
+        json!({}),
+    )
+    .await;
+    assert_eq!(denied.status, StatusCode::FORBIDDEN);
+    let end = call(
+        &app,
+        Method::POST,
+        "/api/online/hs-1/end",
+        &mine.admin,
+        json!({}),
+    )
+    .await;
+    assert_eq!(end.status, StatusCode::OK, "{:?}", end.body);
+    assert_eq!(end.body["queued"], 1);
+    let unknown = call(
+        &app,
+        Method::POST,
+        "/api/online/nope/end",
+        &mine.admin,
+        json!({}),
+    )
+    .await;
+    assert_eq!(unknown.status, StatusCode::NOT_FOUND);
+
+    // Block the device behind the session: refused at the next login, listed without its address.
+    let blocked = call(
+        &app,
+        Method::POST,
+        "/api/blocked-devices",
+        &mine.admin,
+        json!({"session_id": "hs-1", "note": "rogue"}),
+    )
+    .await;
+    assert_eq!(blocked.status, StatusCode::CREATED, "{:?}", blocked.body);
+    let id = blocked.body["id"].as_str().unwrap().to_string();
+    let (s, _) = ask(&app, Some(RADIUS_TOKEN), login(&nas, &code, mac)).await;
+    assert_eq!(s, StatusCode::UNAUTHORIZED);
+    let (s, _) = ask(
+        &app,
+        Some(RADIUS_TOKEN),
+        login(&nas, &code, "aa-bb-cc-00-11-22"),
+    )
+    .await;
+    assert_eq!(s, StatusCode::UNAUTHORIZED);
+    let typed = call(
+        &app,
+        Method::POST,
+        "/api/blocked-devices",
+        &mine.admin,
+        json!({"mac": "DE:AD:BE:EF:00:01", "note": "typed"}),
+    )
+    .await;
+    assert_eq!(typed.status, StatusCode::CREATED, "{:?}", typed.body);
+    let again = call(
+        &app,
+        Method::POST,
+        "/api/blocked-devices",
+        &mine.admin,
+        json!({"mac": "de-ad-be-ef-00-01"}),
+    )
+    .await;
+    assert_eq!(again.body["already"], true);
+    let bad = call(
+        &app,
+        Method::POST,
+        "/api/blocked-devices",
+        &mine.admin,
+        json!({"mac": "nope"}),
+    )
+    .await;
+    assert_eq!(bad.status, StatusCode::BAD_REQUEST);
+    let list = call(
+        &app,
+        Method::GET,
+        "/api/blocked-devices",
+        &mine.viewer,
+        Value::Null,
+    )
+    .await;
+    assert_eq!(list.body["items"].as_array().unwrap().len(), 2);
+    assert!(!list.body.to_string().to_lowercase().contains("de:ad"));
+
+    // Unblocking lets the same device back in on the time it has left.
+    let denied = call(
+        &app,
+        Method::DELETE,
+        &format!("/api/blocked-devices/{id}"),
+        &mine.viewer,
+        Value::Null,
+    )
+    .await;
+    assert_eq!(denied.status, StatusCode::FORBIDDEN);
+    let gone = call(
+        &app,
+        Method::DELETE,
+        &format!("/api/blocked-devices/{id}"),
+        &mine.admin,
+        Value::Null,
+    )
+    .await;
+    assert_eq!(gone.status, StatusCode::NO_CONTENT);
+    let (s, _) = ask(&app, Some(RADIUS_TOKEN), login(&nas, &code, mac)).await;
+    assert_eq!(s, StatusCode::OK);
+
+    // Another ISP sees none of this.
+    let other = isp(&app).await;
+    let theirs = call(
+        &app,
+        Method::GET,
+        "/api/blocked-devices",
+        &other.viewer,
+        Value::Null,
+    )
+    .await;
+    assert_eq!(theirs.body["items"].as_array().unwrap().len(), 0);
+    let online = call(&app, Method::GET, "/api/online", &other.viewer, Value::Null).await;
+    assert_eq!(online.body["items"].as_array().unwrap().len(), 0);
+}

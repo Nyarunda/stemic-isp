@@ -417,12 +417,7 @@ async fn disconnect_requests_reach_only_the_saved_router_signed_and_are_audited(
     let r = call(&app, Method::POST, &path, &isp.admin, json!({})).await;
     assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
     assert_eq!(r.body["queued"], 1);
-    assert_eq!(
-        isp_api::radius_disconnect::run_pass(&app.state)
-            .await
-            .unwrap(),
-        1
-    );
+    drain(&app, isp.tenant).await;
     let state: String = scoped_state(&app, isp.tenant).await;
     assert_eq!(state, "no_target");
 
@@ -445,12 +440,7 @@ async fn disconnect_requests_reach_only_the_saved_router_signed_and_are_audited(
 
     let r = call(&app, Method::POST, &path, &isp.admin, json!({})).await;
     assert_eq!(r.body["queued"], 1);
-    assert_eq!(
-        isp_api::radius_disconnect::run_pass(&app.state)
-            .await
-            .unwrap(),
-        1
-    );
+    drain(&app, isp.tenant).await;
     let (signed, packet) = router.await.unwrap();
     assert!(signed);
     assert!(packet.windows(7).any(|w| w == account.as_bytes()));
@@ -477,4 +467,16 @@ async fn scoped_state(app: &TestApp, tenant: Uuid) -> String {
     .unwrap();
     tx.rollback().await.unwrap();
     state
+}
+
+/// Other tests leave requests waiting too, and a pass handles a bounded number: run until ours is done.
+async fn drain(app: &TestApp, tenant: Uuid) {
+    for _ in 0..10 {
+        isp_api::radius_disconnect::run_pass(&app.state)
+            .await
+            .unwrap();
+        if scoped_state(app, tenant).await != "pending" {
+            return;
+        }
+    }
 }
