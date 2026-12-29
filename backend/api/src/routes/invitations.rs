@@ -32,6 +32,9 @@ pub struct OwnerRequest {
     pub display_name: String,
     pub owner_email: String,
     pub owner_name: String,
+    /// Optional contact mobile number for the ISP.
+    #[serde(default)]
+    pub contact_phone: Option<String>,
 }
 
 #[derive(Serialize, sqlx::FromRow)]
@@ -381,15 +384,19 @@ pub async fn invite_owner(
     let name = validate_display_name(&request.display_name)?;
     let email = recipient_email(&request.owner_email)?;
     let owner_name = validate_display_name(&request.owner_name)?;
+    let contact_phone = crate::routes::platform::parse_contact_phone(
+        request.contact_phone.as_deref().unwrap_or(""),
+    )?;
     let mut tx = db::begin_scoped(&state.pool, &ctx.platform_scope()).await?;
     session_valid(&mut tx, &ctx, true).await?;
     let tenant_id = Uuid::new_v4();
     sqlx::query(
-        "INSERT INTO isp.tenants (id, slug, display_name, status) VALUES ($1,$2,$3,'pending_owner')",
+        "INSERT INTO isp.tenants (id, slug, display_name, status, contact_phone) VALUES ($1,$2,$3,'pending_owner',$4)",
     )
         .bind(tenant_id)
         .bind(&slug)
         .bind(&name)
+        .bind(&contact_phone)
         .execute(&mut *tx)
         .await?;
     audit::record(

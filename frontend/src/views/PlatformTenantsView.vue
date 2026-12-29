@@ -7,6 +7,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } 
 import { api, ApiError, formatTime, type TenantPage, type TenantSummary, type IssuedInvitation } from '../api'
 import InvitationList from '../components/InvitationList.vue'
 import InvitationDelivery from '../components/InvitationDelivery.vue'
+import ListPager from '../components/ListPager.vue'
 import { canPlatform } from '../session'
 
 const router = useRouter()
@@ -14,7 +15,9 @@ const route = useRoute()
 const rows = ref<TenantSummary[]>([])
 const error = ref('')
 const showForm = ref(false)
-const form = reactive({ slug: '', display_name: '', owner_email: '', owner_name: '' })
+const form = reactive({ slug: '', display_name: '', owner_email: '', owner_name: '', contact_phone: '' })
+const contactId = ref('')
+const contactPhone = ref('')
 const issued = ref<IssuedInvitation | null>(null)
 const revision = ref(0)
 const busy = ref(false)
@@ -33,8 +36,11 @@ const known = reactive<Record<string, string>>({})
 const tenantNames = computed(() => known)
 const total = ref(0)
 const next = ref<string | null>(null)
+const pageSize = ref(25)
+const pageIndex = ref(0)
+// The cursor that opens each page we have visited, so Previous can go back.
+const cursors: (string | null)[] = [null]
 const loading = ref(false)
-const loadingMore = ref(false)
 const search = ref('')
 const statusFilter = ref('')
 let generation = 0
@@ -61,35 +67,43 @@ function canAttemptRecovery(t: TenantSummary) { return t.status === 'pending_own
 function actions(t: TenantSummary): Action[] {
   const result: Action[] = []
   if (supportViews.value) result.push({ key: 'support', label: 'Support view' })
+  if (canManage.value) result.push({ key: 'contact', label: 'Edit mobile number' })
   if (canManage.value && canAttemptRecovery(t)) result.push({ key: 'recover', label: 'Recover owner' })
   return result
 }
 function rowAction(t: TenantSummary, key: string) {
   if (busy.value) return
   if (key === 'support' && supportViews.value) void router.push('/platform/tenants/' + t.id)
+  if (key === 'contact' && canManage.value) {
+    error.value = ''; issued.value = null; showForm.value = false; recoverId.value = ''
+    contactPhone.value = t.contact_phone ?? ''; contactId.value = t.id
+  }
   if (key === 'recover' && canManage.value && canAttemptRecovery(t)) {
     error.value = ''; issued.value = null; showForm.value = false
     Object.assign(recovery, { email: '', display_name: '' }); recoverId.value = t.id
   }
 }
-function closeDialog() { if (busy.value) return; showForm.value = false; issued.value = null; recoverId.value = ''; error.value = '' }
+function closeDialog() { if (busy.value) return; showForm.value = false; issued.value = null; recoverId.value = ''; contactId.value = ''; error.value = '' }
 function query(cursor?: string | null) {
-  const params = new URLSearchParams({ limit: '25' })
+  const params = new URLSearchParams({ limit: String(pageSize.value) })
   if (search.value.trim()) params.set('q', search.value.trim())
   if (statusFilter.value) params.set('status', statusFilter.value)
   if (cursor) params.set('cursor', cursor)
   return '/platform/tenants?' + params.toString()
 }
-async function load() {
+async function fetchPage(index: number) {
   const mine = ++generation
   loading.value = true
   error.value = ''
   try {
-    const page = await api<TenantPage>('GET', query())
+    const page = await api<TenantPage>('GET', query(cursors[index]))
     if (mine !== generation) return
     rows.value = page.items
     total.value = page.total
     next.value = page.next_cursor
+    pageIndex.value = index
+    cursors.length = index + 1
+    if (page.next_cursor) cursors.push(page.next_cursor)
     for (const t of page.items) known[t.id] = t.display_name
   } catch (e) {
     if (mine === generation) error.value = e instanceof ApiError ? e.message : String(e)
@@ -97,22 +111,11 @@ async function load() {
     if (mine === generation) loading.value = false
   }
 }
-async function more() {
-  if (!next.value || loadingMore.value || loading.value) return
-  const mine = generation
-  loadingMore.value = true
-  try {
-    const page = await api<TenantPage>('GET', query(next.value))
-    if (mine !== generation) return
-    const seen = new Set(rows.value.map(t => t.id))
-    rows.value = [...rows.value, ...page.items.filter(t => !seen.has(t.id))]
-    total.value = page.total
-    next.value = page.next_cursor
-    for (const t of page.items) known[t.id] = t.display_name
-  } catch (e) {
-    if (mine === generation) error.value = e instanceof ApiError ? e.message : String(e)
-  } finally { loadingMore.value = false }
-}
+// Search, filter and page-size changes, and refreshes after a change, start from the first page.
+function load() { cursors.length = 1; return fetchPage(0) }
+const nextPage = () => { if (next.value) void fetchPage(pageIndex.value + 1) }
+const prevPage = () => { if (pageIndex.value > 0) void fetchPage(pageIndex.value - 1) }
+function setSize(n: number) { pageSize.value = n; void load() }
 function clearFilters() { search.value = ''; statusFilter.value = '' }
 watch(search, () => { if (searchTimer) clearTimeout(searchTimer); searchTimer = setTimeout(() => { void load() }, 300) })
 watch(statusFilter, () => { void load() })
@@ -123,10 +126,26 @@ async function create() {
   busy.value = true
   try {
     issued.value = await api<IssuedInvitation>('POST', '/platform/tenant-invitations', { ...form })
-    Object.assign(form, { slug: '', display_name: '', owner_email: '', owner_name: '' })
+    Object.assign(form, { slug: '', display_name: '', owner_email: '', owner_name: '', contact_phone: '' })
     showForm.value = false
     notify('success','invited')
     revision.value++
+    await load()
+  } catch (e) {
+    error.value = e instanceof ApiError ? e.message : String(e)
+  } finally {
+    busy.value = false
+  }
+}
+
+async function saveContact() {
+  if (!contactId.value || busy.value) return
+  busy.value = true
+  error.value = ''
+  try {
+    await api('PATCH', '/platform/tenants/' + contactId.value + '/contact', { contact_phone: contactPhone.value })
+    contactId.value = ''
+    notify('success', 'saved')
     await load()
   } catch (e) {
     error.value = e instanceof ApiError ? e.message : String(e)
@@ -166,7 +185,7 @@ onMounted(load)
       <button v-if="canManage" class="btn" type="button" @click="showForm = true; issued = null; recoverId = ''; error = ''">New ISP</button>
     </div>
 
-    <AppDialog v-if="showForm || issued || recoverId" :title="issued ? 'Invitation details' : recoverId ? 'Recover owner invitation' : 'New ISP'" :busy="busy" @close="closeDialog">
+    <AppDialog v-if="showForm || issued || recoverId || contactId" :title="issued ? 'Invitation details' : recoverId ? 'Recover owner invitation' : contactId ? 'Edit mobile number' : 'New ISP'" :busy="busy" @close="closeDialog">
     <InvitationDelivery v-if="issued" :issued="issued" @dismiss="closeDialog" />
     <form v-else-if="showForm" class="dialog-form" aria-label="New ISP" @submit.prevent="create">
       <p v-if="error" class="error-text" role="alert">{{ error }}</p>
@@ -175,8 +194,18 @@ onMounted(load)
       <div class="field"><label for="sl">Slug</label><input id="sl" v-model="form.slug" class="input mono" placeholder="oxywifi" autocapitalize="none" required /></div>
       <div class="field"><label for="on">Owner name</label><input id="on" v-model="form.owner_name" class="input" required /></div>
       <div class="field"><label for="oe">Owner email</label><input id="oe" v-model="form.owner_email" class="input" type="email" required /></div>
+      <div class="field"><label for="cp">Mobile number (optional)</label><input id="cp" v-model="form.contact_phone" class="input mono" type="tel" inputmode="tel" placeholder="0712 345 678" autocomplete="off" /></div>
       <div class="dialog-actions">
         <button class="btn" type="submit" :disabled="busy">{{ busy ? 'Creating…' : 'Create and invite owner' }}</button>
+        <button class="btn btn-outline" type="button" :disabled="busy" @click="closeDialog">Cancel</button>
+      </div>
+    </form>
+    <form v-else-if="contactId" class="dialog-form" aria-label="Edit mobile number" @submit.prevent="saveContact">
+      <p v-if="error" class="error-text" role="alert">{{ error }}</p>
+      <p class="muted hint">The ISP's contact mobile number. Leave empty to clear it.</p>
+      <div class="field"><label for="cp2">Mobile number</label><input id="cp2" v-model="contactPhone" class="input mono" type="tel" inputmode="tel" placeholder="0712 345 678" autocomplete="off" /></div>
+      <div class="dialog-actions">
+        <button class="btn" type="submit" :disabled="busy">{{ busy ? 'Saving…' : 'Save' }}</button>
         <button class="btn btn-outline" type="button" :disabled="busy" @click="closeDialog">Cancel</button>
       </div>
     </form>
@@ -201,7 +230,7 @@ onMounted(load)
       <div class="toolbar" role="search">
         <label class="search">
           <span class="sr">Search</span>
-          <input id="t-search" v-model="search" class="input" type="search" maxlength="60" autocomplete="off" placeholder="Search name or slug" />
+          <input id="t-search" v-model="search" class="input" type="search" maxlength="60" autocomplete="off" placeholder="Search name, account or mobile" />
         </label>
         <label class="filter">
           Status
@@ -220,7 +249,7 @@ onMounted(load)
       <div class="card card-flush">
         <div class="table-wrap">
           <table>
-            <thead><tr><th>ISP</th><th>Status</th><th class="num">Staff</th><th>Created</th><th>Actions</th></tr></thead>
+            <thead><tr><th>ISP</th><th>Account no</th><th>Mobile</th><th>Status</th><th class="num">Staff</th><th>Created</th><th>Actions</th></tr></thead>
             <tbody>
               <tr v-for="t in rows" :key="t.id">
                 <td>
@@ -232,6 +261,8 @@ onMounted(load)
                     </span>
                   </div>
                 </td>
+                <td class="mono">{{ t.account_no }}</td>
+                <td class="mono">{{ t.contact_phone ?? '—' }}</td>
                 <td><span class="badge" :class="statusClass(t)">{{ statusLabel(t) }}</span></td>
                 <td class="num">{{ t.members }}</td>
                 <td class="muted">{{ formatTime(t.created_at) }}</td>
@@ -243,7 +274,7 @@ onMounted(load)
           </table>
           <p v-if="!loading && rows.length === 0" class="empty">{{ search.trim() || statusFilter ? 'No organisations match.' : 'No ISPs yet.' }}</p>
         </div>
-        <div v-if="next" class="more"><button class="btn btn-outline" type="button" :disabled="loadingMore || loading" @click="more">{{ loadingMore ? 'Loading…' : 'Load more' }}</button></div>
+        <ListPager :total="total" :page="pageIndex" :page-size="pageSize" :has-next="!!next" :loading="loading" @prev="prevPage" @next="nextPage" @size="setSize" />
       </div>
     </div>
     <div v-else id="panel-invitations" role="tabpanel" aria-labelledby="tab-invitations" class="panel">
@@ -261,12 +292,12 @@ onMounted(load)
 .meta { margin-left:auto; color:var(--muted-foreground); font-size:13px; }
 .sr { position:absolute; width:1px; height:1px; overflow:hidden; clip:rect(0 0 0 0); }
 .who { display:flex; align-items:center; gap:10px; }
+.who .cell-primary, .who .cell-secondary { display:block; }
 .avatar {
   display:grid; place-items:center; width:32px; height:32px; flex:none;
   border-radius:999px; background:var(--muted); color:var(--foreground);
   font-size:12px; font-weight:500; letter-spacing:.02em;
 }
-.more { display:flex; justify-content:center; padding:12px; border-top:1px solid var(--border); }
 .tabs { display:flex; gap:4px; border-bottom:1px solid var(--border); margin:0 0 2px; overflow-x:auto; overflow-y:hidden; scrollbar-width:none; }
 .tab { appearance:none; background:none; border:0; border-bottom:2px solid transparent; padding:8px 12px; margin-bottom:-1px; font:inherit; font-weight:500; color:var(--muted-foreground); cursor:pointer; display:inline-flex; gap:8px; align-items:center; white-space:nowrap; }
 .tab:hover { color:var(--foreground); }

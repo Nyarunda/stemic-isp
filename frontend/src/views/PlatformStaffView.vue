@@ -1,6 +1,7 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import AppDialog from '../components/AppDialog.vue'
+import ListPager from '../components/ListPager.vue'
 import RowActions, { type Action } from '../components/RowActions.vue'
 import { api, ApiError, formatTime, type PlatformPermissionInfo, type StaffCredentials, type StaffMember } from '../api'
 import { canPlatform, session } from '../session'
@@ -31,20 +32,26 @@ const shown = computed(() => {
   const needle = search.value.trim().toLowerCase()
   return staff.value.filter((m) =>
     (!statusFilter.value || m.status === statusFilter.value) &&
-    (!needle || [m.display_name, m.username ?? '', m.email ?? ''].some((v) => v.toLowerCase().includes(needle))))
+    (!needle || [m.display_name, m.username ?? '', m.email ?? '', m.phone ?? ''].some((v) => v.toLowerCase().includes(needle))))
 })
+const pageIndex = ref(0)
+const pageSize = ref(10)
+const pageRows = computed(() => shown.value.slice(pageIndex.value * pageSize.value, (pageIndex.value + 1) * pageSize.value))
+watch([search, statusFilter], () => { pageIndex.value = 0 })
+function setSize(n: number) { pageSize.value = n; pageIndex.value = 0 }
+const initials = (name: string) => name.trim().split(/\s+/).slice(0, 2).map((p) => p[0] ?? '').join('').toUpperCase() || '?'
 const confirmText = computed(() => {
   const name = target.value?.display_name ?? ''
   if (confirmKind.value === 'suspend') return { title: 'Suspend staff member', body: `${name} will be signed out and unable to sign in until you reactivate them.`, button: 'Suspend' }
   if (confirmKind.value === 'reactivate') return { title: 'Reactivate staff member', body: `${name} will be able to sign in again.`, button: 'Reactivate' }
-  return { title: 'Issue a new temporary password', body: `${name}'s current password stops working. They must choose a new one at next sign-in.`, button: 'Issue password' }
+  return { title: 'Reset password', body: `${name}'s current password stops working. They must choose a new one at next sign-in.`, button: 'Reset password' }
 })
 
 function actions(m: StaffMember): Action[] {
   if (m.id === session.me?.user_id || !canManage.value) return []
   return [
     { key: 'permissions', label: 'Edit permissions' },
-    { key: 'reset', label: 'New temporary password' },
+    { key: 'reset', label: 'Reset password' },
     m.status === 'active' ? { key: 'suspend', label: 'Suspend', destructive: true } : { key: 'reactivate', label: 'Reactivate' },
   ]
 }
@@ -128,7 +135,7 @@ onMounted(load)
     <p v-if="error && !dialog" class="error-text" role="alert">{{ error }}</p>
 
     <div class="toolbar" role="search">
-      <div class="field grow"><label for="st-search">Search</label><input id="st-search" v-model="search" class="input" type="search" maxlength="60" autocomplete="off" placeholder="Name or username" /></div>
+      <div class="field grow"><label for="st-search">Search</label><input id="st-search" v-model="search" class="input" type="search" maxlength="60" autocomplete="off" placeholder="Name, username or mobile" /></div>
       <div class="field"><label for="st-status">Status</label>
         <select id="st-status" v-model="statusFilter" class="input"><option value="">All</option><option value="active">Active</option><option value="disabled">Suspended</option></select>
       </div>
@@ -138,12 +145,22 @@ onMounted(load)
     <div class="card card-flush">
       <div class="table-wrap">
         <table>
-          <thead><tr><th>Staff member</th><th>Permissions</th><th>Status</th><th>Created</th><th>Actions</th></tr></thead>
+          <thead><tr><th>Staff member</th><th>Mobile</th><th>Password</th><th>Permissions</th><th>Status</th><th>Created</th><th>Actions</th></tr></thead>
           <tbody>
-            <tr v-for="m in shown" :key="m.id">
+            <tr v-for="m in pageRows" :key="m.id">
               <td>
-                <div class="cell-primary">{{ m.display_name }}<span v-if="m.id === session.me?.user_id" class="muted"> (you)</span></div>
-                <div class="cell-secondary mono">{{ m.username ?? m.email }}</div>
+                <div class="who">
+                  <span class="avatar" aria-hidden="true">{{ initials(m.display_name) }}</span>
+                  <span>
+                    <span class="cell-primary">{{ m.display_name }}<span v-if="m.id === session.me?.user_id" class="muted"> (you)</span></span>
+                    <span class="cell-secondary mono">{{ m.username ?? m.email }}</span>
+                  </span>
+                </div>
+              </td>
+              <td class="mono">{{ m.phone ?? '—' }}</td>
+              <td>
+                <span class="badge" :class="m.must_change_password ? 'badge-warning' : 'badge-success'">{{ m.must_change_password ? 'Temporary' : 'Set' }}</span>
+                <div class="cell-secondary">{{ m.must_change_password ? 'Must change at first sign-in' : 'Changed ' + formatTime(m.password_changed_at) }}</div>
               </td>
               <td>
                 <span v-for="key in m.permissions" :key="key" class="badge badge-outline">{{ label(key) }}</span>
@@ -161,6 +178,7 @@ onMounted(load)
         </table>
         <p v-if="!loading && shown.length === 0" class="empty">{{ search.trim() || statusFilter ? 'No staff match.' : 'No staff yet.' }}</p>
       </div>
+      <ListPager :total="shown.length" :page="pageIndex" :page-size="pageSize" :has-next="(pageIndex + 1) * pageSize < shown.length" :loading="loading" @prev="pageIndex--" @next="pageIndex++" @size="setSize" />
     </div>
 
     <AppDialog v-if="dialog === 'create'" title="Add staff member" :busy="busy" @close="close">
@@ -233,4 +251,7 @@ onMounted(load)
 .perms legend { font-weight:500; margin-bottom:6px; }
 .perm { display:flex; gap:8px; align-items:flex-start; }
 .badge + .badge { margin-left:4px; }
+.who { display:flex; align-items:center; gap:10px; }
+.who .cell-secondary, .who .cell-primary { display:block; }
+.avatar { display:grid; place-items:center; width:32px; height:32px; flex:none; border-radius:999px; background:var(--muted); color:var(--foreground); font-size:12px; font-weight:500; letter-spacing:.02em; }
 </style>

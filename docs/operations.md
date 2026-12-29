@@ -55,6 +55,18 @@ It does **not** check disk space, memory, certificate expiry, backups or restore
 monitoring for those, and the restore check above for backups. Treat "no warnings" as "settings look
 right", never as proof the system is healthy.
 
+## ISP list and support team lists
+**ISP Customers** shows each ISP's account number (`ISP-00001`, made automatically and never changed), its
+contact mobile number (optional; set it when you create the ISP or with **Edit mobile number**), status,
+staff count and date. You can search by name, slug, account number or mobile number. Changing the mobile
+number is recorded in the audit log without the number itself.
+
+**Support team** shows each person's mobile number (if one was recorded) and whether their password is a
+temporary one or has been set and when it last changed. The system never stores or shows a password in
+readable form, and no screen or export shows the stored password code (hash). To help someone who is locked
+out, use **Reset password**, which issues a new temporary password once. Lists page 10, 25, 50 or 100 at a
+time.
+
 ## Slow queries and the database time limit
 Every database statement from the API is cancelled after **30 seconds** so one slow query cannot hold a
 connection forever. Change it with `DB_STATEMENT_TIMEOUT_MS` in the API's environment (kept between 1000

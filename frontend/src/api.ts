@@ -75,8 +75,8 @@ export interface JournalEntry {
 export interface SecretSummary { name: string; dek_version: number; updated_at: string }
 export interface PlatformPermissionInfo { key: string; description: string }
 export interface StaffMember {
-  id: string; username: string | null; email: string | null; display_name: string; status: string
-  mfa_enabled: boolean; must_change_password: boolean; permissions: string[]; created_at: string
+  id: string; username: string | null; email: string | null; phone: string | null; display_name: string; status: string
+  mfa_enabled: boolean; must_change_password: boolean; password_changed_at: string; permissions: string[]; created_at: string
 }
 export interface StaffCredentials { staff: StaffMember; temporary_password?: string; temporary_password_expires_at: string }
 export interface PlatformOverview {
@@ -86,7 +86,7 @@ export interface PlatformOverview {
   signups: { month: string; count: number }[]
 }
 export interface TenantPage { items: TenantSummary[]; total: number; next_cursor: string | null }
-export interface TenantSummary { id: string; slug: string; display_name: string; status: string; created_at: string; members: number }
+export interface TenantSummary { id: string; slug: string; display_name: string; account_no: string; contact_phone: string | null; status: string; created_at: string; members: number }
 
 export function formatMinor(minor: number, currency = 'KES'): string {
   const value = (minor / 100).toLocaleString('en-KE', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
