@@ -34,7 +34,10 @@ export DEBIAN_FRONTEND=noninteractive
 apt-get update -y
 apt-get install -y postgresql postgresql-contrib nginx certbot python3-certbot-nginx \
   git curl build-essential pkg-config libssl-dev openssl ca-certificates ufw
-command -v node >/dev/null || { curl -fsSL https://deb.nodesource.com/setup_20.x | bash -; apt-get install -y nodejs; }
+# The frontend needs Node 22.12+ (or 24+); install Node 22 when node is missing or older.
+node_ok() { command -v node >/dev/null && node -e 'const [a,b]=process.versions.node.split(".").map(Number);process.exit((a===22&&b>=12)||a>=24?0:1)'; }
+node_ok || { curl -fsSL https://deb.nodesource.com/setup_22.x | bash -; apt-get install -y nodejs; }
+node_ok || { echo "Node 22.12+ is required for the frontend build" >&2; exit 1; }
 id stemic >/dev/null 2>&1 || useradd --system --create-home --home-dir "$APP_DIR" --shell /usr/sbin/nologin stemic
 if ! sudo -u stemic bash -c 'test -x "$HOME/.cargo/bin/cargo"'; then
   sudo -u stemic bash -c 'curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal'
@@ -150,10 +153,16 @@ ufw allow OpenSSH >/dev/null; ufw allow 'Nginx Full' >/dev/null; ufw --force ena
 
 say "9/9 First backup and daily schedule"
 mkdir -p "$BACKUP_DIR"; chown postgres:postgres "$BACKUP_DIR"; chmod 700 "$BACKUP_DIR"
+# The backup password goes in the postgres user's ~/.pgpass (mode 600), not on the cron line.
+PG_HOME="$(getent passwd postgres | cut -d: -f6)"
+PGPASS="$PG_HOME/.pgpass"
+touch "$PGPASS"; grep -v '^127.0.0.1:5432:stemic:isp_migrator:' "$PGPASS" > "$PGPASS.new" || true
+printf '127.0.0.1:5432:stemic:isp_migrator:%s\n' "$MIG_PW" >> "$PGPASS.new"
+mv "$PGPASS.new" "$PGPASS"; chown postgres:postgres "$PGPASS"; chmod 600 "$PGPASS"
 cat > /etc/cron.d/stemic-backup <<CRON
-17 2 * * * postgres PGPASSWORD=$MIG_PW DATABASE_URL=postgres://isp_migrator@127.0.0.1:5432/stemic BACKUP_DIR=$BACKUP_DIR bash $APP_DIR/src/scripts/backup-database.sh >> /var/log/stemic-backup.log 2>&1
+17 2 * * * postgres DATABASE_URL=postgres://isp_migrator@127.0.0.1:5432/stemic BACKUP_DIR=$BACKUP_DIR bash $APP_DIR/src/scripts/backup-database.sh >> /var/log/stemic-backup.log 2>&1
 CRON
-sudo -u postgres env PGPASSWORD="$MIG_PW" DATABASE_URL=postgres://isp_migrator@127.0.0.1:5432/stemic BACKUP_DIR="$BACKUP_DIR" \
+sudo -u postgres env DATABASE_URL=postgres://isp_migrator@127.0.0.1:5432/stemic BACKUP_DIR="$BACKUP_DIR" \
   bash "$APP_DIR/src/scripts/backup-database.sh"
 
 cat <<DONE
