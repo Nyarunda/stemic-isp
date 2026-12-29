@@ -13,6 +13,14 @@ const props = defineProps<{ customerRef?: string; embedded?: boolean }>()
 const route = useRoute()
 const customerId = computed(() => props.customerRef ?? String(route.params.id))
 const customer = ref<Customer | null>(null)
+// The last three texts sent to this customer: what kind, what became of it, when. Never the text or number.
+type TextLine = { id: string; kind: string; state: string; created_at: string }
+const texts = ref<TextLine[]>([])
+const textKind: Record<string, string> = {
+  payment_receipt: 'Payment receipt', hotspot_pass: 'Hotspot pass', test: 'Test message', invoice_due: 'Invoice due',
+  invoice_overdue: 'Invoice overdue', subscription_expiry: 'Expiry reminder', campaign: 'Campaign', mpesa_alert: 'M-Pesa alert', network_alert: 'Network alert',
+}
+const textState: Record<string, string> = { queued: 'Waiting to send', sent: 'Sent', failed: 'Failed', skipped: 'Not sent' }
 const subscription = ref<Subscription | null>(null)
 const wallet = ref<Wallet | null>(null)
 const movements = ref<WalletMovement[]>([])
@@ -72,7 +80,7 @@ async function load() {
   preview.value = null
   try {
     const id = customerId.value
-    const [cust, sub, wal, moves, bills, paid, planList] = await Promise.all([
+    const [cust, sub, wal, moves, bills, paid, planList, recent] = await Promise.all([
       api<Customer>('GET', `/customers/${id}`),
       optional(api<Subscription>('GET', `/customers/${id}/subscription`)),
       api<Wallet>('GET', `/customers/${id}/wallet`),
@@ -80,10 +88,12 @@ async function load() {
       api<Invoice[]>('GET', `/invoices?customer_id=${id}&limit=20`),
       api<Payment[]>('GET', `/payments?customer_id=${id}&limit=20`),
       api<Plan[]>('GET', '/plans'),
+      optional(api<TextLine[]>('GET', `/customers/${id}/messages`)),
     ])
     const periodList = sub ? await api<ServicePeriod[]>('GET', `/subscriptions/${sub.id}/periods`) : []
     if (generation !== current) return
     customer.value = cust
+    texts.value = recent ?? []
     subscription.value = sub
     wallet.value = wal
     movements.value = moves
@@ -323,6 +333,23 @@ onUnmounted(() => { generation++ })
             </tbody>
           </table>
           <p v-if="!invoices.length" class="empty">No invoices yet.</p>
+        </div>
+      </div>
+
+      <div class="card card-flush">
+        <div class="card-header"><h2>Recent texts</h2><p class="description">The last three messages sent to this number.</p></div>
+        <div class="table-wrap">
+          <table v-if="texts.length">
+            <thead><tr><th>Sent</th><th>Message</th><th>Result</th></tr></thead>
+            <tbody>
+              <tr v-for="t in texts" :key="t.id">
+                <td>{{ formatTime(t.created_at) }}</td>
+                <td>{{ textKind[t.kind] ?? t.kind }}</td>
+                <td><span class="badge" :class="t.state === 'sent' ? 'badge-success' : t.state === 'failed' ? 'badge-destructive' : 'badge-outline'">{{ textState[t.state] ?? t.state }}</span></td>
+              </tr>
+            </tbody>
+          </table>
+          <p v-else class="empty">No texts sent to this customer yet.</p>
         </div>
       </div>
 

@@ -7,12 +7,13 @@ use axum::http::{Method, StatusCode};
 use common::{unique, TestApp};
 use serde_json::{json, Value};
 
+// Named so they sort first: the roster is capped, and a shared test database holds many platform staff.
 async fn add_staff(app: &TestApp, admin: &str, permissions: &[&str]) -> String {
     let created = app
         .post(
             "/api/platform/staff",
             Some(admin),
-            json!({ "username": unique("team").replace('-', "."), "display_name": "Team Member",
+            json!({ "username": unique("team").replace('-', "."), "display_name": "Aa Team Member",
                     "permissions": permissions }),
         )
         .await;
