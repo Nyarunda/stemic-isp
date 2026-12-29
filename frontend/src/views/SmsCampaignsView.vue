@@ -74,7 +74,7 @@ async function saveTemplate() {
   }
 }
 
-const tplActions: Action[] = [{ key: 'delete', label: 'Delete', destructive: true }]
+const tplActions: Action[] = [{ key: 'delete', label: 'Delete', destructive: true, icon: 'trash', short: 'Delete' }]
 async function actTemplate(row: Template, key: string) {
   if (key !== 'delete') return
   busy.value = true

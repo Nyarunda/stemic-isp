@@ -1,0 +1,22 @@
+// Small outline icons (24 x 24, stroke only) for row action buttons. Fixed strings written here,
+// never built from data, so they are safe to render as markup.
+export const actionIcons: Record<string, string> = {
+  view: '<path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/>',
+  support: '<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="3.5"/><path d="M5.6 5.6l3.9 3.9M14.5 14.5l3.9 3.9M18.4 5.6l-3.9 3.9M9.5 14.5l-3.9 3.9"/>',
+  edit: '<path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 013 3L7 19l-4 1 1-4z"/>',
+  recover: '<circle cx="7.5" cy="15.5" r="4.5"/><path d="M10.7 12.3L21 2M16 7l3 3M18.5 4.5l2 2"/>',
+  pause: '<path d="M7 4v16M17 4v16"/>',
+  play: '<path d="M7 4l13 8-13 8z"/>',
+  ban: '<circle cx="12" cy="12" r="9"/><path d="M5.6 5.6l12.8 12.8"/>',
+  shield: '<path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="M9 12l2 2 4-4"/>',
+  ticket: '<path d="M3 9a2 2 0 002-2V5h14v2a2 2 0 000 4v2a2 2 0 000 4v2H5v-2a2 2 0 00-2-2z"/><path d="M9 5v14" stroke-dasharray="2 2"/>',
+  plus: '<path d="M12 5v14M5 12h14"/>',
+  receipt: '<path d="M5 3h14v18l-3-2-2 2-2-2-2 2-2-2-3 2z"/><path d="M9 8h6M9 12h6"/>',
+  lock: '<rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 018 0v4"/>',
+  trash: '<path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/>',
+  check: '<path d="M4 12l5 5L20 6"/>',
+  power: '<path d="M12 3v9"/><path d="M6.3 6.6a8 8 0 1011.4 0"/>',
+  send: '<path d="M22 2L11 13M22 2l-7 20-4-9-9-4z"/>',
+  x: '<path d="M6 6l12 12M18 6L6 18"/>',
+  reset: '<path d="M3 12a9 9 0 109-9 9.8 9.8 0 00-6.7 2.7L3 8"/><path d="M3 3v5h5"/>',
+}

@@ -104,15 +104,15 @@ const actions: Record<string, { path: string; title: string; confirm: string; bu
 
 function rowActions(row: Customer): Action[] {
   const list: Action[] = []
-  if (can('tickets.read')) list.push({ key: 'tickets', label: 'Tickets' })
-  if (can('tickets.manage') && row.status !== 'closed') list.push({ key: 'new-ticket', label: 'New ticket' })
-  if (canBilling.value) list.push({ key: 'billing', label: 'Billing' })
+  if (can('tickets.read')) list.push({ key: 'tickets', label: 'Tickets', icon: 'ticket', short: 'Tickets' })
+  if (can('tickets.manage') && row.status !== 'closed') list.push({ key: 'new-ticket', label: 'New ticket', icon: 'plus', short: 'Ticket' })
+  if (canBilling.value) list.push({ key: 'billing', label: 'Billing', icon: 'receipt', short: 'Billing' })
   if (canManage.value && row.status !== 'closed') {
-    list.push({ key: 'edit', label: 'Edit' })
-    list.push({ key: 'network-login', label: 'Network login' })
-    list.push(row.status === 'active' ? { key: 'suspend', label: 'Suspend' } : { key: 'reactivate', label: 'Reactivate' })
-    list.push({ key: 'close', label: 'Close', destructive: true })
-  } else if (canManage.value && !row.erased_at) list.push({ key: 'erase', label: 'Erase details', destructive: true })
+    list.push({ key: 'edit', label: 'Edit', icon: 'edit', short: 'Edit' })
+    list.push({ key: 'network-login', label: 'Network login', icon: 'lock', short: 'Login' })
+    list.push(row.status === 'active' ? { key: 'suspend', label: 'Suspend', icon: 'pause', short: 'Suspend' } : { key: 'reactivate', label: 'Reactivate', icon: 'play', short: 'Resume' })
+    list.push({ key: 'close', label: 'Close', destructive: true, icon: 'ban', short: 'Close' })
+  } else if (canManage.value && !row.erased_at) list.push({ key: 'erase', label: 'Erase details', destructive: true, icon: 'trash', short: 'Erase' })
   return list
 }
 
