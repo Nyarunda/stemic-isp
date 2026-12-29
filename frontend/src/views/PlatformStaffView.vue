@@ -15,7 +15,7 @@ const busy = ref(false)
 const error = ref('')
 const search = ref('')
 const statusFilter = ref('')
-type Dialog = 'create' | 'permissions' | 'confirm' | 'handover' | null
+type Dialog = 'create' | 'permissions' | 'confirm' | 'handover' | 'view' | null
 const dialog = ref<Dialog>(null)
 const target = ref<StaffMember | null>(null)
 const confirmKind = ref<'suspend' | 'reactivate' | 'reset'>('suspend')
@@ -49,14 +49,17 @@ const confirmText = computed(() => {
 })
 
 function actions(m: StaffMember): Action[] {
-  if (m.id === session.me?.user_id || !canManage.value) return []
+  const view: Action = { key: 'view', label: 'View details', icon: 'view', short: 'View' }
+  if (m.id === session.me?.user_id || !canManage.value) return [view]
   return [
+    view,
     { key: 'permissions', label: 'Edit permissions', icon: 'shield', short: 'Access' },
     { key: 'reset', label: 'Reset password', icon: 'reset', short: 'Reset' },
     m.status === 'active' ? { key: 'suspend', label: 'Suspend', destructive: true, icon: 'ban', short: 'Suspend' } : { key: 'reactivate', label: 'Reactivate', icon: 'play', short: 'Resume' },
   ]
 }
 function rowAction(m: StaffMember, key: string) {
+  if (key === 'view') { target.value = m; dialog.value = 'view'; return }
   if (busy.value || m.id === session.me?.user_id || !canManage.value) return
   error.value = ''
   target.value = m
@@ -219,6 +222,21 @@ onMounted(load)
       </form>
     </AppDialog>
 
+    <AppDialog v-if="dialog === 'view' && target" :title="target.display_name" @close="close">
+      <div class="stack">
+        <dl class="details">
+          <dt>Username</dt><dd class="mono">{{ target.username ?? target.email ?? '—' }}</dd>
+          <dt>Mobile</dt><dd class="mono">{{ target.phone ?? '—' }}</dd>
+          <dt>Status</dt><dd>{{ target.status === 'disabled' ? 'suspended' : target.status }}</dd>
+          <dt>Password</dt><dd>{{ target.must_change_password ? 'Temporary, must change at first sign-in' : 'Set, changed ' + formatTime(target.password_changed_at) }}</dd>
+          <dt>Two-step</dt><dd>{{ target.mfa_enabled ? 'On' : 'Not set up' }}</dd>
+          <dt>Permissions</dt><dd><span v-for="key in target.permissions" :key="key" class="badge badge-outline">{{ label(key) }}</span><span v-if="target.permissions.length === 0" class="muted">None</span></dd>
+          <dt>Added</dt><dd>{{ formatTime(target.created_at) }}</dd>
+        </dl>
+        <div class="dialog-actions"><button class="btn btn-outline" type="button" @click="close">Close</button></div>
+      </div>
+    </AppDialog>
+
     <AppDialog v-if="dialog === 'confirm' && target" :title="confirmText.title" :busy="busy" @close="close">
       <div class="stack">
         <p v-if="error" class="error-text" role="alert">{{ error }}</p>
@@ -243,6 +261,9 @@ onMounted(load)
 </template>
 
 <style scoped>
+.details { display:grid; grid-template-columns:max-content 1fr; gap:8px 16px; margin:0; }
+.details dt { color:var(--muted-foreground); }
+.details dd { margin:0; }
 .stack { display:grid; gap:12px; }
 .actions-row { display:flex; flex-wrap:wrap; gap:8px; }
 .toolbar { display:flex; gap:12px; flex-wrap:wrap; align-items:flex-end; margin-bottom:8px; }
