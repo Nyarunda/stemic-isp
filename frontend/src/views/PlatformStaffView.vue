@@ -50,9 +50,9 @@ const confirmText = computed(() => {
 function actions(m: StaffMember): Action[] {
   if (m.id === session.me?.user_id || !canManage.value) return []
   return [
-    { key: 'permissions', label: 'Edit permissions' },
-    { key: 'reset', label: 'Reset password' },
-    m.status === 'active' ? { key: 'suspend', label: 'Suspend', destructive: true } : { key: 'reactivate', label: 'Reactivate' },
+    { key: 'permissions', label: 'Edit permissions', icon: 'shield' },
+    { key: 'reset', label: 'Reset password', icon: 'reset' },
+    m.status === 'active' ? { key: 'suspend', label: 'Suspend', destructive: true, icon: 'ban' } : { key: 'reactivate', label: 'Reactivate', icon: 'play' },
   ]
 }
 function rowAction(m: StaffMember, key: string) {

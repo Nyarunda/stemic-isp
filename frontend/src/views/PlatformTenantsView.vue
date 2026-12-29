@@ -74,13 +74,13 @@ function statusClass(t: TenantSummary) {
 }
 function canAttemptRecovery(t: TenantSummary) { return t.status === 'pending_owner' || t.status === 'active' }
 function actions(t: TenantSummary): Action[] {
-  const result: Action[] = [{ key: 'view', label: 'View details' }]
-  if (supportViews.value) result.push({ key: 'support', label: 'Support view' })
-  if (canManage.value) result.push({ key: 'contact', label: 'Edit' })
-  if (canManage.value && canAttemptRecovery(t)) result.push({ key: 'recover', label: 'Recover owner' })
-  if (canManage.value && t.status === 'active') result.push({ key: 'pause', label: 'Pause ISP' })
-  if (canManage.value && t.status === 'paused') result.push({ key: 'reactivate', label: 'Reactivate ISP' })
-  if (canManage.value && t.status !== 'closed') result.push({ key: 'close', label: 'Close ISP', destructive: true })
+  const result: Action[] = [{ key: 'view', label: 'View details', icon: 'view' }]
+  if (supportViews.value) result.push({ key: 'support', label: 'Support view', icon: 'support' })
+  if (canManage.value) result.push({ key: 'contact', label: 'Edit', icon: 'edit' })
+  if (canManage.value && canAttemptRecovery(t)) result.push({ key: 'recover', label: 'Recover owner', icon: 'recover' })
+  if (canManage.value && t.status === 'active') result.push({ key: 'pause', label: 'Pause ISP', icon: 'pause' })
+  if (canManage.value && t.status === 'paused') result.push({ key: 'reactivate', label: 'Reactivate ISP', icon: 'play' })
+  if (canManage.value && t.status !== 'closed') result.push({ key: 'close', label: 'Close ISP', destructive: true, icon: 'ban' })
   return result
 }
 function rowAction(t: TenantSummary, key: string) {
