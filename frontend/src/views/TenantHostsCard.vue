@@ -86,20 +86,33 @@ watch(() => props.tenantId, load)
       </table>
       <p v-else class="empty">No address yet.</p>
 
-      <form v-if="canManage && settings" class="stack" @submit.prevent="add({ label, base_domain: base })">
+      <form v-if="canManage && settings" class="sect" @submit.prevent="add({ label, base_domain: base })">
+        <h3 class="sect-title">Platform address</h3>
         <div class="field-row">
           <div class="field"><label for="th-label">Name</label><input id="th-label" v-model="label" class="input mono" maxlength="40" autocapitalize="none" autocomplete="off" placeholder="oxywifi" required /></div>
           <div class="field"><label for="th-base">Domain</label>
             <select id="th-base" v-model="base" class="input"><option v-for="d in settings.base_domains" :key="d" :value="d">{{ d }}</option></select>
           </div>
         </div>
-        <button class="btn btn-primary" :disabled="busy || !label || !base">Add address</button>
+        <div class="foot"><button class="btn btn-primary" :disabled="busy || !label || !base">Add address</button></div>
       </form>
-      <form v-if="canManage && settings" class="stack" @submit.prevent="add({ custom_host: custom })">
-        <div class="field"><label for="th-custom">Their own domain</label><input id="th-custom" v-model="custom" class="input mono" maxlength="253" autocapitalize="none" autocomplete="off" placeholder="www.oxywifi.net" /></div>
+      <form v-if="canManage && settings" class="sect" @submit.prevent="add({ custom_host: custom })">
+        <h3 class="sect-title">Their own domain</h3>
+        <div class="inline">
+          <div class="field"><label for="th-custom">Domain</label><input id="th-custom" v-model="custom" class="input mono" maxlength="253" autocapitalize="none" autocomplete="off" placeholder="www.oxywifi.net" /></div>
+          <button class="btn" :disabled="busy || !custom">Add domain</button>
+        </div>
         <p class="muted small">Check they own it and have pointed it at this server before adding it.</p>
-        <button class="btn" :disabled="busy || !custom">Add their domain</button>
       </form>
     </div>
   </div>
 </template>
+
+<style scoped>
+.sect { display:grid; gap:10px; padding-top:14px; margin-top:14px; border-top:1px solid var(--border); }
+.foot { display:flex; justify-content:flex-end; gap:8px; }
+.inline { display:flex; gap:8px; align-items:flex-end; }
+.inline .field { flex:1; min-width:0; }
+.status-row { display:flex; justify-content:space-between; align-items:center; gap:12px; flex-wrap:wrap; }
+.sect-title { margin:0; font-size:14px; font-weight:600; }
+</style>
