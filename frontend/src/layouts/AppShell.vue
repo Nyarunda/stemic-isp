@@ -58,7 +58,7 @@ interface NavItem { to: string; label: string; show: boolean }
 const groups = computed<{ label: string; items: NavItem[] }[]>(() => [
   {
     label: 'Overview',
-    items: [{ to: '/dashboard', label: 'Dashboard', show: !!me.value?.active_tenant }],
+    items: [{ to: '/dashboard', label: 'Dashboard', show: !!me.value?.active_tenant || canPlatform('platform.tenants.read') }],
   },
   {
     label: 'Business',
@@ -97,13 +97,25 @@ const groups = computed<{ label: string; items: NavItem[] }[]>(() => [
   {
     label: 'Platform',
     items: [
-      { to: '/platform/overview', label: 'Platform overview', show: canPlatform('platform.tenants.read') },
       { to: '/platform/health', label: 'Platform health', show: canPlatform('platform.tenants.read') },
       { to: '/platform/tenants', label: 'ISP organisations', show: canPlatform('platform.tenants.read') },
       { to: '/platform/staff', label: 'Support team', show: canPlatform('platform.staff.manage') },
     ],
   },
 ])
+
+// The menu entry for the page you are on, including its sub-pages (a customer's billing,
+// one ISP's page): the longest matching address wins, so /sms/campaigns does not also light up /sms.
+const activeTo = computed(() => {
+  const path = route.path
+  let best = ''
+  for (const group of groups.value) {
+    for (const item of group.items) {
+      if (item.show && (path === item.to || path.startsWith(item.to + '/')) && item.to.length > best.length) best = item.to
+    }
+  }
+  return best
+})
 
 async function switchTenant(event: Event) {
   const id = (event.target as HTMLSelectElement).value
@@ -141,7 +153,7 @@ async function signOut() {
           <div v-if="group.items.some((i) => i.show)" class="group">
             <div class="group-label">{{ collapsed ? '·' : group.label }}</div>
             <template v-for="item in group.items" :key="item.to">
-              <RouterLink v-if="item.show" :to="item.to" class="menu-item" exact-active-class="active" :title="item.label">
+              <RouterLink v-if="item.show" :to="item.to" class="menu-item" :class="{ active: item.to === activeTo }" :aria-current="item.to === activeTo ? 'page' : undefined" :title="item.label">
                 <span class="menu-mark" aria-hidden="true">{{ mark(item.label) }}</span>
                 <span class="menu-label">{{ item.label }}</span>
               </RouterLink>
