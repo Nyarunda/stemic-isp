@@ -4,6 +4,7 @@ import AppDialog from '../components/AppDialog.vue'
 import RowActions, { type Action } from '../components/RowActions.vue'
 import CustomerTicketsDialog from '../components/CustomerTicketsDialog.vue'
 import CustomerBillingDialog from '../components/CustomerBillingDialog.vue'
+import CustomersImportDialog from '../components/CustomersImportDialog.vue'
 import { notify } from '../ui'
 import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
@@ -20,6 +21,7 @@ const added = ref<Customer | null>(null)
 const login = ref<{ name: string; username: string; password: string } | null>(null)
 const loginAsk = ref<Customer | null>(null)
 const pending = ref<{ row: Customer; name: keyof typeof actions } | null>(null)
+const importing = ref(false)
 const search = ref('')
 // The dashboard and sidebar open this page with ?status=no_pass.
 const route = useRoute()
@@ -189,7 +191,7 @@ onUnmounted(() => { generation++; clearTimeout(timer) })
         <p class="description">Customer records for this ISP. The account number is what customers will use when paying by M-Pesa.</p>
       </div>
       <div v-if="canManage" class="dialog-actions">
-        <RouterLink class="btn btn-outline" to="/customers/import">Import from CSV</RouterLink>
+        <button class="btn btn-outline" type="button" :disabled="busy" @click="importing = true">Import from CSV</button>
         <button class="btn" type="button" :disabled="busy" @click="openForm('create')">Add customer</button>
       </div>
     </div>
@@ -278,6 +280,7 @@ onUnmounted(() => { generation++; clearTimeout(timer) })
       </div>
     </div>
     <CustomerTicketsDialog v-if="windowFor && windowFor.kind !== 'billing'" :customer-id="windowFor.row.id" :name="windowFor.row.name" :create="windowFor.kind === 'new-ticket'" @close="windowFor = null" />
+  <CustomersImportDialog v-if="importing" @close="importing = false" @imported="load()" />
   <CustomerBillingDialog v-if="windowFor && windowFor.kind === 'billing'" :customer-id="windowFor.row.id" :name="windowFor.row.name" @close="windowFor = null" />
 </div>
 </template>

@@ -8,6 +8,9 @@ import { can } from '../session'
 interface RowReport { row: number; ok: boolean; problem: string | null }
 interface Report { dry_run: boolean; rows: number; problems: number; imported: number; report: RowReport[] }
 
+// Opened as a window over the customer list (embedded) or as its own page.
+const props = defineProps<{ embedded?: boolean }>()
+const emit = defineEmits<{ imported: [] }>()
 const csv = ref('')
 const report = ref<Report | null>(null)
 const busy = ref(false)
@@ -35,6 +38,7 @@ async function run(dryRun: boolean) {
     report.value = r
     if (!dryRun) {
       done.value = r.imported
+      emit('imported')
       csv.value = ''
       notify('success', 'created')
     }
@@ -47,14 +51,15 @@ async function run(dryRun: boolean) {
 </script>
 
 <template>
-  <div class="page">
-    <div class="page-head">
+  <div :class="props.embedded ? 'stack' : 'page'">
+    <div v-if="!props.embedded" class="page-head">
       <div>
         <h1>Import customers</h1>
         <p class="muted">Add customers from a CSV file. The first row names the columns: name and phone are required; email, site and notes are optional. Up to 500 customers per file. Nobody is added unless every row is good.</p>
       </div>
       <RouterLink class="btn btn-outline" to="/customers">Back to customers</RouterLink>
     </div>
+    <p v-else class="muted">The first row names the columns: name and phone are required; email, site and notes are optional. Up to 500 customers per file. Check the file first, then add.</p>
     <p v-if="!canManage" class="notice">You can view this page but not import.</p>
     <p v-if="error" class="error-text" role="alert">{{ error }}</p>
     <p v-if="done" class="notice" role="status">{{ done }} customers added.</p>
