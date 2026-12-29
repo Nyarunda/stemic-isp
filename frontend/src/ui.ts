@@ -74,6 +74,8 @@ export function notify(kind:Kind, notice:Notice) {
 
 /** Map a failed request to a fixed toast. Never shows the server body. */
 export function notifyApiFailure(method: string, path: string, status: number, code: string) {
+  // Being signed out is a normal answer to the start-up session check, not an error to announce.
+  if (path === '/auth/me' && status === 401) return
   if (code === 'invitation_delivery_not_configured') return notify('error', 'invitationConfig')
   if (code === 'bad_origin') return notify('error', 'originBlocked')
   if (path.startsWith('/auth/login') && status < 500) return notify('error', 'signInFailed')
