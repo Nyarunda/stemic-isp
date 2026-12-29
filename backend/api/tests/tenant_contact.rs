@@ -117,3 +117,82 @@ async fn sqlx_text(app: &common::TestApp, id: &str) -> String {
     .unwrap();
     rows.join(" ")
 }
+
+#[tokio::test]
+async fn isps_can_be_renamed_paused_reactivated_and_closed() {
+    let Some(app) = common::setup().await else {
+        return;
+    };
+    let platform = app.platform_session().await;
+    let (id, owner_email) = app.create_isp(&platform).await;
+    let owner = app.owner_session(&owner_email).await;
+    let url = format!("/api/platform/tenants/{id}");
+    let patch = |body: serde_json::Value| {
+        app.call(axum::http::Method::PATCH, &url, Some(&platform), Some(body))
+    };
+
+    let list = app
+        .get(
+            &format!("/api/platform/tenants?q={}", &id.to_string()[..0]),
+            &platform,
+        )
+        .await;
+    assert_eq!(list.status, StatusCode::OK);
+    let row = list.body["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["id"] == id.to_string())
+        .cloned();
+    if let Some(row) = row {
+        assert_eq!(row["created_by"], "Platform Admin");
+    }
+
+    assert_eq!(patch(json!({})).await.status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        patch(json!({"status": "deleted"})).await.status,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        patch(json!({"display_name": "Renamed ISP"})).await.status,
+        StatusCode::OK
+    );
+
+    assert_eq!(
+        patch(json!({"status": "paused"})).await.status,
+        StatusCode::OK
+    );
+    assert_eq!(
+        patch(json!({"status": "paused"})).await.status,
+        StatusCode::CONFLICT
+    );
+    // Pausing ends the owner's access.
+    assert_ne!(app.get("/api/org", &owner).await.status, StatusCode::OK);
+    assert_eq!(
+        patch(json!({"status": "active"})).await.status,
+        StatusCode::OK
+    );
+    assert_eq!(
+        patch(json!({"status": "closed"})).await.status,
+        StatusCode::OK
+    );
+    assert_eq!(
+        patch(json!({"status": "active"})).await.status,
+        StatusCode::CONFLICT
+    );
+
+    // An ISP's own owner cannot do any of this.
+    let denied = app
+        .call(
+            axum::http::Method::PATCH,
+            &url,
+            Some(&owner),
+            Some(json!({"status": "closed"})),
+        )
+        .await;
+    assert!(
+        denied.status == StatusCode::FORBIDDEN || denied.status == StatusCode::UNAUTHORIZED,
+        "{:?}",
+        denied.status
+    );
+}

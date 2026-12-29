@@ -61,6 +61,11 @@ contact mobile number (optional; set it when you create the ISP or with **Edit m
 staff count and date. You can search by name, slug, account number or mobile number. Changing the mobile
 number is recorded in the audit log without the number itself.
 
+Each row's menu opens a window: **View details** (account, web address, mobile, status, who created it),
+**Edit** (name and mobile), **Pause ISP**, **Reactivate ISP** and **Close ISP**. Pausing or closing signs the
+ISP's staff out and stops them signing in; nothing is deleted. Closing asks you to type the ISP's name and
+cannot be undone from the app. There is no delete: an ISP's money records must stay.
+
 **Support team** shows each person's mobile number (if one was recorded) and whether their password is a
 temporary one or has been set and when it last changed. The system never stores or shows a password in
 readable form, and no screen or export shows the stored password code (hash). To help someone who is locked
