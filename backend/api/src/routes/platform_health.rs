@@ -18,6 +18,9 @@ use crate::state::AppState;
 /// Most ISPs checked in one request; the list says when more exist.
 const MAX_ISPS: i64 = 200;
 
+/// An event that has waited longer than this (ten minutes) means the relay is stuck or behind.
+const OUTBOX_LAG_LIMIT_SECONDS: i64 = 600;
+
 pub async fn readiness(State(state): State<AppState>, ctx: AuthContext) -> ApiResult<Json<Value>> {
     ctx.require_platform(PlatformPermission::TenantsRead)?;
     let mut tx = db::begin_scoped(&state.pool, &ctx.platform_scope()).await?;
@@ -82,6 +85,16 @@ pub async fn health(State(state): State<AppState>, ctx: AuthContext) -> ApiResul
         .fetch_one(&state.pool)
         .await?;
     let db_ms = started.elapsed().as_millis() as i64;
+    // Events that are due but not yet handed on. Counts and ages only; no payload.
+    let mut tx = db::begin_scoped(&state.pool, &Scope::system_worker()).await?;
+    let (waiting, oldest_seconds): (i64, Option<i64>) = sqlx::query_as(
+        "SELECT count(*), floor(extract(epoch FROM now() - min(created_at)))::bigint \
+           FROM isp.outbox_events WHERE published_at IS NULL AND available_at <= now()",
+    )
+    .fetch_one(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    let outbox_ok = oldest_seconds.is_none_or(|s| s <= OUTBOX_LAG_LIMIT_SECONDS);
     let c = &state.config;
     let check = |key: &str, label: &str, ok: bool, note: &str| json!({ "key": key, "label": label, "status": if ok { "ok" } else { "attention" }, "note": note });
     let origin_https = c.app_origin.starts_with("https://");
@@ -129,6 +142,12 @@ pub async fn health(State(state): State<AppState>, ctx: AuthContext) -> ApiResul
             "The token FreeRADIUS must present is set.",
         ),
         check(
+            "outbox",
+            "Background events are keeping up",
+            outbox_ok,
+            "No event has been waiting longer than the limit shown below.",
+        ),
+        check(
             "sms",
             "Text messages enabled on the platform",
             state.sms.enabled(),
@@ -140,6 +159,7 @@ pub async fn health(State(state): State<AppState>, ctx: AuthContext) -> ApiResul
         "items": items, "attention": attention,
         "database_ms": db_ms, "schema_version": version,
         "pool": { "size": state.pool.size(), "idle": state.pool.num_idle() },
+        "outbox": { "waiting": waiting, "oldest_seconds": oldest_seconds, "limit_seconds": OUTBOX_LAG_LIMIT_SECONDS },
         "note": "Disk space, memory, backups and restore tests are checked by your operations tools, not here. See docs/operations.md.",
     })))
 }

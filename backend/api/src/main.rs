@@ -19,7 +19,18 @@ async fn main() -> Result<(), Box<dyn Error>> {
         .ok()
         .and_then(|v| v.parse().ok())
         .unwrap_or(16);
+    let statement_timeout =
+        isp_api::db::statement_timeout_ms(std::env::var("DB_STATEMENT_TIMEOUT_MS").ok().as_deref());
     let pool = PgPoolOptions::new()
+        .after_connect(move |conn, _meta| {
+            Box::pin(async move {
+                // Fixed number from our own parser, never request input.
+                sqlx::query(&format!("SET statement_timeout = {statement_timeout}"))
+                    .execute(conn)
+                    .await?;
+                Ok(())
+            })
+        })
         .max_connections(max_connections)
         .min_connections(0)
         .acquire_timeout(Duration::from_secs(2))

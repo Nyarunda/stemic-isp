@@ -44,12 +44,35 @@ repository.
 ## Platform health page
 **Platform health** (platform staff only) shows what the platform can know about itself: the database
 answers (and how fast), the schema is up to date, cookies are secure, the public address is HTTPS,
-pretend payments are off, trusted proxies are set, RADIUS is configured, text messages are enabled. It
+pretend payments are off, trusted proxies are set, RADIUS is configured, background events are keeping up, text messages are enabled. It
 also lists each ISP's readiness: what is still missing, counts and labels only, no customer data.
+
+**Background events** looks at the oldest event that is due but has not been handed on yet. It shows a
+warning when one has waited more than 10 minutes, which means the background relay is stuck or behind.
+The page shows how many are waiting and the age of the oldest, nothing about what they contain.
 
 It does **not** check disk space, memory, certificate expiry, backups or restores. Use your server's
 monitoring for those, and the restore check above for backups. Treat "no warnings" as "settings look
 right", never as proof the system is healthy.
+
+## Slow queries and the database time limit
+Every database statement from the API is cancelled after **30 seconds** so one slow query cannot hold a
+connection forever. Change it with `DB_STATEMENT_TIMEOUT_MS` in the API's environment (kept between 1000
+and 300000). A cancelled statement shows as a failed request, and Postgres logs
+`canceling statement due to statement timeout`. If that appears, find the query rather than raising the limit.
+
+Turn on slow-query tracking in Postgres once (this needs a Postgres restart, so do it in a quiet hour):
+
+1. In `postgresql.conf` set `shared_preload_libraries = 'pg_stat_statements'` and
+   `log_min_duration_statement = 500` (log anything over half a second).
+2. Restart Postgres, then run `CREATE EXTENSION IF NOT EXISTS pg_stat_statements;` as the database owner.
+3. Weekly, look at the slowest by total time:
+   `SELECT calls, round(total_exec_time) AS total_ms, round(mean_exec_time) AS mean_ms, left(query, 80) FROM pg_stat_statements ORDER BY total_exec_time DESC LIMIT 10;`
+4. For one slow query, run it with `EXPLAIN (ANALYZE, BUFFERS)` on a copy or in a quiet hour, and keep the
+   plan with the date.
+
+Query texts in these views use placeholders, not values, but treat the output as internal anyway and do
+not paste it into chats or tickets.
 
 ## Site down and back texts
 
