@@ -1,13 +1,14 @@
 <script setup lang="ts">
 import AppDialog from '../components/AppDialog.vue'
 import RowActions, { type Action } from '../components/RowActions.vue'
-import { useRouter } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { notify } from '../ui'
 import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { api, formatTime, type Customer } from '../api'
 import { can, session } from '../session'
 
 const router = useRouter()
+const route = useRoute()
 const rows = ref<Customer[]>([])
 const next = ref<string | null>(null)
 const loading = ref(false)
@@ -19,7 +20,7 @@ const login = ref<{ name: string; username: string; password: string } | null>(n
 const loginAsk = ref<Customer | null>(null)
 const pending = ref<{ row: Customer; name: keyof typeof actions } | null>(null)
 const search = ref('')
-const status = ref('')
+const status = ref(typeof route.query.status === 'string' ? route.query.status : '')
 const mode = ref<'create' | 'edit' | null>(null)
 const selected = ref<Customer | null>(null)
 const form = reactive({ name: '', phone: '', email: '', site: '', notes: '' })
@@ -168,6 +169,7 @@ async function confirmAction() {
 
 onMounted(() => load())
 watch([search, status], reloadSoon)
+watch(() => route.query.status, (value) => { status.value = typeof value === 'string' ? value : '' })
 watch(() => session.me?.active_tenant?.id, () => { clearForm(); pending.value = null; added.value = null; void load() })
 onUnmounted(() => { generation++; clearTimeout(timer) })
 </script>
@@ -244,6 +246,7 @@ onUnmounted(() => { generation++; clearTimeout(timer) })
             <option value="active">Active</option>
             <option value="suspended">Suspended</option>
             <option value="closed">Closed</option>
+            <option value="expired">No active pass</option>
           </select>
         </div>
       </div>
