@@ -346,6 +346,14 @@ pub fn app(state: AppState) -> Router {
             "/mpesa/credentials/{environment}",
             put(mpesa::put_credentials),
         )
+        .route(
+            "/mpesa/blocked-numbers",
+            get(routes::stk_blocks::list).post(routes::stk_blocks::add),
+        )
+        .route(
+            "/mpesa/blocked-numbers/{phone}",
+            axum::routing::delete(routes::stk_blocks::remove),
+        )
         .route("/mpesa/callbacks", get(mpesa_callbacks::get_status))
         .route(
             "/mpesa/callbacks/allowed-ips",
