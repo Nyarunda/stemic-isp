@@ -20,6 +20,7 @@ const invoices = ref<Invoice[]>([])
 const payments = ref<Payment[]>([])
 const periods = ref<ServicePeriod[]>([])
 const plans = ref<Plan[]>([])
+const sms = ref<{ id: string; kind: string; state: string; created_at: string; sent_at: string | null }[]>([])
 const loading = ref(true)
 const busy = ref(false)
 const error = ref('')
@@ -51,6 +52,28 @@ async function optional<T>(request: Promise<T>): Promise<T | null> {
   }
 }
 
+// Last 7 days of payments for this customer, newest first.
+const days = computed(() => {
+  const out: { day: string; amount_minor: number; count: number }[] = []
+  const now = new Date()
+  for (let i = 6; i >= 0; i--) {
+    const d = new Date(now)
+    d.setDate(d.getDate() - i)
+    const iso = d.toISOString().slice(0, 10)
+    const dayPayments = payments.value.filter((p) => p.received_at.slice(0, 10) === iso)
+    out.push({
+      day: iso,
+      amount_minor: dayPayments.reduce((s, p) => s + p.amount_minor, 0),
+      count: dayPayments.length,
+    })
+  }
+  return out
+})
+const maxDay = computed(() => Math.max(1, ...days.value.map((d) => d.amount_minor)))
+const dayLabel = (iso: string) => new Date(iso + 'T00:00:00').toLocaleDateString('en-KE', { weekday: 'short' })
+
+const recentSms = computed(() => sms.value.slice(0, 3))
+
 async function load() {
   const current = ++generation
   loading.value = true
@@ -68,6 +91,14 @@ async function load() {
       api<Plan[]>('GET', '/plans'),
     ])
     const periodList = sub ? await api<ServicePeriod[]>('GET', `/subscriptions/${sub.id}/periods`) : []
+    // Recent SMS for this phone, if any. List endpoint returns no body text.
+    let notices: typeof sms.value = []
+    if (cust.phone && can('customers.read')) {
+      try {
+        const all = await api<{ id: string; kind: string; phone: string; state: string; created_at: string; sent_at: string | null }[]>('GET', '/sms/messages')
+        notices = all.filter((n) => n.phone === cust.phone).slice(0, 10)
+      } catch { /* SMS may be off; ignore */ }
+    }
     if (generation !== current) return
     customer.value = cust
     subscription.value = sub
@@ -77,6 +108,7 @@ async function load() {
     payments.value = paid
     periods.value = periodList
     plans.value = planList
+    sms.value = notices
   } catch (e) {
     if (generation === current) error.value = message(e)
   } finally {
@@ -198,6 +230,8 @@ async function refund(period: ServicePeriod) {
 const kindLabels: Record<string, string> = {
   payment: 'Payment', invoice_settlement: 'Invoice paid', adjustment: 'Adjustment',
   reversal: 'Reversal', refund: 'Refund',
+  payment_receipt: 'Receipt', hotspot_pass: 'Pass', invoice_due: 'Due', invoice_overdue: 'Overdue',
+  subscription_expiry: 'Expiry', campaign: 'Campaign', test: 'Test',
 }
 const label = (kind: string) => kindLabels[kind] ?? kind
 const planName = computed(() => plans.value.find((p) => p.id === subscription.value?.plan_id)?.name ?? 'Plan')
@@ -255,6 +289,19 @@ onUnmounted(() => { generation++ })
             <div class="field"><label for="a-reason">Reason</label><input id="a-reason" v-model="adjustForm.reason" class="input" maxlength="200" /></div>
             <button class="btn btn-outline" type="submit" :disabled="busy">Adjust</button>
           </form>
+        </div>
+      </div>
+
+      <div v-if="payments.length" class="card">
+        <div class="card-header"><h2>Payments, last 7 days</h2><p class="description">Money received from this customer</p></div>
+        <div class="card-content">
+          <ul class="bars" role="list" aria-label="Payments received per day">
+            <li v-for="d in days" :key="d.day" :title="dayLabel(d.day) + ': ' + formatKes(d.amount_minor) + ' from ' + d.count + ' payment' + (d.count === 1 ? '' : 's')">
+              <span class="bar-value">{{ d.amount_minor ? formatKes(d.amount_minor).replace('KES ', '') : '' }}</span>
+              <span class="bar" :style="{ height: Math.max(d.amount_minor ? 4 : 2, Math.round((d.amount_minor / maxDay) * 100)) + 'px' }" :class="{ empty: !d.amount_minor }" />
+              <span class="bar-label">{{ dayLabel(d.day) }}</span>
+            </li>
+          </ul>
         </div>
       </div>
 
@@ -361,6 +408,26 @@ onUnmounted(() => { generation++ })
           <p v-if="!movements.length" class="empty">No wallet activity yet.</p>
         </div>
       </div>
+
+      <div v-if="customer.phone" class="card card-flush">
+        <div class="card-header">
+          <h2>Recent SMS</h2>
+          <p class="description">Last notices sent to {{ customer.phone }}. Message text is not shown.</p>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>When</th><th>Kind</th><th>State</th></tr></thead>
+            <tbody>
+              <tr v-for="n in recentSms" :key="n.id">
+                <td>{{ formatTime(n.sent_at ?? n.created_at) }}</td>
+                <td>{{ label(n.kind) }}</td>
+                <td><span class="badge" :class="n.state === 'sent' ? 'badge-success' : n.state === 'failed' ? 'badge-destructive' : 'badge-outline'">{{ n.state }}</span></td>
+              </tr>
+            </tbody>
+          </table>
+          <p v-if="!recentSms.length" class="empty">No SMS for this number yet.</p>
+        </div>
+      </div>
     </template>
   </div>
 </template>
@@ -368,4 +435,10 @@ onUnmounted(() => { generation++ })
 <style scoped>
 .actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 .stack { display: flex; flex-direction: column; gap: 10px; }
+.bars { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 8px; align-items: end; height: 120px; }
+.bars li { display: flex; flex-direction: column; align-items: center; justify-content: flex-end; gap: 4px; height: 100%; min-width: 0; }
+.bar { width: 100%; max-width: 36px; background: var(--primary); border-radius: var(--radius-sm) var(--radius-sm) 0 0; }
+.bar.empty { background: var(--border); }
+.bar-value { font-size: 11px; color: var(--muted-foreground); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
+.bar-label { font-size: 12px; color: var(--muted-foreground); }
 </style>
