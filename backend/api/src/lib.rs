@@ -187,6 +187,14 @@ pub fn app(state: AppState) -> Router {
         .route("/expenses", get(expenses::list).post(expenses::create))
         .route("/expenses/{id}/void", post(expenses::void))
         .route(
+            "/expenses/reminders",
+            get(expenses::list_reminders).post(expenses::create_reminder),
+        )
+        .route(
+            "/expenses/reminders/{id}",
+            post(expenses::set_reminder_active),
+        )
+        .route(
             "/journal/entries/{entry_id}/reverse",
             post(journal_routes::reverse_entry),
         )
@@ -389,6 +397,7 @@ pub fn app(state: AppState) -> Router {
             get(vouchers::list_agents).post(vouchers::create_agent),
         )
         .route("/agents/{id}/float", post(vouchers::top_up))
+        .route("/agents/{id}/statement", get(vouchers::agent_statement))
         .route(
             "/agents/{id}/batches",
             get(vouchers::list_batches).post(vouchers::create_batch),

@@ -131,3 +131,109 @@ async fn expenses_refuse_bad_input_and_non_expense_accounts() {
         .await;
     assert_eq!(denied.status, StatusCode::FORBIDDEN, "{:?}", denied.body);
 }
+
+#[tokio::test]
+async fn a_monthly_reminder_turns_paid_when_the_expense_is_recorded() {
+    let Some(app) = common::setup().await else {
+        return;
+    };
+    let platform = app.platform_session().await;
+    let (_, owner_email) = app.create_isp(&platform).await;
+    let owner = app.owner_session(&owner_email).await;
+    let bandwidth = category(&app, &owner).await;
+
+    let made = app
+        .post(
+            "/api/expenses/reminders",
+            Some(&owner),
+            json!({"account_id": bandwidth, "label": "Upstream link", "supplier": "Upstream Ltd",
+                   "amount_minor": 1_500_000, "day_of_month": 1}),
+        )
+        .await;
+    assert_eq!(made.status, StatusCode::CREATED, "{:?}", made.body);
+    assert_eq!(made.body["category"], "Bandwidth and upstream");
+    assert_eq!(made.body["active"], true);
+    // Day 1 has come by now, and nothing is recorded yet.
+    assert_eq!(made.body["status"], "due");
+    let id = made.body["id"].as_str().unwrap().to_string();
+
+    // Recording that supplier's expense for today makes it paid; another supplier does not.
+    let other = app
+        .post(
+            "/api/expenses",
+            Some(&owner),
+            json!({"account_id": bandwidth, "method": "cash", "amount_minor": 100, "paid_on": "2020-01-01",
+                   "supplier": "Someone else", "idempotency_key": unique("exp")}),
+        )
+        .await;
+    assert_eq!(other.status, StatusCode::CREATED, "{:?}", other.body);
+    let list = app.get("/api/expenses/reminders", &owner).await;
+    assert_eq!(list.body[0]["status"], "due");
+
+    // Today in Nairobi (UTC+3), the same day the server uses.
+    let nairobi = time::OffsetDateTime::now_utc() + time::Duration::hours(3);
+    let day = format!(
+        "{:04}-{:02}-{:02}",
+        nairobi.year(),
+        u8::from(nairobi.month()),
+        nairobi.day()
+    );
+    let paid = app
+        .post(
+            "/api/expenses",
+            Some(&owner),
+            json!({"account_id": bandwidth, "method": "mpesa", "amount_minor": 1_500_000, "paid_on": day,
+                   "supplier": "Upstream Ltd", "idempotency_key": unique("exp")}),
+        )
+        .await;
+    assert_eq!(paid.status, StatusCode::CREATED, "{:?}", paid.body);
+    let list = app.get("/api/expenses/reminders", &owner).await;
+    assert_eq!(list.body[0]["status"], "paid");
+
+    // Voiding the expense makes it due again.
+    let void = app
+        .post(
+            &format!("/api/expenses/{}/void", paid.body["id"].as_str().unwrap()),
+            Some(&owner),
+            json!({}),
+        )
+        .await;
+    assert_eq!(void.status, StatusCode::OK, "{:?}", void.body);
+    let list = app.get("/api/expenses/reminders", &owner).await;
+    assert_eq!(list.body[0]["status"], "due");
+
+    // Switch it off; it stays listed, marked inactive.
+    let off = app
+        .post(
+            &format!("/api/expenses/reminders/{id}"),
+            Some(&owner),
+            json!({"active": false}),
+        )
+        .await;
+    assert_eq!(off.status, StatusCode::OK, "{:?}", off.body);
+    assert_eq!(off.body["active"], false);
+
+    // Bad input is refused.
+    for body in [
+        json!({"account_id": bandwidth, "label": "", "day_of_month": 5}),
+        json!({"account_id": bandwidth, "label": "x", "day_of_month": 29}),
+        json!({"account_id": bandwidth, "label": "x", "day_of_month": 5, "amount_minor": 0}),
+    ] {
+        let bad = app
+            .post("/api/expenses/reminders", Some(&owner), body)
+            .await;
+        assert_eq!(bad.status, StatusCode::BAD_REQUEST, "{:?}", bad.body);
+    }
+    let not_expense = app.get("/api/accounts", &owner).await.body[0]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let wrong = app
+        .post(
+            "/api/expenses/reminders",
+            Some(&owner),
+            json!({"account_id": not_expense, "label": "x", "day_of_month": 5}),
+        )
+        .await;
+    assert_eq!(wrong.status, StatusCode::BAD_REQUEST, "{:?}", wrong.body);
+}

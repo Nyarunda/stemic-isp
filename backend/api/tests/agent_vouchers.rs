@@ -255,6 +255,39 @@ async fn a_batch_is_paid_from_float_and_redeems_once_with_commission_and_books()
         .await;
     assert_eq!(batches.body[0]["issued"], 2);
     assert_eq!(batches.body[0]["redeemed"], 1);
+
+    // The statement lists every float line with a running balance, and the totals add up to the float.
+    let statement = app
+        .get(&format!("/api/agents/{agent}/statement"), &isp.admin)
+        .await;
+    assert_eq!(statement.status, StatusCode::OK, "{:?}", statement.body);
+    assert_eq!(statement.body["topups_minor"], 100_000);
+    assert_eq!(statement.body["batches_minor"], 3 * face);
+    assert_eq!(statement.body["commission_minor"], commission);
+    assert_eq!(statement.body["refunds_minor"], 0);
+    assert_eq!(
+        statement.body["float_minor"],
+        100_000 - 3 * face + commission
+    );
+    let lines = statement.body["lines"].as_array().unwrap();
+    assert_eq!(lines.len(), 3);
+    assert_eq!(lines[0]["balance_minor"], statement.body["float_minor"]);
+    assert_eq!(lines[2]["kind"], "topup");
+    assert_eq!(lines[2]["balance_minor"], 100_000);
+    // Another ISP's agent id is not found, and the viewer role cannot read it.
+    let other = isp_second(&app).await;
+    assert_eq!(
+        app.get(&format!("/api/agents/{agent}/statement"), &other.admin)
+            .await
+            .status,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        app.get(&format!("/api/agents/{agent}/statement"), &isp.viewer)
+            .await
+            .status,
+        StatusCode::FORBIDDEN
+    );
 }
 
 #[tokio::test]

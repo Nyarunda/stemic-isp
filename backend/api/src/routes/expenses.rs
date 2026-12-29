@@ -301,3 +301,202 @@ pub async fn void(
     tx.commit().await?;
     Ok(Json(view))
 }
+
+// ----- monthly reminders -----
+
+#[derive(Serialize, sqlx::FromRow)]
+pub struct ReminderView {
+    pub id: Uuid,
+    pub account_id: Uuid,
+    pub category: String,
+    pub label: String,
+    pub supplier: String,
+    pub amount_minor: Option<i64>,
+    pub day_of_month: i32,
+    pub active: bool,
+    /// paid (an expense for this category and supplier is on the books this month), due (the day has
+    /// come), soon (within five days) or later.
+    pub status: String,
+}
+
+const REMINDER_SQL: &str = "\
+WITH t AS (SELECT (now() AT TIME ZONE $2)::date AS today) \
+SELECT r.id, r.account_id, a.name AS category, r.label, r.supplier, r.amount_minor, r.day_of_month, r.active, \
+       CASE \
+         WHEN EXISTS (SELECT 1 FROM isp.expenses x \
+                       WHERE x.tenant_id = r.tenant_id AND x.account_id = r.account_id AND x.supplier = r.supplier \
+                         AND date_trunc('month', x.paid_on) = date_trunc('month', t.today) \
+                         AND NOT EXISTS (SELECT 1 FROM isp.journal_entries j \
+                                          WHERE j.tenant_id = x.tenant_id AND j.reverses_entry_id = x.entry_id)) THEN 'paid' \
+         WHEN extract(day FROM t.today) >= r.day_of_month THEN 'due' \
+         WHEN extract(day FROM t.today) >= r.day_of_month - 5 THEN 'soon' \
+         ELSE 'later' END AS status \
+  FROM isp.expense_reminders r \
+  JOIN isp.accounts a ON a.tenant_id = r.tenant_id AND a.id = r.account_id, t \
+ WHERE r.tenant_id = $1 \
+ ORDER BY r.active DESC, r.day_of_month, r.label, r.id \
+ LIMIT 200";
+
+pub async fn list_reminders(
+    State(state): State<AppState>,
+    ctx: AuthContext,
+) -> ApiResult<Json<Vec<ReminderView>>> {
+    let tenant = ctx.require_tenant(Permission::JournalRead)?;
+    let mut tx = db::begin_scoped(&state.pool, &ctx.tenant_scope(tenant)).await?;
+    let rows = sqlx::query_as::<_, ReminderView>(REMINDER_SQL)
+        .bind(tenant.tenant_id)
+        .bind(BUSINESS_TZ)
+        .fetch_all(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(Json(rows))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NewReminder {
+    pub account_id: Uuid,
+    pub label: String,
+    #[serde(default)]
+    pub supplier: String,
+    pub amount_minor: Option<i64>,
+    pub day_of_month: i32,
+}
+
+pub async fn create_reminder(
+    State(state): State<AppState>,
+    meta: ClientMeta,
+    ctx: AuthContext,
+    Json(request): Json<NewReminder>,
+) -> ApiResult<(StatusCode, Json<ReminderView>)> {
+    let tenant = ctx.require_tenant(Permission::JournalPost)?;
+    let label = request.label.trim();
+    let supplier = request.supplier.trim();
+    if label.is_empty() || label.chars().count() > 80 {
+        return Err(bad("the name is 1 to 80 characters"));
+    }
+    if supplier.chars().count() > 120 {
+        return Err(bad("the supplier is at most 120 characters"));
+    }
+    if !(1..=28).contains(&request.day_of_month) {
+        return Err(bad("pick a day from 1 to 28"));
+    }
+    if let Some(amount) = request.amount_minor {
+        if !valid_money(amount) {
+            return Err(bad("enter an amount greater than zero, or leave it empty"));
+        }
+    }
+    let mut tx = db::begin_scoped(&state.pool, &ctx.tenant_scope(tenant)).await?;
+    crate::auth::revalidate_tenant_mutation(
+        &mut tx,
+        &ctx,
+        tenant.tenant_id,
+        Permission::JournalPost,
+        false,
+    )
+    .await?;
+    let kind: Option<String> =
+        sqlx::query_scalar("SELECT kind FROM isp.accounts WHERE tenant_id = $1 AND id = $2")
+            .bind(tenant.tenant_id)
+            .bind(request.account_id)
+            .fetch_optional(&mut *tx)
+            .await?;
+    match kind.as_deref() {
+        Some("expense") => {}
+        Some(_) => return Err(bad("choose an expense category")),
+        None => return Err(bad("that category does not exist")),
+    }
+    let id = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO isp.expense_reminders (tenant_id, id, account_id, label, supplier, amount_minor, day_of_month, created_by) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
+    )
+    .bind(tenant.tenant_id)
+    .bind(id)
+    .bind(request.account_id)
+    .bind(label)
+    .bind(supplier)
+    .bind(request.amount_minor)
+    .bind(request.day_of_month)
+    .bind(ctx.user_id)
+    .execute(&mut *tx)
+    .await?;
+    audit::record(
+        &mut tx,
+        &AuditEvent::new("expenses.reminder_create", Outcome::Success)
+            .tenant(tenant.tenant_id)
+            .actor(ctx.user_id)
+            .target("expense_reminder", id)
+            .ip(meta.ip.as_deref())
+            .details(json!({ "day_of_month": request.day_of_month })),
+    )
+    .await?;
+    let view = fetch_reminder(&mut tx, tenant.tenant_id, id).await?;
+    tx.commit().await?;
+    Ok((StatusCode::CREATED, Json(view)))
+}
+
+async fn fetch_reminder(
+    tx: &mut sqlx::PgConnection,
+    tenant_id: Uuid,
+    id: Uuid,
+) -> ApiResult<ReminderView> {
+    let rows = sqlx::query_as::<_, ReminderView>(REMINDER_SQL)
+        .bind(tenant_id)
+        .bind(BUSINESS_TZ)
+        .fetch_all(&mut *tx)
+        .await?;
+    rows.into_iter()
+        .find(|row| row.id == id)
+        .ok_or(ApiError::NotFound)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReminderActive {
+    pub active: bool,
+}
+
+pub async fn set_reminder_active(
+    State(state): State<AppState>,
+    meta: ClientMeta,
+    ctx: AuthContext,
+    Path(id): Path<Uuid>,
+    Json(request): Json<ReminderActive>,
+) -> ApiResult<Json<ReminderView>> {
+    let tenant = ctx.require_tenant(Permission::JournalPost)?;
+    let mut tx = db::begin_scoped(&state.pool, &ctx.tenant_scope(tenant)).await?;
+    crate::auth::revalidate_tenant_mutation(
+        &mut tx,
+        &ctx,
+        tenant.tenant_id,
+        Permission::JournalPost,
+        false,
+    )
+    .await?;
+    let changed = sqlx::query(
+        "UPDATE isp.expense_reminders SET active = $3 WHERE tenant_id = $1 AND id = $2",
+    )
+    .bind(tenant.tenant_id)
+    .bind(id)
+    .bind(request.active)
+    .execute(&mut *tx)
+    .await?
+    .rows_affected();
+    if changed == 0 {
+        return Err(ApiError::NotFound);
+    }
+    audit::record(
+        &mut tx,
+        &AuditEvent::new("expenses.reminder_set", Outcome::Success)
+            .tenant(tenant.tenant_id)
+            .actor(ctx.user_id)
+            .target("expense_reminder", id)
+            .ip(meta.ip.as_deref())
+            .details(json!({ "active": request.active })),
+    )
+    .await?;
+    let view = fetch_reminder(&mut tx, tenant.tenant_id, id).await?;
+    tx.commit().await?;
+    Ok(Json(view))
+}
