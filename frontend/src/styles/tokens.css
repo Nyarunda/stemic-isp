@@ -175,7 +175,7 @@ textarea.input { height:auto; min-height:80px; padding:10px; }
 
 /* Forms inside modals: two columns, grouped permissions, right-aligned actions. */
 .dialog-form { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 12px; align-items: start; }
-.dialog-form > .span-2, .dialog-form > fieldset, .dialog-form > p { grid-column: 1 / -1; }
+.dialog-form > .span-2, .dialog-form > fieldset, .dialog-form > p, .dialog-form > .stack { grid-column: 1 / -1; }
 .dialog-form .hint { margin: 0; font-size: 12px; color: var(--muted-foreground); }
 .dialog-actions { grid-column: 1 / -1; display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 8px; padding-top: 10px; border-top: 1px solid var(--border); margin-top: 2px; }
 .perm-box { border: 1px solid var(--border); border-radius: var(--radius-lg); padding: 8px 10px 10px; margin: 0; min-width: 0;

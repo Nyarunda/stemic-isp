@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import Empty from '../components/Empty.vue'
+import AppDialog from '../components/AppDialog.vue'
 import { computed, onMounted, reactive, ref } from 'vue'
 import { api, ApiError, formatMinor, formatTime, type Account, type JournalEntry } from '../api'
 import { can } from '../session'
@@ -7,6 +8,10 @@ import { can } from '../session'
 const accounts = ref<Account[]>([])
 const entries = ref<JournalEntry[]>([])
 const error = ref('')
+// Which form window is open.
+const dialog = ref<'entry' | 'account' | null>(null)
+function openDialog(which: 'entry' | 'account') { error.value = ''; dialog.value = which }
+function closeDialog() { dialog.value = null; error.value = '' }
 const accountForm = reactive({ code: '', name: '', kind: 'asset' })
 // A fresh key per submission; resubmitting the same draft reuses it, so a
 // double-click cannot post twice.
@@ -53,6 +58,7 @@ async function addAccount() {
   try {
     await api('POST', '/accounts', { ...accountForm })
     Object.assign(accountForm, { code: '', name: '', kind: 'asset' })
+    dialog.value = null
     await load()
   } catch (e) {
     error.value = e instanceof ApiError ? e.message : String(e)
@@ -70,6 +76,7 @@ async function post() {
     idempotencyKey.value = crypto.randomUUID()
     draft.memo = ''
     draft.lines.forEach((line) => (line.amount = ''))
+    dialog.value = null
     await load()
   } catch (e) {
     error.value = e instanceof ApiError ? e.message : String(e)
@@ -96,20 +103,15 @@ onMounted(load)
         <h1>Journal</h1>
         <p class="muted">Every money movement as balanced debit and credit lines. Posted entries never change; mistakes are reversed.</p>
       </div>
+      <button v-if="can('journal.post') && accounts.length >= 2" class="btn" type="button" @click="openDialog('entry')">Post an entry</button>
     </div>
-    <p v-if="error" class="error-text" role="alert">{{ error }}</p>
+    <p v-if="error && !dialog" class="error-text" role="alert">{{ error }}</p>
 
-    <form v-if="can('journal.post') && accounts.length >= 2" class="card" @submit.prevent="post">
-      <div class="card-header">
-        <h2>Post an entry</h2>
-        <p class="description">Debits must equal credits.</p>
-        <div class="action">
-          <span class="badge" :class="totals.balanced ? 'badge-success' : 'badge-outline'">
-            {{ formatMinor(totals.debit) }} / {{ formatMinor(totals.credit) }}
-          </span>
-        </div>
-      </div>
-      <div class="card-content lines">
+    <AppDialog v-if="dialog === 'entry'" wide title="Post an entry" @close="closeDialog">
+    <form class="stack" aria-label="Post an entry" @submit.prevent="post">
+      <p v-if="error" class="error-text" role="alert">{{ error }}</p>
+      <p class="muted">Debits must equal credits. <span class="badge" :class="totals.balanced ? 'badge-success' : 'badge-outline'">{{ formatMinor(totals.debit) }} / {{ formatMinor(totals.credit) }}</span></p>
+      <div class="lines">
         <div v-for="(line, i) in draft.lines" :key="i" class="form-grid">
           <select v-model="line.account_id" class="input" required :aria-label="`Account for line ${i + 1}`">
             <option value="" disabled>Account</option>
@@ -128,6 +130,7 @@ onMounted(load)
         </div>
       </div>
     </form>
+    </AppDialog>
 
     <div class="card card-flush">
       <div class="card-header"><h2>Entries</h2></div>
@@ -167,19 +170,30 @@ onMounted(load)
     </div>
 
     <div class="card card-flush">
-      <div class="card-header"><h2>Accounts</h2><p class="description">Chart of accounts for this ISP</p></div>
-      <form v-if="can('accounts.manage')" class="card-content form-grid" @submit.prevent="addAccount">
-        <input v-model="accountForm.code" class="input" placeholder="Code (e.g. 1000)" required />
-        <input v-model="accountForm.name" class="input" placeholder="Name (e.g. M-Pesa paybill)" required />
-        <select v-model="accountForm.kind" class="input" aria-label="Account kind">
-          <option value="asset">Asset</option>
-          <option value="liability">Liability</option>
-          <option value="equity">Equity</option>
-          <option value="income">Income</option>
-          <option value="expense">Expense</option>
-        </select>
-        <button class="btn btn-outline" type="submit">Add account</button>
-      </form>
+      <div class="card-header">
+        <div><h2>Accounts</h2><p class="description">Chart of accounts for this ISP</p></div>
+        <button v-if="can('accounts.manage')" class="btn btn-outline btn-sm" type="button" @click="openDialog('account')">Add account</button>
+      </div>
+      <AppDialog v-if="dialog === 'account'" title="Add account" @close="closeDialog">
+        <form class="dialog-form" aria-label="Add account" @submit.prevent="addAccount">
+          <p v-if="error" class="error-text" role="alert">{{ error }}</p>
+          <div class="field"><label for="acc-code">Code</label><input id="acc-code" v-model="accountForm.code" class="input" placeholder="1000" required /></div>
+          <div class="field"><label for="acc-name">Name</label><input id="acc-name" v-model="accountForm.name" class="input" placeholder="M-Pesa paybill" required /></div>
+          <div class="field"><label for="acc-kind">Kind</label>
+            <select id="acc-kind" v-model="accountForm.kind" class="input">
+              <option value="asset">Asset</option>
+              <option value="liability">Liability</option>
+              <option value="equity">Equity</option>
+              <option value="income">Income</option>
+              <option value="expense">Expense</option>
+            </select>
+          </div>
+          <div class="dialog-actions">
+            <button class="btn" type="submit">Add account</button>
+            <button class="btn btn-outline" type="button" @click="closeDialog">Cancel</button>
+          </div>
+        </form>
+      </AppDialog>
       <div class="table-wrap">
         <table>
           <thead><tr><th>Code</th><th>Name</th><th>Kind</th></tr></thead>

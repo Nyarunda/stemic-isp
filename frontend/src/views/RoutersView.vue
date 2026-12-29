@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import Empty from '../components/Empty.vue'
+import AppDialog from '../components/AppDialog.vue'
 import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { api, formatTime, type RouterHealth, type RouterHealthStatus, type RouterInventory } from '../api'
 import { can, session } from '../session'
@@ -179,14 +180,12 @@ onUnmounted(() => { generation++; clearForm() })
       <button v-if="canCredentials" class="btn" type="button" :disabled="busy" @click="openForm('register')">Register router</button>
     </div>
     <p v-if="notice" class="notice" role="status">{{ notice }}</p>
-    <p v-if="error" class="error-text" role="alert">{{ error }}</p>
+    <p v-if="error && !mode" class="error-text" role="alert">{{ error }}</p>
 
-    <form v-if="mode" class="card" @submit.prevent="save">
-      <div class="card-header">
-        <h2>{{ mode === 'register' ? 'Register router' : mode === 'edit' ? 'Edit inventory' : 'Replace connection and credentials' }}</h2>
-        <p class="description">Use a dedicated, least-privilege API user and a certificate fingerprint obtained through a trusted channel. Never use an internet-facing management endpoint.</p>
-      </div>
-      <div class="card-content form-grid">
+    <AppDialog v-if="mode" wide :title="mode === 'register' ? 'Register router' : mode === 'edit' ? 'Edit inventory' : 'Replace connection and credentials'" :busy="busy" @close="clearForm">
+    <form class="dialog-form" aria-label="Router" @submit.prevent="save">
+      <p v-if="error" class="error-text" role="alert">{{ error }}</p>
+      <p class="hint">Use a dedicated, least-privilege API user and a certificate fingerprint obtained through a trusted channel. Never use an internet-facing management endpoint.</p>
         <template v-if="mode !== 'credentials'">
           <div class="field"><label for="router-name">Router name</label><input id="router-name" v-model="metadata.name" class="input" maxlength="100" required /></div>
           <div class="field"><label for="router-site">Site / location</label><input id="router-site" v-model="metadata.site" class="input" maxlength="100" /></div>
@@ -199,12 +198,12 @@ onUnmounted(() => { generation++; clearForm() })
           <div class="field"><label for="router-password">API password (write-only)</label><input id="router-password" v-model="connection.password" class="input" type="password" maxlength="1024" autocomplete="new-password" required /></div>
           <p class="description">Credential changes require two-step sign-in. Changing the endpoint or certificate requires entering fresh credentials.</p>
         </template>
-        <div class="actions">
-          <button class="btn" type="submit" :disabled="busy">{{ busy ? 'Saving…' : 'Save' }}</button>
-          <button class="btn btn-outline" type="button" :disabled="busy" @click="clearForm">Cancel</button>
-        </div>
+      <div class="dialog-actions">
+        <button class="btn" type="submit" :disabled="busy">{{ busy ? 'Saving…' : 'Save' }}</button>
+        <button class="btn btn-outline" type="button" :disabled="busy" @click="clearForm">Cancel</button>
       </div>
     </form>
+    </AppDialog>
 
     <div class="card card-flush">
       <div class="card-header">
