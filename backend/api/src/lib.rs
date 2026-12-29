@@ -201,6 +201,12 @@ pub fn app(state: AppState) -> Router {
         )
         .route("/expenses", get(expenses::list).post(expenses::create))
         .route("/expenses/{id}/void", post(expenses::void))
+        .route("/promises", get(routes::promises::list))
+        .route("/promises/{id}/cancel", post(routes::promises::cancel))
+        .route(
+            "/customers/{id}/promises",
+            get(routes::promises::for_customer).post(routes::promises::create),
+        )
         .route(
             "/expenses/reminders",
             get(expenses::list_reminders).post(expenses::create_reminder),

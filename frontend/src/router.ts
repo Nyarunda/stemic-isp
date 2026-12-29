@@ -30,6 +30,7 @@ const router = createRouter({
         { path: 'portal-settings', component: () => import('./views/PortalSettingsView.vue'), meta: { permission: 'tenant.read' } },
         { path: 'readiness', component: () => import('./views/ReadinessView.vue'), meta: { permission: 'tenant.manage' } },
         { path: 'plans', component: () => import('./views/PlansView.vue'), meta: { permission: 'plans.read' } },
+        { path: 'billing/promises', component: () => import('./views/PromisesView.vue'), meta: { permission: 'billing.read' } },
         { path: 'mpesa', component: () => import('./views/MpesaReceiptsView.vue'), meta: { permission: 'billing.read' } },
         { path: 'sms', component: () => import('./views/SmsSettingsView.vue'), meta: { permission: 'tenant.read' } },
         { path: 'sms/campaigns', component: () => import('./views/SmsCampaignsView.vue'), meta: { permission: 'customers.read' } },
