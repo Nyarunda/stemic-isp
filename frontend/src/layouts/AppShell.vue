@@ -32,17 +32,28 @@ function persistSidebar(value: boolean) {
 function mark(label: string) {
   return label.split(/\s+/).filter(Boolean).slice(0, 2).map((w) => w[0].toUpperCase()).join('')
 }
+// Under 800 px the sidebar is a drawer over the page instead of a column above it.
+const narrow = ref(false)
+const mobileOpen = ref(false)
+let narrowQuery: MediaQueryList | null = null
+function syncNarrow() { narrow.value = !!narrowQuery?.matches; if (!narrow.value) mobileOpen.value = false }
 function toggleSidebar() {
+  if (narrow.value) { mobileOpen.value = !mobileOpen.value; return }
   collapsed.value = !collapsed.value
   persistSidebar(collapsed.value)
 }
+function drawerKey(event: KeyboardEvent) { if (event.key === 'Escape' && mobileOpen.value) mobileOpen.value = false }
 
 onMounted(() => {
   document.addEventListener('pointerdown', outside)
+  document.addEventListener('keydown', drawerKey)
+  narrowQuery = window.matchMedia('(max-width: 800px)')
+  syncNarrow()
+  narrowQuery.addEventListener('change', syncNarrow)
   try { collapsed.value = localStorage.getItem(SIDEBAR_KEY) === 'collapsed' } catch { /* ignore */ }
 })
-onUnmounted(() => document.removeEventListener('pointerdown', outside))
-watch(() => route.fullPath, () => closeMenu())
+onUnmounted(() => { document.removeEventListener('pointerdown', outside); document.removeEventListener('keydown', drawerKey); narrowQuery?.removeEventListener('change', syncNarrow) })
+watch(() => route.fullPath, () => { closeMenu(); mobileOpen.value = false })
 
 const me = computed(() => session.me)
 const initials = computed(() =>
@@ -133,7 +144,8 @@ async function signOut() {
 
 <template>
   <div class="shell" :data-collapsed="collapsed">
-    <aside class="sidebar" :class="{ collapsed }">
+    <div v-if="narrow && mobileOpen" class="backdrop" aria-hidden="true" @click="mobileOpen = false" />
+    <aside class="sidebar" :class="{ collapsed: collapsed && !narrow, open: mobileOpen }" :inert="narrow && !mobileOpen">
       <div class="sidebar-header">
         <div class="brand"><span class="mark">S</span><span class="brand-text">Stemic ISP</span></div>
         <select
@@ -164,8 +176,8 @@ async function signOut() {
     </aside>
     <div class="inset">
       <header class="header">
-        <button class="btn btn-ghost sidebar-toggle" type="button" aria-label="Toggle sidebar" :aria-expanded="!collapsed" :title="collapsed ? 'Expand sidebar' : 'Collapse sidebar'" @click="toggleSidebar">
-          {{ collapsed ? '»' : '«' }}
+        <button class="btn btn-ghost sidebar-toggle" type="button" aria-label="Toggle sidebar" :aria-expanded="narrow ? mobileOpen : !collapsed" :title="narrow ? 'Menu' : collapsed ? 'Expand sidebar' : 'Collapse sidebar'" @click="toggleSidebar">
+          {{ narrow ? '☰' : collapsed ? '»' : '«' }}
         </button>
         <span class="muted header-login">{{ loginLabel(me) }}</span>
         <span class="spacer" />
@@ -245,9 +257,10 @@ async function signOut() {
 .spacer { flex: 1; }
 .content { padding: 16px 20px; max-width: 1200px; width: 100%; margin: 0 auto; }
 @media (max-width: 800px) {
-  .shell { flex-direction: column; }
-  .sidebar { width: 100%; height: auto; position: static; transition: none; }
-  .sidebar.collapsed { width: 100%; }
+  .sidebar { position: fixed; top: 0; left: 0; bottom: 0; width: min(280px, 85vw); height: 100dvh; z-index: 60; transform: translateX(-100%); transition: transform 200ms var(--ease); box-shadow: var(--shadow-md); }
+  .sidebar.open { transform: none; }
+  .backdrop { position: fixed; inset: 0; z-index: 55; background: rgb(0 0 0 / .4); }
+  .inset { width: 100%; }
   .sidebar.collapsed .brand-text,
   .sidebar.collapsed .tenant-name,
   .sidebar.collapsed .menu-label { opacity: 1; width: auto; }

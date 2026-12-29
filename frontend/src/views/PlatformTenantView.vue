@@ -2,6 +2,7 @@
 import { computed, onMounted, ref } from 'vue'
 import { api, ApiError, formatMinor, formatTime, type AuditRow, type JournalEntry, type Member } from '../api'
 import { canPlatform } from '../session'
+import Empty from '../components/Empty.vue'
 import TenantHostsCard from './TenantHostsCard.vue'
 import TenantSmsCreditsCard from './TenantSmsCreditsCard.vue'
 
@@ -79,7 +80,7 @@ onMounted(() => {
     </div>
     <p v-if="tabs.length === 0" class="empty">You have no support permissions for ISP data.</p>
     <p v-if="error" class="error-text" role="alert">{{ error }}</p>
-    <p v-if="loading" class="muted">Loading…</p>
+    <Empty v-if="loading" loading text="" />
 
     <div v-if="tab === 'members' && !loading" class="card card-flush">
       <div class="table-wrap">
@@ -95,7 +96,7 @@ onMounted(() => {
             </tr>
           </tbody>
         </table>
-        <p v-if="members.length === 0" class="empty">No staff.</p>
+        <Empty v-if="members.length === 0" text="No staff." />
       </div>
     </div>
 
@@ -121,7 +122,7 @@ onMounted(() => {
             </tr>
           </tbody>
         </table>
-        <p v-if="entries.length === 0" class="empty">No transactions.</p>
+        <Empty v-if="entries.length === 0" text="No transactions." />
       </div>
     </div>
 
@@ -141,7 +142,7 @@ onMounted(() => {
             </tr>
           </tbody>
         </table>
-        <p v-if="auditShown.length === 0" class="empty">No activity.</p>
+        <Empty v-if="auditShown.length === 0" text="No activity." />
       </div>
     </div>
     <TenantHostsCard v-if="tab === 'hosts'" :tenant-id="tenantId" />
@@ -158,5 +159,5 @@ onMounted(() => {
 .subtabs { display: flex; flex-wrap: wrap; gap: 6px; padding: 10px 12px; border-bottom: 1px solid var(--border); }
 .pill { appearance: none; background: none; border: 1px solid var(--border); border-radius: 999px; padding: 3px 10px; font: inherit; font-size: 12px; color: var(--muted-foreground); cursor: pointer; }
 .pill.active { background: var(--foreground); border-color: var(--foreground); color: var(--background); }
-.stack { display: grid; gap: 12px; }
+.stack { display: grid; gap: 12px; min-height: 360px; align-content: start; }
 </style>
