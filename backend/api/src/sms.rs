@@ -341,6 +341,24 @@ pub struct ProviderCredentials {
     pub api_key: String,
 }
 
+impl ProviderCredentials {
+    /// The platform's login from `SMS_PLATFORM_USERNAME` and `SMS_PLATFORM_API_KEY`: none when
+    /// both are unset, an error naming the variables when only one is set or the pair is invalid.
+    pub fn from_env() -> Result<Option<Self>, &'static str> {
+        let username = std::env::var("SMS_PLATFORM_USERNAME").unwrap_or_default();
+        let api_key = std::env::var("SMS_PLATFORM_API_KEY").unwrap_or_default();
+        if username.is_empty() && api_key.is_empty() {
+            return Ok(None);
+        }
+        let credentials = Self { username, api_key };
+        if credentials.valid() {
+            Ok(Some(credentials))
+        } else {
+            Err("SMS_PLATFORM_USERNAME / SMS_PLATFORM_API_KEY")
+        }
+    }
+}
+
 impl std::fmt::Debug for ProviderCredentials {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("ProviderCredentials(..)")

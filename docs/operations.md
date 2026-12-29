@@ -62,3 +62,7 @@ Staff with customer-manage permission can send one message (160 characters) to a
 ## SMS credits
 
 Platform staff open an ISP under Platform and use SMS credits to add credits (1 to 100000 at a time) and to turn counting on. While counting is on, each text sent uses one credit and the ISP's notices are skipped with the reason "no credits" at zero; the ISP sees the balance on its SMS notices page. Counting is off by default, so nothing changes for an ISP until you turn it on. Buying credits through M-Pesa is not built: it needs a decision on price per text and a platform collection account, and a platform M-Pesa flow is a separate piece of work.
+
+### Who sends the texts
+
+Each ISP either sends through its own provider login (the default) or through yours (they buy texts from you). Set `SMS_PLATFORM_USERNAME` and `SMS_PLATFORM_API_KEY` in the server environment (both or neither; the login is never stored in the database, logged or shown), restart, then choose "Your provider" on the ISP's SMS credits card. Moving an ISP onto your provider turns credit counting on for it unless you say otherwise. The agreed price per text and a note are only a record for you; nothing is charged from them. Buying credits by M-Pesa is still not built.

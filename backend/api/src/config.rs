@@ -31,6 +31,9 @@ pub struct Config {
     pub invitation_sendmail_path: String,
     /// SMS sending; off unless `SMS_ENABLED=true`.
     pub sms: crate::sms::SmsConfig,
+    /// The platform's own SMS provider login, for ISPs that buy texts from the platform:
+    /// `SMS_PLATFORM_USERNAME` and `SMS_PLATFORM_API_KEY`, both or neither.
+    pub sms_platform: Option<crate::sms::ProviderCredentials>,
     /// Hotspot portal mock payment, for development only: `PORTAL_MOCK_PAYMENTS=true`.
     pub portal_mock_payments: bool,
     /// SHA-256 of the token FreeRADIUS must present. Unset: no RADIUS authorization endpoint.
@@ -161,6 +164,8 @@ impl Config {
             invitation_mail_from,
             invitation_sendmail_path,
             sms,
+            sms_platform: crate::sms::ProviderCredentials::from_env()
+                .map_err(ConfigError::Invalid)?,
             portal_mock_payments,
             radius_token_sha256,
             hosts: crate::host::HostPlan::from_env().map_err(ConfigError::Invalid)?,

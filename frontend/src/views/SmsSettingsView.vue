@@ -10,7 +10,7 @@ interface Settings {
 }
 interface Overview {
   platform_enabled: boolean; settings: Settings | null; provider_configured: boolean
-  sent_today: number; sent_this_month: number; queued: number; failed_30_days: number; credits: number | null
+  sent_today: number; sent_this_month: number; queued: number; failed_30_days: number; credits: number | null; source: string
 }
 
 interface Message { id: string; kind: string; phone: string; state: string; attempts: number; last_error: string | null; created_at: string; sent_at: string | null; resends: number; can_resend: boolean }
@@ -125,6 +125,7 @@ onMounted(load)
         <p>Sent this month: <strong>{{ overview.sent_this_month }}</strong></p>
         <p>Waiting: <strong>{{ overview.queued }}</strong></p>
         <p>Failed (30 days): <strong>{{ overview.failed_30_days }}</strong></p>
+        <p v-if="overview.source === 'platform'">Texts are sent by the platform for you.</p>
         <p v-if="overview.credits !== null">Credits left: <strong>{{ overview.credits }}</strong></p>
       </div>
     </div>
