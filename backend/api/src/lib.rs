@@ -118,6 +118,7 @@ pub fn app(state: AppState) -> Router {
             axum::routing::delete(routes::hosts::remove),
         )
         .route("/platform/tenants", get(platform::list_tenants))
+        .route("/platform/tenants/{id}", patch(platform::update_tenant))
         .route(
             "/platform/tenants/{id}/contact",
             patch(platform::update_contact),

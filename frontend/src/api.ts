@@ -86,7 +86,7 @@ export interface PlatformOverview {
   signups: { month: string; count: number }[]
 }
 export interface TenantPage { items: TenantSummary[]; total: number; next_cursor: string | null }
-export interface TenantSummary { id: string; slug: string; display_name: string; account_no: string; contact_phone: string | null; status: string; created_at: string; members: number }
+export interface TenantSummary { id: string; slug: string; display_name: string; account_no: string; contact_phone: string | null; host: string | null; created_by: string | null; status: string; created_at: string; members: number }
 
 export function formatMinor(minor: number, currency = 'KES'): string {
   const value = (minor / 100).toLocaleString('en-KE', { minimumFractionDigits: 2, maximumFractionDigits: 2 })

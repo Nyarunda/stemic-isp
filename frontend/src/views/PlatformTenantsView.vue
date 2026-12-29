@@ -18,6 +18,10 @@ const showForm = ref(false)
 const form = reactive({ slug: '', display_name: '', owner_email: '', owner_name: '', contact_phone: '' })
 const contactId = ref('')
 const contactPhone = ref('')
+const editName = ref('')
+const viewRow = ref<TenantSummary | null>(null)
+const statusRow = ref<{ row: TenantSummary; kind: 'paused' | 'active' | 'closed' } | null>(null)
+const closeConfirm = ref('')
 const issued = ref<IssuedInvitation | null>(null)
 const revision = ref(0)
 const busy = ref(false)
@@ -65,25 +69,34 @@ function statusClass(t: TenantSummary) {
 }
 function canAttemptRecovery(t: TenantSummary) { return t.status === 'pending_owner' || t.status === 'active' }
 function actions(t: TenantSummary): Action[] {
-  const result: Action[] = []
+  const result: Action[] = [{ key: 'view', label: 'View details' }]
   if (supportViews.value) result.push({ key: 'support', label: 'Support view' })
-  if (canManage.value) result.push({ key: 'contact', label: 'Edit mobile number' })
+  if (canManage.value) result.push({ key: 'contact', label: 'Edit' })
   if (canManage.value && canAttemptRecovery(t)) result.push({ key: 'recover', label: 'Recover owner' })
+  if (canManage.value && t.status === 'active') result.push({ key: 'pause', label: 'Pause ISP' })
+  if (canManage.value && t.status === 'paused') result.push({ key: 'reactivate', label: 'Reactivate ISP' })
+  if (canManage.value && t.status !== 'closed') result.push({ key: 'close', label: 'Close ISP', destructive: true })
   return result
 }
 function rowAction(t: TenantSummary, key: string) {
   if (busy.value) return
   if (key === 'support' && supportViews.value) void router.push('/platform/tenants/' + t.id)
+  if (key === 'view') { resetDialogs(); viewRow.value = t }
   if (key === 'contact' && canManage.value) {
-    error.value = ''; issued.value = null; showForm.value = false; recoverId.value = ''
-    contactPhone.value = t.contact_phone ?? ''; contactId.value = t.id
+    resetDialogs()
+    contactPhone.value = t.contact_phone ?? ''; editName.value = t.display_name; contactId.value = t.id
+  }
+  if ((key === 'pause' || key === 'reactivate' || key === 'close') && canManage.value) {
+    resetDialogs(); closeConfirm.value = ''
+    statusRow.value = { row: t, kind: key === 'pause' ? 'paused' : key === 'reactivate' ? 'active' : 'closed' }
   }
   if (key === 'recover' && canManage.value && canAttemptRecovery(t)) {
     error.value = ''; issued.value = null; showForm.value = false
     Object.assign(recovery, { email: '', display_name: '' }); recoverId.value = t.id
   }
 }
-function closeDialog() { if (busy.value) return; showForm.value = false; issued.value = null; recoverId.value = ''; contactId.value = ''; error.value = '' }
+function resetDialogs() { error.value = ''; issued.value = null; showForm.value = false; recoverId.value = ''; contactId.value = ''; viewRow.value = null; statusRow.value = null }
+function closeDialog() { if (busy.value) return; resetDialogs() }
 function query(cursor?: string | null) {
   const params = new URLSearchParams({ limit: String(pageSize.value) })
   if (search.value.trim()) params.set('q', search.value.trim())
@@ -143,9 +156,38 @@ async function saveContact() {
   busy.value = true
   error.value = ''
   try {
+    const row = rows.value.find((t) => t.id === contactId.value)
+    if (row && editName.value.trim() && editName.value.trim() !== row.display_name) {
+      await api('PATCH', '/platform/tenants/' + contactId.value, { display_name: editName.value.trim() })
+    }
     await api('PATCH', '/platform/tenants/' + contactId.value + '/contact', { contact_phone: contactPhone.value })
     contactId.value = ''
     notify('success', 'saved')
+    await load()
+  } catch (e) {
+    error.value = e instanceof ApiError ? e.message : String(e)
+  } finally {
+    busy.value = false
+  }
+}
+
+const statusText = computed(() => {
+  const s = statusRow.value
+  if (!s) return { title: '', body: '', button: '' }
+  if (s.kind === 'paused') return { title: 'Pause ISP', body: `${s.row.display_name}'s staff are signed out and cannot sign in until you reactivate it. Nothing is deleted.`, button: 'Pause ISP' }
+  if (s.kind === 'active') return { title: 'Reactivate ISP', body: `${s.row.display_name}'s staff can sign in again.`, button: 'Reactivate ISP' }
+  return { title: 'Close ISP', body: `${s.row.display_name} is closed: its staff cannot sign in and it cannot be reopened from here. No data is deleted. Type the ISP name to confirm.`, button: 'Close ISP' }
+})
+async function changeStatus() {
+  const s = statusRow.value
+  if (!s || busy.value) return
+  if (s.kind === 'closed' && closeConfirm.value.trim() !== s.row.display_name) return
+  busy.value = true
+  error.value = ''
+  try {
+    await api('PATCH', '/platform/tenants/' + s.row.id, { status: s.kind })
+    statusRow.value = null
+    notify('success', 'updated')
     await load()
   } catch (e) {
     error.value = e instanceof ApiError ? e.message : String(e)
@@ -185,7 +227,7 @@ onMounted(load)
       <button v-if="canManage" class="btn" type="button" @click="showForm = true; issued = null; recoverId = ''; error = ''">New ISP</button>
     </div>
 
-    <AppDialog v-if="showForm || issued || recoverId || contactId" :title="issued ? 'Invitation details' : recoverId ? 'Recover owner invitation' : contactId ? 'Edit mobile number' : 'New ISP'" :busy="busy" @close="closeDialog">
+    <AppDialog v-if="showForm || issued || recoverId || contactId || viewRow || statusRow" :title="issued ? 'Invitation details' : recoverId ? 'Recover owner invitation' : contactId ? 'Edit ISP' : viewRow ? viewRow.display_name : statusRow ? statusText.title : 'New ISP'" :busy="busy" @close="closeDialog">
     <InvitationDelivery v-if="issued" :issued="issued" @dismiss="closeDialog" />
     <form v-else-if="showForm" class="dialog-form" aria-label="New ISP" @submit.prevent="create">
       <p v-if="error" class="error-text" role="alert">{{ error }}</p>
@@ -200,9 +242,34 @@ onMounted(load)
         <button class="btn btn-outline" type="button" :disabled="busy" @click="closeDialog">Cancel</button>
       </div>
     </form>
-    <form v-else-if="contactId" class="dialog-form" aria-label="Edit mobile number" @submit.prevent="saveContact">
+    <div v-else-if="viewRow" class="stack">
+      <dl class="details">
+        <dt>Account no</dt><dd class="mono">{{ viewRow.account_no }}</dd>
+        <dt>Short name</dt><dd class="mono">{{ viewRow.slug }}</dd>
+        <dt>Web address</dt><dd class="mono">{{ viewRow.host ?? 'None set' }}</dd>
+        <dt>Mobile</dt><dd class="mono">{{ viewRow.contact_phone ?? 'None' }}</dd>
+        <dt>Status</dt><dd><span class="badge" :class="statusClass(viewRow)">{{ statusLabel(viewRow) }}</span></dd>
+        <dt>Staff</dt><dd>{{ viewRow.members }}</dd>
+        <dt>Created</dt><dd>{{ formatTime(viewRow.created_at) }}<span v-if="viewRow.created_by"> by {{ viewRow.created_by }}</span></dd>
+      </dl>
+      <div class="dialog-actions">
+        <button v-if="supportViews" class="btn" type="button" @click="router.push('/platform/tenants/' + viewRow.id)">Open support view</button>
+        <button class="btn btn-outline" type="button" @click="closeDialog">Close</button>
+      </div>
+    </div>
+    <div v-else-if="statusRow" class="stack">
       <p v-if="error" class="error-text" role="alert">{{ error }}</p>
-      <p class="muted hint">The ISP's contact mobile number. Leave empty to clear it.</p>
+      <p>{{ statusText.body }}</p>
+      <div v-if="statusRow.kind === 'closed'" class="field"><label for="cc">ISP name</label><input id="cc" v-model="closeConfirm" class="input" autocomplete="off" /></div>
+      <div class="dialog-actions">
+        <button class="btn" :class="{ 'btn-destructive': statusRow.kind === 'closed' }" type="button" :disabled="busy || (statusRow.kind === 'closed' && closeConfirm.trim() !== statusRow.row.display_name)" @click="changeStatus">{{ busy ? 'Working…' : statusText.button }}</button>
+        <button class="btn btn-outline" type="button" :disabled="busy" @click="closeDialog">Cancel</button>
+      </div>
+    </div>
+    <form v-else-if="contactId" class="dialog-form" aria-label="Edit ISP" @submit.prevent="saveContact">
+      <p v-if="error" class="error-text" role="alert">{{ error }}</p>
+      <div class="field"><label for="en">ISP name</label><input id="en" v-model="editName" class="input" required maxlength="200" /></div>
+      <p class="muted hint">Mobile number: leave empty to clear it.</p>
       <div class="field"><label for="cp2">Mobile number</label><input id="cp2" v-model="contactPhone" class="input mono" type="tel" inputmode="tel" placeholder="0712 345 678" autocomplete="off" /></div>
       <div class="dialog-actions">
         <button class="btn" type="submit" :disabled="busy">{{ busy ? 'Saving…' : 'Save' }}</button>
@@ -249,22 +316,23 @@ onMounted(load)
       <div class="card card-flush">
         <div class="table-wrap">
           <table>
-            <thead><tr><th>ISP</th><th>Account no</th><th>Mobile</th><th>Status</th><th class="num">Staff</th><th>Created</th><th>Actions</th></tr></thead>
+            <thead><tr><th>Account no</th><th>ISP</th><th>Web address</th><th>Mobile</th><th>Status</th><th>Created by</th><th>Created</th><th>Actions</th></tr></thead>
             <tbody>
               <tr v-for="t in rows" :key="t.id">
+                <td class="mono">{{ t.account_no }}</td>
                 <td>
                   <div class="who">
                     <span class="avatar" aria-hidden="true">{{ initials(t.display_name) }}</span>
                     <span>
                       <span class="cell-primary">{{ t.display_name }}</span>
-                      <span class="cell-secondary mono">{{ t.slug }}</span>
+                      <span class="cell-secondary mono">{{ t.slug }} · {{ t.members }} staff</span>
                     </span>
                   </div>
                 </td>
-                <td class="mono">{{ t.account_no }}</td>
+                <td class="mono">{{ t.host ?? '—' }}</td>
                 <td class="mono">{{ t.contact_phone ?? '—' }}</td>
                 <td><span class="badge" :class="statusClass(t)">{{ statusLabel(t) }}</span></td>
-                <td class="num">{{ t.members }}</td>
+                <td class="muted">{{ t.created_by ?? '—' }}</td>
                 <td class="muted">{{ formatTime(t.created_at) }}</td>
                 <td class="actions">
                   <RowActions :actions="actions(t)" :label="'Actions for ' + t.display_name" :disabled="busy" @select="rowAction(t, $event)" />
@@ -291,6 +359,10 @@ onMounted(load)
 .filter .input { width:auto; min-width:140px; }
 .meta { margin-left:auto; color:var(--muted-foreground); font-size:13px; }
 .sr { position:absolute; width:1px; height:1px; overflow:hidden; clip:rect(0 0 0 0); }
+.stack { display:grid; gap:12px; }
+.details { display:grid; grid-template-columns:max-content 1fr; gap:8px 16px; margin:0; }
+.details dt { color:var(--muted-foreground); }
+.details dd { margin:0; }
 .who { display:flex; align-items:center; gap:10px; }
 .who .cell-primary, .who .cell-secondary { display:block; }
 .avatar {

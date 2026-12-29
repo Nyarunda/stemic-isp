@@ -19,6 +19,10 @@ pub struct TenantSummary {
     pub display_name: String,
     pub account_no: String,
     pub contact_phone: Option<String>,
+    /// The first web address of this ISP, if one is set.
+    pub host: Option<String>,
+    /// The platform staff member who created it (absent for ISPs made before this was recorded).
+    pub created_by: Option<String>,
     pub status: String,
     #[serde(with = "time::serde::rfc3339")]
     pub created_at: OffsetDateTime,
@@ -107,6 +111,11 @@ pub async fn list_tenants(
                AND ($3::timestamptz IS NULL OR (t.created_at, t.id) < ($3, $4)) \
              ORDER BY t.created_at DESC, t.id DESC LIMIT $5) \
          SELECT p.id, p.slug, p.display_name, p.account_no, p.contact_phone, p.status, p.created_at, \
+                (SELECT h.host FROM isp.tenant_hosts h WHERE h.tenant_id = p.id \
+                  ORDER BY (h.kind = 'custom') DESC, h.created_at LIMIT 1) AS host, \
+                (SELECT u.display_name FROM isp.audit_log a JOIN isp.users u ON u.id = a.actor_user_id \
+                  WHERE a.tenant_id = p.id AND a.action = 'platform.tenant_create' \
+                  ORDER BY a.occurred_at LIMIT 1) AS created_by, \
                 (SELECT count(*) FROM isp.memberships m WHERE m.tenant_id = p.id) AS members \
            FROM page p ORDER BY p.created_at DESC, p.id DESC",
     )
@@ -170,6 +179,89 @@ pub async fn update_contact(
     .await?;
     tx.commit().await?;
     Ok(Json(json!({ "contact_phone": phone })))
+}
+
+#[derive(Deserialize)]
+pub struct TenantUpdate {
+    pub display_name: Option<String>,
+    /// `paused`, `active` (from paused) or `closed`.
+    pub status: Option<String>,
+}
+
+/// Renames an ISP or pauses, reactivates or closes it. Pausing or closing ends access
+/// for the ISP's staff straight away (a session needs an active ISP). Closing cannot be undone
+/// here, and no data is deleted.
+pub async fn update_tenant(
+    State(state): State<AppState>,
+    meta: crate::auth::ClientMeta,
+    ctx: AuthContext,
+    axum::extract::Path(id): axum::extract::Path<Uuid>,
+    Json(request): Json<TenantUpdate>,
+) -> ApiResult<Json<Value>> {
+    ctx.require_platform(PlatformPermission::TenantsManage)?;
+    let name = request
+        .display_name
+        .as_deref()
+        .map(crate::routes::validate::validate_display_name)
+        .transpose()?;
+    let status = match request.status.as_deref() {
+        None => None,
+        Some(s @ ("paused" | "active" | "closed")) => Some(s.to_string()),
+        Some(_) => {
+            return Err(ApiError::BadRequest(
+                "status must be paused, active or closed".into(),
+            ))
+        }
+    };
+    if name.is_none() && status.is_none() {
+        return Err(ApiError::BadRequest("nothing to change".into()));
+    }
+    let mut tx = db::begin_scoped(&state.pool, &ctx.platform_scope()).await?;
+    let exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM isp.tenants WHERE id = $1)")
+        .bind(id)
+        .fetch_one(&mut *tx)
+        .await?;
+    if !exists {
+        return Err(ApiError::NotFound);
+    }
+    if let Some(name) = &name {
+        sqlx::query("UPDATE isp.tenants SET display_name = $2 WHERE id = $1")
+            .bind(id)
+            .bind(name)
+            .execute(&mut *tx)
+            .await?;
+    }
+    if let Some(status) = &status {
+        let changed = sqlx::query(
+            "UPDATE isp.tenants SET status = $2 WHERE id = $1 AND ( \
+                ($2 = 'paused' AND status = 'active') \
+             OR ($2 = 'active' AND status = 'paused') \
+             OR ($2 = 'closed' AND status IN ('active', 'paused', 'pending_owner')))",
+        )
+        .bind(id)
+        .bind(status)
+        .execute(&mut *tx)
+        .await?
+        .rows_affected();
+        if changed == 0 {
+            return Err(ApiError::Conflict(
+                "that change is not allowed from the ISP's current status".into(),
+            ));
+        }
+    }
+    crate::audit::record(
+        &mut tx,
+        &crate::audit::AuditEvent::new("platform.tenant_update", crate::audit::Outcome::Success)
+            .tenant(id)
+            .actor(ctx.user_id)
+            .platform()
+            .target("tenant", id)
+            .ip(meta.ip.as_deref())
+            .details(json!({ "renamed": name.is_some(), "status": status })),
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(Json(json!({ "ok": true })))
 }
 
 /// Empty clears the number; anything else must be a valid mobile number.
