@@ -76,6 +76,14 @@ export function notify(kind:Kind, notice:Notice) {
 export function notifyApiFailure(method: string, path: string, status: number, code: string) {
   // Being signed out is a normal answer to the start-up session check, not an error to announce.
   if (path === '/auth/me' && status === 401) return
+  // A window that is open already shows the specific message beside the field, so a second generic
+  // toast for a refused form (400) or a conflict (409) only repeats it.
+  // If the window shows no message of its own a moment later, the toast still appears.
+  if ((status === 400 || status === 409) && typeof document !== 'undefined' && document.querySelector('dialog[open].app-dialog')) {
+    const notice: Notice = status === 400 ? 'badRequest' : 'conflict'
+    window.setTimeout(() => { if (!document.querySelector('dialog[open].app-dialog .error-text')) notify('error', notice) }, 150)
+    return
+  }
   if (code === 'invitation_delivery_not_configured') return notify('error', 'invitationConfig')
   if (code === 'bad_origin') return notify('error', 'originBlocked')
   if (path.startsWith('/auth/login') && status < 500) return notify('error', 'signInFailed')

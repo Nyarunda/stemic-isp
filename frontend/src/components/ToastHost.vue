@@ -40,7 +40,7 @@ onUnmounted(() => {
   </Teleport>
 </template>
 <style scoped>
-.toast-host { position:fixed; inset:16px 16px auto auto; margin:0; padding:0; border:0; background:transparent; color:var(--foreground); width:min(360px,calc(100vw - 32px)); max-height:45dvh; overflow:auto; z-index:1000; pointer-events:none; }
+.toast-host { position:fixed; inset:auto 16px 16px auto; margin:0; padding:0; border:0; background:transparent; color:var(--foreground); width:min(360px,calc(100vw - 32px)); max-height:45dvh; overflow:auto; z-index:1000; pointer-events:none; }
 .toast-host:popover-open { display:grid; gap:8px; }
 .toast { pointer-events:auto; display:flex; justify-content:space-between; align-items:center; gap:12px; padding:10px 12px; border:1px solid var(--border); border-inline-start:4px solid var(--success); border-radius:var(--radius-md); background:var(--card); color:var(--foreground); box-shadow:var(--shadow-md); }
 .toast.error { border-inline-start-color:var(--destructive); }.toast.warning { border-inline-start-color:var(--warning); }
