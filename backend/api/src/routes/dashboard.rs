@@ -119,6 +119,24 @@ pub async fn summary(State(state): State<AppState>, ctx: AuthContext) -> ApiResu
         .bind(BUSINESS_TZ)
         .fetch_one(&mut *tx)
         .await?;
+        // Paid out this calendar month (voided expenses leave the total), shown only to those who can read the books.
+        let expenses_month: Option<i64> = if can(Permission::JournalRead) {
+            Some(
+                sqlx::query_scalar(
+                    "SELECT COALESCE(sum(x.amount_minor), 0)::bigint FROM isp.expenses x \
+                      WHERE x.tenant_id = $1 \
+                        AND date_trunc('month', x.paid_on::timestamp) = date_trunc('month', now() AT TIME ZONE $2) \
+                        AND NOT EXISTS (SELECT 1 FROM isp.journal_entries r \
+                              WHERE r.tenant_id = x.tenant_id AND r.reverses_entry_id = x.entry_id)",
+                )
+                .bind(tenant.tenant_id)
+                .bind(BUSINESS_TZ)
+                .fetch_one(&mut *tx)
+                .await?,
+            )
+        } else {
+            None
+        };
         let total: i64 = rows.iter().map(|r| r.1).sum();
         let today = rows.last().map_or(0, |r| r.1);
         let days: Vec<Value> = rows
@@ -127,7 +145,7 @@ pub async fn summary(State(state): State<AppState>, ctx: AuthContext) -> ApiResu
             .collect();
         out.insert(
             "payments".into(),
-            json!({ "days": days, "today_minor": today, "total_minor": total, "month_minor": month, "currency": "KES" }),
+            json!({ "days": days, "today_minor": today, "total_minor": total, "month_minor": month, "expenses_month_minor": expenses_month, "currency": "KES" }),
         );
     }
 

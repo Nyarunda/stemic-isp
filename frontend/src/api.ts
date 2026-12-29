@@ -68,6 +68,10 @@ export interface AuditRow {
   id: string; occurred_at: string; actor_email: string | null; acting_as_platform: boolean
   action: string; outcome: string; target_type: string | null; target_id: string | null; details: Record<string, unknown>
 }
+export interface Expense {
+  id: string; entry_id: string; account_id: string; category: string; method: string; amount_minor: number
+  paid_on: string; supplier: string; note: string; recorded_by: string | null; voided: boolean
+}
 export interface Account { id: string; code: string; name: string; kind: string }
 export interface JournalLine { line_no: number; account_id: string; account_code: string; debit_minor: number; credit_minor: number }
 export interface JournalEntry {
@@ -272,7 +276,7 @@ export interface DashboardSummary {
     open: number; in_progress: number; pending_customer: number; unassigned: number; high_priority: number; late: number
     attention: { id: string; number: number; subject: string; status: string; priority: string; created_at: string; sla_state: 'ok' | 'breached' }[]
   }
-  payments?: { days: { day: string; amount_minor: number; count: number }[]; today_minor: number; total_minor: number; month_minor: number; currency: string }
+  payments?: { days: { day: string; amount_minor: number; count: number }[]; today_minor: number; total_minor: number; month_minor: number; expenses_month_minor: number | null; currency: string }
   routers?: { active: number; retired: number; with_incidents?: number }
 }
 

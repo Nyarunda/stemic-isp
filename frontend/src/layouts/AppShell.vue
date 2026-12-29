@@ -101,6 +101,7 @@ const groups = computed<{ label: string; items: NavItem[] }[]>(() => [
     label: 'Administration',
     items: [
       { to: '/users', label: 'Staff and roles', show: can('users.read') },
+      { to: '/expenses', label: 'Expenses', show: can('journal.read') },
       { to: '/journal', label: 'Journal', show: can('journal.read') },
       { to: '/audit', label: 'Audit log', show: can('audit.read') },
       { to: '/secrets', label: 'Credentials', show: can('secrets.manage') },
