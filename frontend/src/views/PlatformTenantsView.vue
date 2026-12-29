@@ -8,6 +8,7 @@ import { api, ApiError, formatTime, type TenantPage, type TenantSummary, type Is
 import InvitationList from '../components/InvitationList.vue'
 import InvitationDelivery from '../components/InvitationDelivery.vue'
 import ListPager from '../components/ListPager.vue'
+import PlatformTenantView from './PlatformTenantView.vue'
 import { canPlatform } from '../session'
 
 const router = useRouter()
@@ -16,6 +17,10 @@ const rows = ref<TenantSummary[]>([])
 const error = ref('')
 const showForm = ref(false)
 const form = reactive({ slug: '', display_name: '', owner_email: '', owner_name: '', contact_phone: '' })
+// /platform/tenants/<id> opens the support view as a window over this list.
+const supportId = computed(() => (typeof route.params.id === 'string' ? route.params.id : ''))
+const closeSupport = () => { void router.push('/platform/tenants') }
+function openSupport(id: string) { resetDialogs(); void router.push('/platform/tenants/' + id) }
 const contactId = ref('')
 const contactPhone = ref('')
 const editName = ref('')
@@ -30,7 +35,7 @@ const recovery = reactive({ email: '', display_name: '' })
 const canManage = computed(() => canPlatform('platform.tenants.manage'))
 const tab = computed<'orgs' | 'invitations'>(() => canManage.value && route.query.tab === 'invitations' ? 'invitations' : 'orgs')
 function setTab(next: 'orgs' | 'invitations', focus = false) {
-  void router.replace({ path: route.path, query: next === 'orgs' ? {} : { tab: next } })
+  void router.replace({ path: '/platform/tenants', query: next === 'orgs' ? {} : { tab: next } })
   if (focus) void nextTick(() => document.getElementById(next === 'orgs' ? 'tab-orgs' : 'tab-invitations')?.focus())
 }
 const supportViews = computed(() =>
@@ -80,7 +85,7 @@ function actions(t: TenantSummary): Action[] {
 }
 function rowAction(t: TenantSummary, key: string) {
   if (busy.value) return
-  if (key === 'support' && supportViews.value) void router.push('/platform/tenants/' + t.id)
+  if (key === 'support' && supportViews.value) openSupport(t.id)
   if (key === 'view') { resetDialogs(); viewRow.value = t }
   if (key === 'contact' && canManage.value) {
     resetDialogs()
@@ -253,7 +258,7 @@ onMounted(load)
         <dt>Created</dt><dd>{{ formatTime(viewRow.created_at) }}<span v-if="viewRow.created_by"> by {{ viewRow.created_by }}</span></dd>
       </dl>
       <div class="dialog-actions">
-        <button v-if="supportViews" class="btn" type="button" @click="router.push('/platform/tenants/' + viewRow.id)">Open support view</button>
+        <button v-if="supportViews" class="btn" type="button" @click="openSupport(viewRow.id)">Open support view</button>
         <button class="btn btn-outline" type="button" @click="closeDialog">Close</button>
       </div>
     </div>
@@ -286,6 +291,10 @@ onMounted(load)
         <button class="btn btn-outline" type="button" :disabled="busy" @click="closeDialog">Cancel</button>
       </div>
     </form>
+    </AppDialog>
+
+    <AppDialog v-if="supportId && supportViews" :key="supportId" wide :title="'Support view' + (known[supportId] ? ' · ' + known[supportId] : '')" @close="closeSupport">
+      <PlatformTenantView :tenant-id="supportId" />
     </AppDialog>
 
     <div v-if="canManage" class="tabs" role="tablist" aria-label="Platform administration sections">
