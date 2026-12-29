@@ -32,7 +32,7 @@ Who decides: the owner. Platform staff if it is a platform login or the server.
 
 1. Do not reset by sharing a new password in chat. The person signs in and changes it, or you revoke the session and they use the invitation or recovery path. Check in the code which recovery exists. Administrator-set passwords are not supported.
 2. If a staff account: revoke sessions, require two-step again, audit who signed in.
-3. If the master key (`ISP_MASTER_KEYS`) or a provider API key: treat stored secrets as exposed. Rotate. Router logins sealed with the old key must be re-entered. The key is not in the database.
+3. If the master key (`ISP_MASTER_KEYS`) or a provider API key: treat stored secrets as exposed. Rotate. The key ring holds numbered versions (`ISP_MASTER_KEYS`, `ISP_ACTIVE_MASTER_KEY`), but a documented rotation procedure has not been checked: ask before you change the key. The key is not in the database.
 4. If `RADIUS_AUTH_TOKEN` or a router shared secret: rotate, update FreeRADIUS, update the router. Old sessions keep running until they re-check.
 5. Write down what leaked, when you noticed, and what you rotated. Do not put the secret in the note.
 
@@ -55,6 +55,6 @@ Who decides: the owner. No one else notifies a regulator.
 
 ## Check in the code
 
-- Session revoke path for a staff user.
-- Whether a leaked invitation token can be revoked from the UI.
+- Session revoke for a staff user: no dedicated route was found. Removing the member is the route that exists (`tenant.rs`; the last active owner cannot be removed). Confirm that it ends open sessions before relying on it.
+- Invitations can be revoked: `POST /invitations/{id}/revoke` (staff) and the platform equivalent.
 - Exact unpaid-but-successful M-Pesa behaviour (hold vs credit forward).

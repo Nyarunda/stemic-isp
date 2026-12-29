@@ -7,6 +7,10 @@ The API listens on **8787**, not 8080. `.env.example` sets `API_BIND=127.0.0.1:8
 
 `docs/phase-1c-invitations.md` also still says `API_BIND=127.0.0.1:8080` for manual invitations. Check in the code whether manual delivery still refuses a non-loopback bind, and use 8787 here.
 
+## If the API will not start
+
+A variable set in the PowerShell window beats `.env`. If the start-up log shows a value you did not write (for example `bind: "=127.0.0.1:8787"` with a stray `=`, which fails with "No such host is known"), run `$env:API_BIND`. If it prints something, clear it with `Remove-Item Env:API_BIND` and start again. The same applies to `DATABASE_URL`, `APP_ORIGIN` and any other setting.
+
 ## What you need
 
 | Piece | Where |
@@ -95,7 +99,7 @@ Integration tests need `TEST_DATABASE_URL` (as `isp_app`) and `TEST_MIGRATION_UR
 
 ## Check in the code
 
-- Default bind if `API_BIND` is unset (example file sets 8787; confirm the code default).
+- Answered: if `API_BIND` is unset the code binds `127.0.0.1:8080`; `.env.example` sets 8787, so copy it to `.env`.
 - Whether manual delivery still hard-codes or checks the 8080 address.
 - Exact `PORTAL_MOCK_PAYMENTS` refusal when cookies are secure.
 - Linux package names if you run Postgres without Docker. The compose file is the path the README documents.

@@ -10,7 +10,7 @@ Kenya Data Protection Act: keep what you need, no longer, and be able to erase o
 | Data | Automatic? | Source |
 |------|------------|--------|
 | SMS notice body | Blanked after 90 days. The row remains. | `sms_notices.rs`, `RETENTION_DAYS = 90`. |
-| Customer personal fields on erase | Cleared only when staff run erase on a closed customer: name, phone, email, site, notes. `erased_at` stamped. | `customers.rs` docstring, from an earlier read. Check in the code before relying on the field list. |
+| Customer personal fields on erase | Cleared only when staff run erase on a closed customer: name, phone, email, site, notes. `erased_at` stamped. | `customers.rs`. Checked: name, phone, email, site and notes are cleared; closed customers only. It does not reach hotspot orders, passes, SMS rows or sessions. |
 | Audit log | Not deleted. UPDATE, DELETE and TRUNCATE are rejected. | README security model. |
 | Journal | Not deleted. Reversed, not edited. | README. |
 
@@ -48,4 +48,4 @@ Do not build deletion jobs from this draft.
 - Exact columns cleared by customer erase.
 - Whether expired sessions, old invitations, or old RADIUS rows are deleted by a job.
 - Whether hotspot orders or receipts have any retention job.
-- The 14-day figure in `scripts/backup-database.sh`.
+- Answered: the backup script deletes local dumps older than 14 days (`find ... -mtime +14 -delete`).
