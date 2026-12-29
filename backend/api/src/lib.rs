@@ -41,8 +41,9 @@ use crate::routes::{
     auth as auth_routes, billing, billing_settings, customers, direct_members, expenses, health,
     invitations, journal as journal_routes, mpesa, mpesa_callbacks,
     mpesa_receipts as mpesa_receipt_routes, phone, plans, platform, platform_staff,
-    platform_support, portal, refunds, reports, reversal, routers, settlement, sms as sms_routes,
-    sms_campaigns, subscriptions, support_portal, tenant, voucher_voids, vouchers, wireguard,
+    platform_support, platform_team, portal, refunds, reports, reversal, routers, settlement,
+    sms as sms_routes, sms_campaigns, subscriptions, support_portal, tenant, voucher_voids,
+    vouchers, wireguard,
 };
 use crate::state::AppState;
 
@@ -161,6 +162,19 @@ pub fn app(state: AppState) -> Router {
             get(platform_staff::list_staff).post(platform_staff::create_staff),
         )
         .route("/platform/staff/{id}", patch(platform_staff::update_staff))
+        .route("/platform/team", get(platform_team::get_team))
+        .route(
+            "/platform/team/members/{id}",
+            put(platform_team::update_member),
+        )
+        .route(
+            "/platform/team/members/{id}/leave",
+            post(platform_team::start_leave).delete(platform_team::end_leave),
+        )
+        .route(
+            "/platform/team/schedule/{day}",
+            put(platform_team::update_day),
+        )
         .route(
             "/platform/staff/{id}/reset-password",
             post(platform_staff::reset_staff_password),
