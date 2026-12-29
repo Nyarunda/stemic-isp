@@ -45,7 +45,9 @@ async function load() {
     if (to.value) params.set('to', to.value)
     rows.value = await api<Expense[]>('GET', '/expenses?' + params.toString())
     if (!categories.value.length) {
+      // Cost categories first (5xxx); the billing adjustment accounts are not where you record a bill.
       categories.value = (await api<Account[]>('GET', '/accounts')).filter((a) => a.kind === 'expense')
+        .sort((a, b) => Number(b.code >= '5000') - Number(a.code >= '5000') || a.code.localeCompare(b.code))
     }
   } catch (e) {
     error.value = e instanceof ApiError ? e.message : String(e)
