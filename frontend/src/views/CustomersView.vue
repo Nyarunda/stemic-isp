@@ -6,6 +6,7 @@ import CustomerTicketsDialog from '../components/CustomerTicketsDialog.vue'
 import CustomerBillingDialog from '../components/CustomerBillingDialog.vue'
 import { notify } from '../ui'
 import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
+import { useRoute } from 'vue-router'
 import { api, formatTime, type Customer } from '../api'
 import { can, session } from '../session'
 
@@ -20,7 +21,12 @@ const login = ref<{ name: string; username: string; password: string } | null>(n
 const loginAsk = ref<Customer | null>(null)
 const pending = ref<{ row: Customer; name: keyof typeof actions } | null>(null)
 const search = ref('')
-const status = ref('')
+// The dashboard and sidebar open this page with ?status=no_pass.
+const route = useRoute()
+const statusFromAddress = () => (['active', 'suspended', 'closed', 'no_pass'].includes(String(route.query.status)) ? String(route.query.status) : '')
+const status = ref(statusFromAddress())
+// The sidebar link changes only the address while this page is open.
+watch(() => route.query.status, () => { status.value = statusFromAddress() })
 const mode = ref<'create' | 'edit' | null>(null)
 const selected = ref<Customer | null>(null)
 const form = reactive({ name: '', phone: '', email: '', site: '', notes: '' })
@@ -245,6 +251,7 @@ onUnmounted(() => { generation++; clearTimeout(timer) })
           <select v-model="status" class="input" aria-label="Filter by status">
             <option value="">All statuses</option>
             <option value="active">Active</option>
+            <option value="no_pass">No active pass</option>
             <option value="suspended">Suspended</option>
             <option value="closed">Closed</option>
           </select>

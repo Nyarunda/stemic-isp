@@ -19,6 +19,8 @@ async fn summary_counts_and_hides_sections_by_permission() {
     let empty = app.get("/api/dashboard/summary", &owner).await;
     assert_eq!(empty.status, StatusCode::OK, "{:?}", empty.body);
     assert_eq!(empty.body["customers"]["total"], 0);
+    assert_eq!(empty.body["customers"]["no_pass"], 0);
+    assert_eq!(empty.body["payments"]["month_minor"], 0);
     assert_eq!(empty.body["tickets"]["open"], 0);
     assert_eq!(empty.body["payments"]["days"].as_array().unwrap().len(), 7);
     assert_eq!(empty.body["payments"]["total_minor"], 0);
@@ -65,6 +67,14 @@ async fn summary_counts_and_hides_sections_by_permission() {
     );
     assert_eq!(summary.body["payments"]["total_minor"], 250_000);
     assert_eq!(summary.body["payments"]["today_minor"], 250_000);
+    // Received this month; the customer has no paid period, so they have no active pass.
+    assert_eq!(summary.body["payments"]["month_minor"], 250_000);
+    assert_eq!(summary.body["customers"]["no_pass"], 1);
+    let no_pass = app.get("/api/customers?status=no_pass", &owner).await;
+    assert_eq!(no_pass.status, StatusCode::OK, "{:?}", no_pass.body);
+    assert_eq!(no_pass.body.as_array().unwrap().len(), 1);
+    let nonsense = app.get("/api/customers?status=expired", &owner).await;
+    assert_eq!(nonsense.status, StatusCode::BAD_REQUEST);
 
     // A viewer receives only what a viewer can read elsewhere, and a request
     // with no session gets nothing.
