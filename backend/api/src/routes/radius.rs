@@ -59,7 +59,7 @@ pub(crate) fn token_ok(state: &AppState, headers: &HeaderMap) -> bool {
     bool::from(digest.as_slice().ct_eq(&expected))
 }
 
-fn device_key(key: &[u8], tenant_id: Uuid, mac: &str) -> ApiResult<Vec<u8>> {
+pub(crate) fn device_key(key: &[u8], tenant_id: Uuid, mac: &str) -> ApiResult<Vec<u8>> {
     let mut mac_ctx = <Hmac<Sha256> as Mac>::new_from_slice(key)
         .map_err(|_| ApiError::Internal("voucher key".into()))?;
     mac_ctx.update(b"hotspot-device");
@@ -112,6 +112,23 @@ pub async fn authorize(
     if fails >= FAILS_PER_DEVICE {
         tx.commit().await?;
         return Ok(refuse());
+    }
+    // A device the ISP has blocked gets nothing, and the answer is the same as any other refusal.
+    if let Some(key) =
+        secrets_store::get(&mut tx, &state.config.keyring, tenant_id, KEY_NAME).await?
+    {
+        let device = device_key(&key, tenant_id, &mac)?;
+        let blocked: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM isp.blocked_devices WHERE tenant_id = $1 AND device = $2)",
+        )
+        .bind(tenant_id)
+        .bind(&device)
+        .fetch_one(&mut *tx)
+        .await?;
+        if blocked {
+            tx.commit().await?;
+            return Ok(refuse());
+        }
     }
     // A seven-digit user name is a monthly customer's account number.
     if ask.username.len() == 7 && ask.username.bytes().all(|b| b.is_ascii_digit()) {

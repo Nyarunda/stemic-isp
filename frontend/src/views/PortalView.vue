@@ -180,6 +180,9 @@ onUnmounted(() => { disposed = true; stopPolling() })
         <p class="muted">Choose a pass to get online.</p>
       </header>
       <p v-if="page.notice" class="notice-box">{{ page.notice }}</p>
+      <component :is="page.advert_link_url ? 'a' : 'div'" v-if="page.advert_image_url" class="advert" :href="page.advert_link_url || undefined" target="_blank" rel="noopener noreferrer sponsored">
+        <img :src="page.advert_image_url" :alt="page.advert_alt || 'Advert'" loading="lazy" referrerpolicy="no-referrer" />
+      </component>
 
       <section v-if="redeemed" class="card done" role="status">
         <h2>Voucher accepted</h2>
@@ -243,6 +246,8 @@ onUnmounted(() => { disposed = true; stopPolling() })
 header h1 { font-size: 26px; margin: 8px 0 4px; }
 .muted { color: var(--muted); }
 .msg { text-align: center; margin-top: 60px; color: var(--muted); }
+.advert { display: block; margin: 12px 0; }
+.advert img { display: block; width: 100%; max-height: 220px; object-fit: cover; border-radius: 10px; border: 1px solid var(--line); }
 .notice-box { background: var(--card); border: 1px solid var(--line); border-left: 4px solid var(--accent); border-radius: 10px; padding: 10px 12px; margin: 12px 0; }
 .offers { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin: 16px 0; }
 .offer { background: var(--card); color: var(--text); border: 2px solid var(--line); border-radius: 14px; padding: 16px 10px; display: flex; flex-direction: column; gap: 6px; align-items: center; cursor: pointer; font: inherit; }

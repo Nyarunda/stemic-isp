@@ -78,7 +78,7 @@ fn attribute(out: &mut Vec<u8>, kind: u8, value: &[u8]) -> Result<(), &'static s
 pub fn disconnect_request(
     identifier: u8,
     secret: &[u8],
-    user_name: &str,
+    user_name: Option<&str>,
     session_id: &str,
     nas_identifier: &str,
 ) -> Result<Vec<u8>, &'static str> {
@@ -86,7 +86,9 @@ pub fn disconnect_request(
         return Err("secret too short");
     }
     let mut attrs = Vec::new();
-    attribute(&mut attrs, USER_NAME, user_name.as_bytes())?;
+    if let Some(user_name) = user_name {
+        attribute(&mut attrs, USER_NAME, user_name.as_bytes())?;
+    }
     attribute(&mut attrs, ACCT_SESSION_ID, session_id.as_bytes())?;
     attribute(&mut attrs, NAS_IDENTIFIER, nas_identifier.as_bytes())?;
     let length = 20 + attrs.len();
@@ -186,7 +188,7 @@ mod tests {
     #[test]
     fn builds_a_well_formed_signed_disconnect() {
         let secret = b"0123456789abcdef-secret";
-        let p = disconnect_request(7, secret, "1234567", "81a0b2", "stemic-t-r").unwrap();
+        let p = disconnect_request(7, secret, Some("1234567"), "81a0b2", "stemic-t-r").unwrap();
         assert_eq!(p[0], 40);
         assert_eq!(p[1], 7);
         assert_eq!(u16::from_be_bytes([p[2], p[3]]) as usize, p.len());
@@ -201,7 +203,7 @@ mod tests {
     #[test]
     fn only_a_correctly_signed_reply_to_this_request_counts() {
         let secret = b"0123456789abcdef-secret";
-        let req = disconnect_request(9, secret, "1234567", "s1", "n").unwrap();
+        let req = disconnect_request(9, secret, Some("1234567"), "s1", "n").unwrap();
         assert_eq!(
             read_reply(&req, &make_reply(&req, 41, secret), secret),
             Some(Reply::Ack)
@@ -214,7 +216,7 @@ mod tests {
             read_reply(&req, &make_reply(&req, 41, b"wrong-secret-wrong"), secret),
             None
         );
-        let other = disconnect_request(10, secret, "1234567", "s1", "n").unwrap();
+        let other = disconnect_request(10, secret, Some("1234567"), "s1", "n").unwrap();
         assert_eq!(
             read_reply(&req, &make_reply(&other, 41, secret), secret),
             None
@@ -223,9 +225,9 @@ mod tests {
 
     #[test]
     fn refuses_weak_secrets_and_empty_or_oversized_values() {
-        assert!(disconnect_request(1, b"short", "u", "s", "n").is_err());
+        assert!(disconnect_request(1, b"short", Some("u"), "s", "n").is_err());
         let secret = b"0123456789abcdef";
-        assert!(disconnect_request(1, secret, "", "s", "n").is_err());
-        assert!(disconnect_request(1, secret, &"x".repeat(254), "s", "n").is_err());
+        assert!(disconnect_request(1, secret, Some(""), "s", "n").is_err());
+        assert!(disconnect_request(1, secret, Some(&"x".repeat(254)), "s", "n").is_err());
     }
 }

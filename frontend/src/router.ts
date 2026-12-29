@@ -32,6 +32,7 @@ const router = createRouter({
         { path: 'mpesa', component: () => import('./views/MpesaReceiptsView.vue') },
         { path: 'sms', component: () => import('./views/SmsSettingsView.vue') },
         { path: 'agents', component: () => import('./views/AgentsView.vue') },
+        { path: 'online', component: () => import('./views/OnlineView.vue') },
         { path: 'network/incidents', component: () => import('./views/NetworkIncidentsView.vue') },
         { path: 'routers', component: () => import('./views/RoutersView.vue') },
         { path: 'users', component: () => import('./views/UsersView.vue') },

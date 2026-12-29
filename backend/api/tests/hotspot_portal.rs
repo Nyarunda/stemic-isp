@@ -669,3 +669,86 @@ async fn the_report_lists_paid_hotspot_sales_by_plan_with_tax_split() {
         assert_eq!(refused.status, StatusCode::BAD_REQUEST, "{bad}");
     }
 }
+
+#[tokio::test]
+async fn the_portal_advert_takes_only_safe_https_addresses_and_shows_on_the_public_page() {
+    let Some(app) = common::setup().await else {
+        return;
+    };
+    let isp = isp(&app).await;
+    enable_services(&app, &isp).await;
+    let slug = open_hotspot(&app, &isp).await;
+    let with = |image: &str, link: &str| {
+        let mut body = portal(true);
+        body["advert_image_url"] = json!(image);
+        body["advert_link_url"] = json!(link);
+        body["advert_alt"] = json!("Our offer");
+        body
+    };
+    for (image, link) in [
+        ("http://example.com/a.jpg", ""),
+        ("javascript:alert(1)", ""),
+        ("https://user@example.com/a.jpg", ""),
+        ("https://example.com/a b.jpg", ""),
+        ("https://example.com/a.jpg\"onerror=x", ""),
+        ("", "https://example.com"),
+        ("https://example.com/a.jpg", "http://example.com"),
+    ] {
+        let r = call(
+            &app,
+            Method::PUT,
+            "/api/portal-settings",
+            &isp.admin,
+            with(image, link),
+        )
+        .await;
+        assert_eq!(
+            r.status,
+            StatusCode::BAD_REQUEST,
+            "{image} {link}: {:?}",
+            r.body
+        );
+    }
+    let r = call(
+        &app,
+        Method::PUT,
+        "/api/portal-settings",
+        &isp.admin,
+        with(
+            "https://cdn.example.com/offer.jpg",
+            "https://example.com/offer",
+        ),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
+    let page = public(
+        &app,
+        Method::GET,
+        &format!("/api/public/portal/{slug}"),
+        None,
+    )
+    .await;
+    assert_eq!(
+        page.body["advert_image_url"],
+        "https://cdn.example.com/offer.jpg"
+    );
+    assert_eq!(page.body["advert_link_url"], "https://example.com/offer");
+    // Clearing it removes it.
+    let r = call(
+        &app,
+        Method::PUT,
+        "/api/portal-settings",
+        &isp.admin,
+        with("", ""),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
+    let page = public(
+        &app,
+        Method::GET,
+        &format!("/api/public/portal/{slug}"),
+        None,
+    )
+    .await;
+    assert_eq!(page.body["advert_image_url"], "");
+}

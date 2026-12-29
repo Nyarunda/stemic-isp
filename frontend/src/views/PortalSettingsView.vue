@@ -10,6 +10,7 @@ const notice = ref('')
 const canEdit = computed(() => can('tenant.manage'))
 const form = reactive<PortalSettings>({
   display_name: '', theme: 'clean', accent_color: '#0f766e', care_phone: '', notice: '', enabled: false,
+  advert_image_url: '', advert_link_url: '', advert_alt: '',
 })
 const link = computed(() => `${window.location.origin}/portal/${session.me?.active_tenant?.slug ?? ''}`)
 const themes = [
@@ -72,6 +73,9 @@ watch(() => session.me?.active_tenant?.id, () => { notice.value = ''; void load(
         </div>
         <div class="field"><label for="s-colour">Accent colour</label><input id="s-colour" v-model="form.accent_color" class="input" type="color" :disabled="!canEdit" /></div>
         <div class="field"><label for="s-care">Customer care number</label><input id="s-care" v-model="form.care_phone" class="input" maxlength="20" :disabled="!canEdit" /></div>
+        <div class="field span-2"><label for="s-adimg">Advert picture address (https, optional)</label><input id="s-adimg" v-model="form.advert_image_url" class="input mono" maxlength="300" placeholder="https://example.com/offer.jpg" autocapitalize="none" autocomplete="off" :disabled="!canEdit" /></div>
+        <div class="field"><label for="s-adlink">Where it leads (https, optional)</label><input id="s-adlink" v-model="form.advert_link_url" class="input mono" maxlength="300" placeholder="https://example.com" autocapitalize="none" autocomplete="off" :disabled="!canEdit" /></div>
+        <div class="field"><label for="s-adalt">Picture description</label><input id="s-adalt" v-model="form.advert_alt" class="input" maxlength="80" :disabled="!canEdit" /></div>
         <div class="field"><label for="s-notice">Notice (optional, up to 280 characters)</label><textarea id="s-notice" v-model="form.notice" class="input" maxlength="280" rows="3" :disabled="!canEdit" /></div>
         <div class="field"><label><input v-model="form.enabled" type="checkbox" :disabled="!canEdit" /> Hotspot page is on</label></div>
         <div v-if="canEdit" class="actions"><button class="btn" type="submit" :disabled="busy">{{ busy ? 'Saving…' : 'Save' }}</button></div>
