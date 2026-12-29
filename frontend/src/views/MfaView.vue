@@ -31,7 +31,7 @@ async function startSetup() {
     setup.value = await api('POST', '/auth/mfa/setup', {})
     await focusCode()
   } catch {
-    notify('error', 'mfaSetupFailed')
+    // api() already toasted.
   }
 }
 
@@ -61,7 +61,6 @@ async function submit() {
       await router.push('/login')
       return
     }
-    notify('error', e instanceof ApiError && e.status < 500 ? 'mfaInvalid' : 'failed')
     code.value = ''
     await focusCode()
   } finally {
