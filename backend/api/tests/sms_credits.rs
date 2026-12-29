@@ -1,0 +1,130 @@
+//! SMS credits: nothing changes until platform staff turn counting on; then each text sent uses
+//! one credit, an ISP with none left stops sending, and only platform staff can change credits.
+#![allow(clippy::unwrap_used)]
+
+mod common;
+
+use axum::http::{Method, StatusCode};
+use isp_api::sms::SmsConfig;
+use isp_api::sms_notices::run_once;
+use serde_json::json;
+use std::os::unix::fs::PermissionsExt;
+use std::time::Duration;
+use uuid::Uuid;
+
+fn sender() -> SmsConfig {
+    let dir = std::env::temp_dir().join(format!("sms-credits-{}", Uuid::new_v4()));
+    std::fs::create_dir(&dir).unwrap();
+    let path = dir.join("send");
+    std::fs::write(&path, "#!/bin/sh\ncat >/dev/null\nexit 0\n").unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
+    SmsConfig {
+        enabled: true,
+        command: path.to_string_lossy().into_owned(),
+        sender_id: None,
+        timeout: Duration::from_secs(5),
+        daily_limit: 1000,
+        public_daily_limit: 1000,
+    }
+}
+
+#[tokio::test]
+async fn credits_are_used_one_per_text_and_an_empty_isp_stops_sending() {
+    let Some(app) = common::setup_with_sms(sender()).await else {
+        return;
+    };
+    let platform = app.platform_session().await;
+    let (tenant, email) = app.create_isp(&platform).await;
+    let owner = app.owner_session(&email).await;
+    let settings = json!({"enabled": true, "brand": "OxyWiFi", "sender_id": null,
+        "receipts_enabled": true, "passes_enabled": true, "daily_cap": 200});
+    assert_eq!(
+        app.call(
+            Method::PUT,
+            "/api/sms/settings",
+            Some(&owner),
+            Some(settings)
+        )
+        .await
+        .status,
+        StatusCode::OK
+    );
+    assert_eq!(
+        app.call(
+            Method::PUT,
+            "/api/sms/provider",
+            Some(&owner),
+            Some(json!({"username": "u", "api_key": "k"}))
+        )
+        .await
+        .status,
+        StatusCode::NO_CONTENT
+    );
+    let test = |n: u32| {
+        app.call(
+            Method::POST,
+            "/api/sms/test",
+            Some(&owner),
+            Some(json!({"phone": format!("07120000{n:02}")})),
+        )
+    };
+
+    // Not counted yet: sends freely and shows no credit figure.
+    assert_eq!(test(1).await.status, StatusCode::ACCEPTED);
+    assert_eq!(run_once(&app.state).await.unwrap().sent, 1);
+    assert!(app.get("/api/sms/settings", &owner).await.body["credits"].is_null());
+
+    // An ISP cannot change its own credits; platform staff can.
+    let url = format!("/api/platform/tenants/{tenant}/sms-credits");
+    let denied = app
+        .call(Method::POST, &url, Some(&owner), Some(json!({"add": 5})))
+        .await;
+    assert!(
+        matches!(
+            denied.status,
+            StatusCode::FORBIDDEN | StatusCode::UNAUTHORIZED
+        ),
+        "{:?}",
+        denied.status
+    );
+    for bad in [json!({}), json!({"add": 0}), json!({"add": 100_001})] {
+        let r = app
+            .call(Method::POST, &url, Some(&platform), Some(bad))
+            .await;
+        assert_eq!(r.status, StatusCode::BAD_REQUEST, "{:?}", r.body);
+    }
+    let on = app
+        .call(
+            Method::POST,
+            &url,
+            Some(&platform),
+            Some(json!({"add": 1, "enforced": true})),
+        )
+        .await;
+    assert_eq!(on.status, StatusCode::OK, "{:?}", on.body);
+    assert_eq!(on.body["balance"], 1);
+    assert_eq!(
+        app.get("/api/sms/settings", &owner).await.body["credits"],
+        1
+    );
+
+    // One text uses the last credit; the next is skipped, not sent.
+    assert_eq!(test(2).await.status, StatusCode::ACCEPTED);
+    assert_eq!(run_once(&app.state).await.unwrap().sent, 1);
+    assert_eq!(
+        app.get("/api/sms/settings", &owner).await.body["credits"],
+        0
+    );
+    assert_eq!(test(3).await.status, StatusCode::ACCEPTED);
+    let report = run_once(&app.state).await.unwrap();
+    assert_eq!((report.sent, report.skipped), (0, 1), "{report:?}");
+
+    // A top-up lets it send again.
+    let again = app
+        .call(Method::POST, &url, Some(&platform), Some(json!({"add": 5})))
+        .await;
+    assert_eq!(again.body["balance"], 5);
+    let status = app.get(&url, &platform).await;
+    assert_eq!(status.status, StatusCode::OK);
+    assert_eq!(status.body["enforced"], true);
+}
