@@ -47,6 +47,7 @@ const router = createRouter({
         { path: 'platform/health', component: () => import('./views/PlatformHealthView.vue'), meta: { platform: 'platform.tenants.read' } },
         { path: 'platform/tenants', component: () => import('./views/PlatformTenantsView.vue'), meta: { platform: 'platform.tenants.read' } },
         { path: 'platform/tenants/:id', component: () => import('./views/PlatformTenantsView.vue'), meta: { platform: 'platform.tenants.read' } },
+        { path: 'platform/team', component: () => import('./views/PlatformTeamView.vue'), meta: { platform: 'platform.tenants.read' } },
         { path: 'platform/staff', component: () => import('./views/PlatformStaffView.vue'), meta: { platform: 'platform.staff.manage' } },
       ],
     },

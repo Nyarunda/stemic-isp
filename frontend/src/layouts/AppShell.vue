@@ -112,6 +112,7 @@ const groups = computed<{ label: string; items: NavItem[] }[]>(() => [
     items: [
       { to: '/platform/health', label: 'Platform health', show: canPlatform('platform.tenants.read') },
       { to: '/platform/tenants', label: 'ISP organisations', show: canPlatform('platform.tenants.read') },
+      { to: '/platform/team', label: 'Team roster', show: canPlatform('platform.tenants.read') },
       { to: '/platform/staff', label: 'Support team', show: canPlatform('platform.staff.manage') },
     ],
   },

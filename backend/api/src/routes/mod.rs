@@ -21,6 +21,7 @@ pub mod platform;
 pub mod platform_health;
 pub mod platform_staff;
 pub mod platform_support;
+pub mod platform_team;
 pub mod portal;
 pub mod radius;
 pub mod radius_service;
