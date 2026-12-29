@@ -1,0 +1,6 @@
+/* Tailwind utilities first. Named classes in tokens.css stay until each page is converted. */
+@import "tailwindcss";
+@import "./tokens.css";
+
+/* The app switches theme with data-theme on <html>, not a .dark class. */
+@custom-variant dark (&:where([data-theme=dark], [data-theme=dark] *));
