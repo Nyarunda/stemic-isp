@@ -1,6 +1,7 @@
 # RADIUS CoA and accounting notes
 
 Status: design notes for learning. Not a commitment. Owner decides priority.
+Whenever something is found missing or unbuilt, add a short note here.
 
 ## RFC 5176 summary
 
@@ -47,6 +48,33 @@ Only the Disconnect half of RFC 5176.
 - Counters feed FUP on the next authorize via `radius::decide_service`.
 - FreeRADIUS templates under `infrastructure/freeradius/` post JSON; nothing installs or starts them.
 - Built and unit-tested against the database only.
+
+## RadSec (RADIUS over TLS) — missing
+
+- Only an untested configuration template exists: `infrastructure/freeradius/radsec-site.example`.
+- Expects server key/cert, a CA that signs router client certificates, `require_client_cert = yes`, TLS 1.2 minimum, and CN tied to the username.
+- Port 2083, `proto = tls`, fixed RADIUS secret `radsec` (certificate is the real secret).
+- Not tested against FreeRADIUS or any router. RouterOS RadSec support varies by version.
+- Default path remains plain RADIUS inside the private WireGuard link.
+- No automation, runbook, or key-storage design for certificates.
+
+## Mutual TLS certificate rotation — missing
+
+No rotation strategy, automation, or runbook exists.
+
+Prerequisites before any rotation work:
+- Tested RadSec listener and confirmed RouterOS support.
+- Private-key and certificate storage that matches the existing sealed-secrets pattern (never in git, mode 0600, auditable).
+- Overlap window so old and new certificates are both valid during rotation.
+- Fail-closed reload (validate new files before switching; keep old ones if validation fails).
+- Written authorization and lab evidence.
+
+Common strategies to consider later (none implemented):
+- Overlap window (issue new cert while old is still valid).
+- Dual-certificate presentation (if the stack supports it).
+- CA/intermediate rotation first.
+- Short-lived certificates with automation.
+- Fail-closed validation before reload.
 
 ## Direction
 
