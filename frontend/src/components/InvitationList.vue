@@ -106,7 +106,7 @@ watch(() => props.revision, load)
             <td>{{ row.delivery_status }}</td>
             <td>{{ formatTime(row.expires_at) }}</td>
             <td>
-              <RowActions v-if="!row.accepted_at && !row.revoked_at" :actions="[{ key: 'resend', label: 'Resend' }, { key: 'revoke', label: 'Revoke', destructive: true }]" :label="'Actions for invitation to ' + row.email" :disabled="!!busy" @select="choose(row, $event)" />
+              <RowActions v-if="!row.accepted_at && !row.revoked_at" :actions="[{ key: 'resend', label: 'Resend', icon: 'send', short: 'Resend' }, { key: 'revoke', label: 'Revoke', destructive: true, icon: 'x', short: 'Revoke' }]" :label="'Actions for invitation to ' + row.email" :disabled="!!busy" @select="choose(row, $event)" />
             </td>
           </tr>
         </tbody>

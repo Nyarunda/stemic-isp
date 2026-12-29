@@ -45,9 +45,9 @@ async function load(quiet = false) {
 }
 function actions(i: Incident): Action[] {
   const list: Action[] = []
-  if (canManage.value && i.state === 'open' && !i.acknowledged_at) list.push({ key: 'ack', label: 'Acknowledge' })
-  if (canTicket.value && !i.ticket_id) list.push({ key: 'ticket', label: 'Open a ticket' })
-  if (i.ticket_id) list.push({ key: 'view', label: 'View ticket' })
+  if (canManage.value && i.state === 'open' && !i.acknowledged_at) list.push({ key: 'ack', label: 'Acknowledge', icon: 'check', short: 'Ack' })
+  if (canTicket.value && !i.ticket_id) list.push({ key: 'ticket', label: 'Open a ticket', icon: 'ticket', short: 'Ticket' })
+  if (i.ticket_id) list.push({ key: 'view', label: 'View ticket', icon: 'view', short: 'View' })
   return list
 }
 async function act(i: Incident, key: string) {

@@ -46,8 +46,8 @@ async function load() {
 
 function actions(row: Online): Action[] {
   if (!canManage.value) return []
-  const list: Action[] = [{ key: 'end', label: 'End session' }]
-  if (row.can_block) list.push({ key: 'block', label: 'Block this device', destructive: true })
+  const list: Action[] = [{ key: 'end', label: 'End session', icon: 'power', short: 'End' }]
+  if (row.can_block) list.push({ key: 'block', label: 'Block this device', destructive: true, icon: 'ban', short: 'Block' })
   return list
 }
 
