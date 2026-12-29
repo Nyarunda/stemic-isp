@@ -752,3 +752,107 @@ async fn the_portal_advert_takes_only_safe_https_addresses_and_shows_on_the_publ
     .await;
     assert_eq!(page.body["advert_image_url"], "");
 }
+
+#[tokio::test]
+async fn new_purchases_pause_only_while_every_router_is_unreachable() {
+    let Some(app) = common::setup().await else {
+        return;
+    };
+    let isp = isp(&app).await;
+    enable_services(&app, &isp).await;
+    let plan = plan(&app, &isp, "hotspot", 10_000).await;
+    let slug = open_hotspot(&app, &isp).await;
+    let page = || async {
+        public(
+            &app,
+            Method::GET,
+            &format!("/api/public/portal/{slug}"),
+            None,
+        )
+        .await
+    };
+    // No routers yet: never paused.
+    assert_eq!(page().await.body["sales_paused"], false);
+    let mut routers = Vec::new();
+    for n in 0..2 {
+        let r = call(
+            &app,
+            Method::POST,
+            "/api/routers",
+            &isp.owner,
+            json!({
+                "metadata": {"name": format!("Site {n}"), "site": "Roof"},
+                "connection": {
+                    "management_ip": format!("10.9.0.{}", 10 + n), "api_port": 8729,
+                    "tls_fingerprint": "ab".repeat(32),
+                    "username": "lab-reader", "password": "test-only password"
+                }
+            }),
+        )
+        .await;
+        assert_eq!(r.status, StatusCode::CREATED, "{:?}", r.body);
+        routers.push(r.body["id"].as_str().unwrap().parse::<Uuid>().unwrap());
+    }
+    let down = |router: Uuid| {
+        let pool = app.app_pool.clone();
+        let tenant = isp.tenant;
+        async move {
+            let mut tx = isp_api::db::begin_scoped(
+                &pool,
+                &isp_api::db::Scope {
+                    tenant_id: Some(tenant),
+                    system_worker: true,
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+            sqlx::query("INSERT INTO isp.network_incidents (tenant_id, router_id, kind) VALUES ($1, $2, 'unreachable')")
+                .bind(tenant)
+                .bind(router)
+                .execute(&mut *tx)
+                .await
+                .unwrap();
+            tx.commit().await.unwrap();
+        }
+    };
+    let buy = |key: &str| {
+        let body = order(plan, "0712345678", key);
+        let slug = slug.clone();
+        let app = &app;
+        async move {
+            public(
+                app,
+                Method::POST,
+                &format!("/api/public/portal/{slug}/orders"),
+                Some(body),
+            )
+            .await
+        }
+    };
+    // One router down, one up: still selling.
+    down(routers[0]).await;
+    assert_eq!(page().await.body["sales_paused"], false);
+    assert_eq!(buy("key-aaaa-0001").await.status, StatusCode::CREATED);
+    // All down: new orders refused, and the page says so.
+    down(routers[1]).await;
+    assert_eq!(page().await.body["sales_paused"], true);
+    let refused = buy("key-aaaa-0002").await;
+    assert_eq!(refused.status, StatusCode::CONFLICT, "{:?}", refused.body);
+    // A repeat of the order made before the outage still returns it.
+    assert_eq!(buy("key-aaaa-0001").await.status, StatusCode::OK);
+    // The ISP can turn the pause off.
+    let mut settings = portal(true);
+    settings["pause_when_offline"] = json!(false);
+    let r = call(
+        &app,
+        Method::PUT,
+        "/api/portal-settings",
+        &isp.admin,
+        settings,
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
+    assert_eq!(page().await.body["sales_paused"], false);
+    assert_eq!(buy("key-aaaa-0003").await.status, StatusCode::CREATED);
+}

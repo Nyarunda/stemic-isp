@@ -46,6 +46,26 @@ pub struct PortalSettings {
     pub advert_link_url: String,
     #[serde(default)]
     pub advert_alt: String,
+    /// Stop taking new orders while every router is reported unreachable.
+    #[serde(default = "yes")]
+    pub pause_when_offline: bool,
+}
+
+fn yes() -> bool {
+    true
+}
+
+/// True when the ISP has routers and every one of them has an open "unreachable" incident.
+pub(crate) async fn sales_paused(conn: &mut PgConnection, tenant_id: Uuid) -> ApiResult<bool> {
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM isp.routers r WHERE r.tenant_id = $1 AND r.retired_at IS NULL) \
+            AND NOT EXISTS (SELECT 1 FROM isp.routers r WHERE r.tenant_id = $1 AND r.retired_at IS NULL \
+                AND NOT EXISTS (SELECT 1 FROM isp.network_incidents i WHERE i.tenant_id = r.tenant_id \
+                    AND i.router_id = r.id AND i.state = 'open' AND i.kind = 'unreachable'))",
+    )
+    .bind(tenant_id)
+    .fetch_one(conn)
+    .await?)
 }
 
 /// An address safe to put in a page: https, no spaces or quote or angle characters, no user info.
@@ -105,7 +125,7 @@ impl PortalSettings {
 }
 
 const SETTINGS_FIELDS: &str = "display_name, theme, accent_color, care_phone, notice, enabled, \
-     advert_image_url, advert_link_url, advert_alt";
+     advert_image_url, advert_link_url, advert_alt, pause_when_offline";
 
 async fn load_settings(conn: &mut PgConnection, tenant_id: Uuid) -> ApiResult<PortalSettings> {
     let row = sqlx::query_as::<_, PortalSettings>(&format!(
@@ -132,6 +152,7 @@ async fn load_settings(conn: &mut PgConnection, tenant_id: Uuid) -> ApiResult<Po
         advert_image_url: String::new(),
         advert_link_url: String::new(),
         advert_alt: String::new(),
+        pause_when_offline: true,
     })
 }
 
@@ -165,12 +186,13 @@ pub async fn put_settings(
     .await?;
     let saved = sqlx::query_as::<_, PortalSettings>(&format!(
         "INSERT INTO isp.portal_settings (tenant_id, {SETTINGS_FIELDS}, updated_by) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) \
          ON CONFLICT (tenant_id) DO UPDATE SET display_name = EXCLUDED.display_name, \
              theme = EXCLUDED.theme, accent_color = EXCLUDED.accent_color, \
              care_phone = EXCLUDED.care_phone, notice = EXCLUDED.notice, \
              enabled = EXCLUDED.enabled, advert_image_url = EXCLUDED.advert_image_url, \
              advert_link_url = EXCLUDED.advert_link_url, advert_alt = EXCLUDED.advert_alt, \
+             pause_when_offline = EXCLUDED.pause_when_offline, \
              updated_by = EXCLUDED.updated_by, updated_at = now() \
          RETURNING {SETTINGS_FIELDS}"
     ))
@@ -184,6 +206,7 @@ pub async fn put_settings(
     .bind(request.advert_image_url.trim())
     .bind(request.advert_link_url.trim())
     .bind(request.advert_alt.trim())
+    .bind(request.pause_when_offline)
     .bind(ctx.user_id)
     .fetch_one(&mut *tx)
     .await?;
@@ -240,6 +263,8 @@ pub struct PortalPage {
     #[serde(flatten)]
     pub settings: PortalSettings,
     pub plans: Vec<PassOffer>,
+    /// True while new orders are paused because the network is down.
+    pub sales_paused: bool,
 }
 
 pub async fn public_page(
@@ -264,8 +289,13 @@ pub async fn public_page(
     .bind(tenant_id)
     .fetch_all(&mut *tx)
     .await?;
+    let sales_paused = settings.pause_when_offline && sales_paused(&mut tx, tenant_id).await?;
     tx.commit().await?;
-    Ok(Json(PortalPage { settings, plans }))
+    Ok(Json(PortalPage {
+        settings,
+        plans,
+        sales_paused,
+    }))
 }
 
 #[derive(Serialize, sqlx::FromRow)]
@@ -334,6 +364,18 @@ pub async fn create_order(
         let view = fetch_order(&mut tx, tenant_id, id).await?;
         tx.commit().await?;
         return Ok((StatusCode::OK, Json(view)));
+    }
+    let pause: bool = sqlx::query_scalar(
+        "SELECT coalesce((SELECT pause_when_offline FROM isp.portal_settings WHERE tenant_id = $1), true)",
+    )
+    .bind(tenant_id)
+    .fetch_one(&mut *tx)
+    .await?;
+    if pause && sales_paused(&mut tx, tenant_id).await? {
+        return Err(ApiError::Conflict(
+            "Passes cannot be bought right now because the network is down. Please try again soon."
+                .into(),
+        ));
     }
     let recent: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM isp.hotspot_orders \

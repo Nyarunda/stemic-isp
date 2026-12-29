@@ -10,7 +10,7 @@ const notice = ref('')
 const canEdit = computed(() => can('tenant.manage'))
 const form = reactive<PortalSettings>({
   display_name: '', theme: 'clean', accent_color: '#0f766e', care_phone: '', notice: '', enabled: false,
-  advert_image_url: '', advert_link_url: '', advert_alt: '',
+  advert_image_url: '', advert_link_url: '', advert_alt: '', pause_when_offline: true,
 })
 const link = computed(() => `${window.location.origin}/portal/${session.me?.active_tenant?.slug ?? ''}`)
 const themes = [
@@ -78,6 +78,7 @@ watch(() => session.me?.active_tenant?.id, () => { notice.value = ''; void load(
         <div class="field"><label for="s-adalt">Picture description</label><input id="s-adalt" v-model="form.advert_alt" class="input" maxlength="80" :disabled="!canEdit" /></div>
         <div class="field"><label for="s-notice">Notice (optional, up to 280 characters)</label><textarea id="s-notice" v-model="form.notice" class="input" maxlength="280" rows="3" :disabled="!canEdit" /></div>
         <div class="field"><label><input v-model="form.enabled" type="checkbox" :disabled="!canEdit" /> Hotspot page is on</label></div>
+        <div class="field"><label><input v-model="form.pause_when_offline" type="checkbox" :disabled="!canEdit" /> Pause new purchases while the network is down</label></div>
         <div v-if="canEdit" class="actions"><button class="btn" type="submit" :disabled="busy">{{ busy ? 'Saving…' : 'Save' }}</button></div>
       </div>
       <div class="card-content"><p class="cell-secondary">Page address: <span class="mono">{{ link }}</span></p></div>
