@@ -50,3 +50,7 @@ also lists each ISP's readiness: what is still missing, counts and labels only, 
 It does **not** check disk space, memory, certificate expiry, backups or restores. Use your server's
 monitoring for those, and the restore check above for backups. Treat "no warnings" as "settings look
 right", never as proof the system is healthy.
+
+## Site down and back texts
+
+When a router has an open "unreachable" incident the support line gets one text, and one more when it recovers. The number is the ISP's ticket escalation number (Support > SLA settings) and the ISP's SMS switch must be on. Texts name the router only. Each incident texts once per state, so repeats do not pile up. Pause of new purchases when every router is down is a separate switch on the portal settings page.

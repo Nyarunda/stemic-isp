@@ -331,3 +331,83 @@ async fn overload_counts_and_an_isp_can_turn_automatic_tickets_off() {
         StatusCode::BAD_REQUEST
     );
 }
+
+#[tokio::test]
+async fn the_support_line_is_texted_once_when_a_site_goes_down_and_once_when_it_is_back() {
+    let Some(app) = common::setup().await else {
+        return;
+    };
+    let f = fixture(&app).await;
+    let core = router(&app, &f, "Core", "192.168.88.3").await;
+    let notices = || async {
+        let scope = Scope {
+            tenant_id: Some(f.tenant),
+            system_worker: true,
+            ..Scope::default()
+        };
+        let mut tx = db::begin_scoped(&app.app_pool, &scope).await.unwrap();
+        let rows: Vec<(String, String)> = sqlx::query_as(
+            "SELECT phone, body FROM isp.sms_notices WHERE tenant_id = $1 AND kind = 'network_alert' ORDER BY created_at",
+        )
+        .bind(f.tenant)
+        .fetch_all(&mut *tx)
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+        rows
+    };
+    // SMS on and a support number set.
+    let settings = json!({"enabled": true, "brand": "OxyWiFi", "sender_id": null,
+        "receipts_enabled": true, "passes_enabled": true, "daily_cap": 200});
+    let saved = app
+        .call(
+            Method::PUT,
+            "/api/sms/settings",
+            Some(&f.owner),
+            Some(settings),
+        )
+        .await;
+    assert_eq!(saved.status, StatusCode::OK, "{:?}", saved.body);
+    let targets = app.get("/api/tickets/sla", &f.owner).await.body["targets"].clone();
+    let sla = app
+        .call(
+            Method::PUT,
+            "/api/tickets/sla",
+            Some(&f.owner),
+            Some(json!({"targets":targets,"escalation_phone":"+254712345678","incident_tickets":true})),
+        )
+        .await;
+    assert_eq!(sla.status, StatusCode::OK, "{:?}", sla.body);
+
+    for minutes in [9, 7, 5, 3] {
+        observe(&app, &f, core, "timeout", 0, minutes).await;
+    }
+    let down = notices().await;
+    assert_eq!(down.len(), 1, "{down:?}");
+    assert_eq!(down[0].0, "+254712345678");
+    assert!(down[0].1.contains("Core") && down[0].1.contains("not answering"));
+    // More bad reads do not text again.
+    observe(&app, &f, core, "timeout", 0, 2).await;
+    assert_eq!(notices().await.len(), 1);
+    // Two good reads resolve it and send exactly one "back online" text.
+    observe(&app, &f, core, "ok", 10, 1).await;
+    observe(&app, &f, core, "ok", 10, 0).await;
+    let all = notices().await;
+    assert_eq!(all.len(), 2, "{all:?}");
+    assert!(all[1].1.contains("back online"));
+    // Leave nothing pending for other tests' sender runs to count.
+    let scope = Scope {
+        tenant_id: Some(f.tenant),
+        system_worker: true,
+        ..Scope::default()
+    };
+    let mut tx = db::begin_scoped(&app.app_pool, &scope).await.unwrap();
+    sqlx::query(
+        "UPDATE isp.sms_notices SET state = 'skipped' WHERE tenant_id = $1 AND state = 'queued'",
+    )
+    .bind(f.tenant)
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+}

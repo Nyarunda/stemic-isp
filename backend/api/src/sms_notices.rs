@@ -34,6 +34,7 @@ pub enum Kind {
     SubscriptionExpiry,
     MpesaAlert,
     TicketEscalation,
+    NetworkAlert,
 }
 
 impl Kind {
@@ -47,6 +48,7 @@ impl Kind {
             Kind::SubscriptionExpiry => "subscription_expiry",
             Kind::MpesaAlert => "mpesa_alert",
             Kind::TicketEscalation => "ticket_escalation",
+            Kind::NetworkAlert => "network_alert",
         }
     }
 
@@ -60,6 +62,7 @@ impl Kind {
             "subscription_expiry" => Kind::SubscriptionExpiry,
             "mpesa_alert" => Kind::MpesaAlert,
             "ticket_escalation" => Kind::TicketEscalation,
+            "network_alert" => Kind::NetworkAlert,
             _ => return None,
         })
     }
@@ -103,7 +106,7 @@ impl Row {
                 Kind::PaymentReceipt => self.receipts_enabled,
                 Kind::HotspotPass => self.passes_enabled,
                 // An operational alert to the owner, not a customer message.
-                Kind::Test | Kind::MpesaAlert | Kind::TicketEscalation => true,
+                Kind::Test | Kind::MpesaAlert | Kind::TicketEscalation | Kind::NetworkAlert => true,
                 Kind::InvoiceDue => self.invoice_due_enabled,
                 Kind::InvoiceOverdue => self.invoice_overdue_enabled,
                 Kind::SubscriptionExpiry => self.expiry_enabled,
@@ -484,7 +487,10 @@ async fn send_one(state: &AppState, notice: &Due, now: OffsetDateTime) -> Step {
                 return Step::Skip("not_needed");
             }
         }
-        if !matches!(kind, Kind::Test | Kind::MpesaAlert | Kind::TicketEscalation) {
+        if !matches!(
+            kind,
+            Kind::Test | Kind::MpesaAlert | Kind::TicketEscalation | Kind::NetworkAlert
+        ) {
             let opted_out: bool = sqlx::query_scalar(
                 "SELECT EXISTS(SELECT 1 FROM isp.sms_opt_outs WHERE tenant_id = $1 AND phone = $2)",
             )

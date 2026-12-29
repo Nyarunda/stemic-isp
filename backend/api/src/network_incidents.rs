@@ -276,19 +276,25 @@ async fn open(conn: &mut PgConnection, p: &Pending, kind: Kind) -> ApiResult<()>
     if automatic {
         open_ticket(conn, p.tenant_id, id, None).await?;
     }
+    if kind == Kind::Unreachable {
+        text_support(conn, p, id, "down").await?;
+    }
     Ok(())
 }
 
 async fn resolve(conn: &mut PgConnection, p: &Pending) -> ApiResult<()> {
-    let resolved: Vec<(Uuid, Option<Uuid>)> = sqlx::query_as(
+    let resolved: Vec<(Uuid, Option<Uuid>, String)> = sqlx::query_as(
         "UPDATE isp.network_incidents SET state = 'resolved', resolved_at = now(), last_seen_at = now() \
-          WHERE tenant_id = $1 AND router_id = $2 AND state = 'open' RETURNING id, ticket_id",
+          WHERE tenant_id = $1 AND router_id = $2 AND state = 'open' RETURNING id, ticket_id, kind",
     )
     .bind(p.tenant_id)
     .bind(p.router_id)
     .fetch_all(&mut *conn)
     .await?;
-    for (id, ticket) in resolved {
+    for (id, ticket, incident_kind) in resolved {
+        if incident_kind == "unreachable" {
+            text_support(conn, p, id, "up").await?;
+        }
         if let Some(ticket) = ticket {
             // Only a note; staff close the ticket. A closed ticket is left alone.
             sqlx::query(
@@ -419,6 +425,37 @@ pub async fn open_ticket(
     }
     audit::record(conn, &event).await?;
     Ok(Some(ticket))
+}
+
+/// One text to the ISP's support line when a site stops answering and when it is back. The line is
+/// the ticket escalation number; nothing is queued unless the ISP has SMS on and a number set. The
+/// text names the router, never a credential, and the notice table's key drops repeats.
+async fn text_support(
+    conn: &mut PgConnection,
+    p: &Pending,
+    incident: Uuid,
+    state: &str,
+) -> ApiResult<()> {
+    sqlx::query(
+        "INSERT INTO isp.sms_notices (tenant_id, kind, event_ref, phone, body) \
+         SELECT $1::uuid, 'network_alert', 'incident:' || $2::text || ':' || $4::text, \
+                s.escalation_phone, \
+                CASE WHEN $4 = 'down' \
+                     THEN 'Stemic: site ' || left(r.name, 40) || ' is not answering. Customers there may be offline.' \
+                     ELSE 'Stemic: site ' || left(r.name, 40) || ' is back online.' END \
+           FROM isp.ticket_sla_settings s \
+           JOIN isp.sms_settings st ON st.tenant_id = s.tenant_id AND st.enabled \
+           JOIN isp.routers r ON r.tenant_id = s.tenant_id AND r.id = $3 \
+          WHERE s.tenant_id = $1 AND s.escalation_phone IS NOT NULL \
+         ON CONFLICT (tenant_id, kind, event_ref) DO NOTHING",
+    )
+    .bind(p.tenant_id)
+    .bind(incident)
+    .bind(p.router_id)
+    .bind(state)
+    .execute(&mut *conn)
+    .await?;
+    Ok(())
 }
 
 #[cfg(test)]
