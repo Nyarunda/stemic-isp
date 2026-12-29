@@ -38,8 +38,13 @@ pointed it at the server; automatic DNS checking is not built.
   certificate for each ISP's own domain. The setup script handles admin and support, and prints the
   wildcard steps.
 
+## Links the ISP hands out
+Once an ISP has an address (its own domain wins over its Stemic name), invitation emails, the customer
+portal link and the support page link all use it. `GET /api/address` returns it to signed-in staff
+(`origin` is null when none is set or addresses are not switched on, and the page then uses the
+address it is on). Platform staff and platform invitations are not affected.
+
 ## Not covered yet
 - Platform support staff are not separated from platform admin by address beyond their permissions: both
   addresses admit platform staff; what they can do follows their permissions.
-- Invitation emails still link to the main address (`APP_ORIGIN`), not the ISP's address.
 - Automatic certificate issuing and DNS verification for ISP-owned domains.

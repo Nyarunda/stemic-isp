@@ -104,8 +104,15 @@ async fn deliver(state: &AppState, mut pending: PendingDelivery) -> Issued {
     let manual = state.config.invitation_manual_delivery && !state.config.cookie_secure;
     let status = if manual {
         "development"
-    } else if crate::invitation_mail::deliver(state, &pending.invitation.email, &pending.token)
-        .await
+    } else if crate::invitation_mail::deliver(
+        state,
+        &pending.invitation.email,
+        &pending.token,
+        crate::host::public_origin(state, pending.invitation.tenant_id)
+            .await
+            .as_deref(),
+    )
+    .await
     {
         "queued"
     } else {

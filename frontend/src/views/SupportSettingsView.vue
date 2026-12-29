@@ -14,10 +14,19 @@ const error = ref('')
 const info = ref<SupportSettings | null>(null)
 const form = reactive({ public_enabled: false, sms_daily_budget: 0 })
 const canEdit = computed(() => can('tickets.settings'))
-const link = computed(() => info.value?.slug ? `${window.location.origin}/support/${info.value.slug}` : '')
+// The ISP's own address when the platform has handed one out, otherwise the address in use.
+const origin = ref(window.location.origin)
+const link = computed(() => info.value?.slug ? `${origin.value}/support/${info.value.slug}` : '')
+async function loadAddress() {
+  try {
+    const a = await api<{ origin: string | null }>('GET', '/address')
+    if (a.origin) origin.value = a.origin
+  } catch { /* keep the address in use */ }
+}
 
 async function load() {
   loading.value = true; error.value = ''
+  void loadAddress()
   try {
     const data = await api<SupportSettings>('GET', '/tickets/portal-settings')
     info.value = data
