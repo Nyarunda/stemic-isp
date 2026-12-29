@@ -27,6 +27,17 @@ const resetting = ref<Member | null>(null)
 const myRank = computed(() => roles.value.find((r) => r.key === session.me?.active_tenant?.role)?.rank ?? 0)
 const assignable = computed(() => roles.value.filter((r) => r.rank <= myRank.value))
 const manage = computed(() => can('users.manage'))
+// Narrow the list as you type; the list is small, so this runs in the browser.
+const find = ref('')
+const roleFilter = ref('')
+const statusFilter = ref('')
+const shown = computed(() => {
+  const q = find.value.trim().toLowerCase()
+  return members.value.filter((m) =>
+    (!roleFilter.value || m.role === roleFilter.value)
+    && (!statusFilter.value || m.membership_status === statusFilter.value)
+    && (!q || [m.display_name, m.email, m.username, m.phone].some((v) => v?.toLowerCase().includes(q))))
+})
 
 async function load() {
   error.value = ''
@@ -181,13 +192,25 @@ onMounted(load)
     <InvitationList v-if="manage" path="/invitations" :revision="revision" @changed="load" />
 
     <div class="card card-flush">
+      <div class="card-header filters">
+        <input v-model="find" class="input" type="search" placeholder="Name, username, email or mobile" aria-label="Search staff" maxlength="64" />
+        <select v-model="roleFilter" class="input" aria-label="Filter by role">
+          <option value="">All roles</option>
+          <option v-for="r in roles" :key="r.key" :value="r.key">{{ r.name }}</option>
+        </select>
+        <select v-model="statusFilter" class="input" aria-label="Filter by status">
+          <option value="">All statuses</option>
+          <option value="active">Active</option>
+          <option value="suspended">Suspended</option>
+        </select>
+      </div>
       <div class="table-wrap">
         <table>
           <thead>
             <tr><th>Person</th><th>Role</th><th>Two-step</th><th>Status</th><th>Joined</th><th v-if="manage">Actions</th></tr>
           </thead>
           <tbody>
-            <tr v-for="m in members" :key="m.user_id">
+            <tr v-for="m in shown" :key="m.user_id">
               <td><div class="cell-primary">{{ m.display_name }}</div><div class="cell-secondary">{{ m.email ?? m.username }}<template v-if="m.phone"> · {{ m.phone }}</template></div></td>
               <td>
                 <select
@@ -210,7 +233,7 @@ onMounted(load)
             </tr>
           </tbody>
         </table>
-        <Empty v-if="members.length === 0" text="No staff yet." />
+        <Empty v-if="shown.length === 0" :text="members.length ? 'No staff match.' : 'No staff yet.'" />
       </div>
     </div>
 
@@ -236,5 +259,7 @@ onMounted(load)
 .seg { display:flex; flex-wrap:wrap; gap:6px; grid-column:1 / -1; }
 .pill { appearance:none; background:none; border:1px solid var(--border); border-radius:999px; padding:4px 12px; font:inherit; font-size:13px; color:var(--muted-foreground); cursor:pointer; }
 .pill.active { background:var(--foreground); border-color:var(--foreground); color:var(--background); }
+.filters { display:flex; flex-wrap:wrap; gap:8px; }
+.filters .input { width:auto; min-width:160px; }
 .permissions { white-space: normal; max-width: 520px; }
 </style>

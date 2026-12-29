@@ -31,7 +31,14 @@ const liveRouters = ref<RouterInventory[]>([])
 const chosen = ref<string[]>([])
 const retiredLinks = ref<PlanRouter[]>([])
 const canSetup = computed(() => can('tenant.manage'))
-const visible = computed(() => plans.value.filter((p) => showRetired.value || !p.retired_at))
+const find = ref('')
+const kindFilter = ref('')
+const visible = computed(() => {
+  const q = find.value.trim().toLowerCase()
+  return plans.value.filter((p) => (showRetired.value || !p.retired_at)
+    && (!kindFilter.value || p.kind === kindFilter.value)
+    && (!q || p.name.toLowerCase().includes(q)))
+})
 const anyService = computed(() => services.value.pppoe_enabled || services.value.hotspot_enabled)
 let generation = 0
 
@@ -361,6 +368,12 @@ onUnmounted(() => { generation++ })
       <div class="card-header">
         <h2>Plans</h2>
         <div class="actions">
+          <input v-model="find" class="input" type="search" placeholder="Search plans" aria-label="Search plans" maxlength="64" />
+          <select v-model="kindFilter" class="input" aria-label="Filter by kind">
+            <option value="">All kinds</option>
+            <option value="pppoe">Monthly</option>
+            <option value="hotspot">Hotspot</option>
+          </select>
           <label class="check"><input v-model="showRetired" type="checkbox" /> Show retired</label>
           <template v-if="canManage">
             <button class="btn btn-sm" type="button" :disabled="busy || !services.pppoe_enabled" @click="openCreate('pppoe')">New monthly plan</button>
@@ -407,7 +420,7 @@ onUnmounted(() => { generation++ })
             </tr>
           </tbody>
         </table>
-        <Empty v-if="!visible.length" :loading="loading" :text="anyService ? 'No plans yet.' : 'Turn on a service above to add plans.'" />
+        <Empty v-if="!visible.length" :loading="loading" :text="plans.length && anyService ? 'No plans match.' : anyService ? 'No plans yet.' : 'Turn on a service above to add plans.'" />
       </div>
     </div>
   </div>

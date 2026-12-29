@@ -5,6 +5,11 @@ import { api, formatTime, type RouterHealth, type RouterHealthStatus, type Route
 import { can, session } from '../session'
 
 const rows = ref<RouterInventory[]>([])
+const find = ref('')
+const shownRows = computed(() => {
+  const q = find.value.trim().toLowerCase()
+  return q ? rows.value.filter((r) => [r.name, r.site, r.management_ip].some((v) => v?.toLowerCase().includes(q))) : rows.value
+})
 const next = ref<string | null>(null)
 const busy = ref(false)
 const loading = ref(false)
@@ -204,13 +209,16 @@ onUnmounted(() => { generation++; clearForm() })
     <div class="card card-flush">
       <div class="card-header">
         <h2>Registered routers</h2>
-        <button class="btn btn-outline btn-sm" type="button" :disabled="loading || busy" @click="load()">Refresh</button>
+        <div class="actions">
+          <input v-model="find" class="input" type="search" placeholder="Name, site or address" aria-label="Search routers" maxlength="64" />
+          <button class="btn btn-outline btn-sm" type="button" :disabled="loading || busy" @click="load()">Refresh</button>
+        </div>
       </div>
       <div class="table-wrap">
         <table>
           <thead><tr><th>Router</th><th>Management address</th><th>Health</th><th>Updated</th><th v-if="canManage">Actions</th></tr></thead>
           <tbody>
-            <tr v-for="row in rows" :key="row.id">
+            <tr v-for="row in shownRows" :key="row.id">
               <td><div class="cell-primary">{{ row.name }}</div><div class="cell-secondary">{{ row.site || 'No site' }}</div></td>
               <td class="mono">{{ row.management_ip }}:{{ row.api_port }}</td>
               <td>
@@ -229,7 +237,7 @@ onUnmounted(() => { generation++; clearForm() })
             </tr>
           </tbody>
         </table>
-        <Empty v-if="!rows.length" :loading="loading" text="No routers registered." />
+        <Empty v-if="!shownRows.length" :loading="loading" :text="rows.length ? 'No routers match.' : 'No routers registered.'" />
       </div>
       <div v-if="next" class="card-content">
         <button class="btn btn-outline" type="button" :disabled="loading || busy" @click="load(true)">Load more</button>
