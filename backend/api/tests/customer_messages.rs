@@ -78,6 +78,24 @@ async fn the_last_three_messages_show_kind_and_state_only() {
     assert!(!text.contains("254712345678"));
     assert!(lines[0]["created_at"].as_str() > lines[2]["created_at"].as_str());
 
+    // Leave the shared sender queue empty so other tests that count what a send pass handled are not thrown off.
+    let mut tx = db::begin_scoped(
+        &app.app_pool,
+        &Scope {
+            tenant_id: Some(tenant),
+            system_worker: true,
+            ..Scope::default()
+        },
+    )
+    .await
+    .unwrap();
+    sqlx::query("UPDATE isp.sms_notices SET state = 'skipped' WHERE tenant_id = $1")
+        .bind(tenant)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+
     let missing = app
         .get(
             &format!("/api/customers/{}/messages", uuid::Uuid::new_v4()),

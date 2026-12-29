@@ -660,6 +660,19 @@ pub async fn pay(
     if row.2 != "pending" || row.3 {
         return Err(ApiError::Conflict("order is not payable".into()));
     }
+    // A number the ISP has blocked is not sent prompts; the customer can still pay by paybill.
+    let blocked: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM isp.stk_blocked_phones WHERE tenant_id = $1 AND phone = $2)",
+    )
+    .bind(tenant_id)
+    .bind(&row.0)
+    .fetch_one(&mut *tx)
+    .await?;
+    if blocked {
+        return Err(ApiError::Conflict(
+            "a payment prompt cannot be sent to this number; pay by paybill instead".into(),
+        ));
+    }
     let shortcode: String = sqlx::query_scalar(
         "SELECT paybill_shortcode FROM isp.mpesa_settings WHERE tenant_id = $1
          AND enabled AND environment = 'sandbox' AND paybill_shortcode IS NOT NULL",

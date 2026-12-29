@@ -36,6 +36,7 @@ pub mod settlement;
 pub mod sms;
 pub mod sms_campaigns;
 pub mod sms_credits;
+pub mod stk_blocks;
 pub mod subscriptions;
 pub mod support_portal;
 pub mod tenant;
