@@ -34,7 +34,7 @@ $env:ISP_ADMIN_PASSWORD = 'choose a long password'
 cargo run --bin isp-migrate -- create-platform-admin --email you@stemic.co.ke --name "Your Name"
 Remove-Item Env:ISP_ADMIN_PASSWORD
 
-cargo run --bin isp-api          # http://127.0.0.1:8080
+cargo run --bin isp-api          # http://127.0.0.1:8787 (API_BIND in .env; the frontend proxy expects this port)
 ```
 
 In a second terminal:
