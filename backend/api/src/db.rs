@@ -62,3 +62,27 @@ pub async fn begin_scoped(
     apply_scope(&mut tx, scope).await?;
     Ok(tx)
 }
+
+/// Longest any one database statement may run before Postgres cancels it, so a
+/// slow query cannot hold a connection (and every request behind it) forever.
+/// `DB_STATEMENT_TIMEOUT_MS` overrides it; the value is kept between 1 second
+/// and 5 minutes, and anything unreadable falls back to the default.
+pub fn statement_timeout_ms(raw: Option<&str>) -> u64 {
+    const DEFAULT: u64 = 30_000;
+    raw.and_then(|v| v.trim().parse::<u64>().ok())
+        .map_or(DEFAULT, |v| v.clamp(1_000, 300_000))
+}
+
+#[cfg(test)]
+mod statement_timeout_tests {
+    use super::statement_timeout_ms;
+
+    #[test]
+    fn default_and_bounds() {
+        assert_eq!(statement_timeout_ms(None), 30_000);
+        assert_eq!(statement_timeout_ms(Some("abc")), 30_000);
+        assert_eq!(statement_timeout_ms(Some("5")), 1_000);
+        assert_eq!(statement_timeout_ms(Some("999999999")), 300_000);
+        assert_eq!(statement_timeout_ms(Some(" 12000 ")), 12_000);
+    }
+}

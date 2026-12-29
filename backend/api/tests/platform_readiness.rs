@@ -62,6 +62,9 @@ async fn platform_staff_see_each_isps_gaps_and_the_deployment_checks() {
     assert_eq!(item("mock_pay"), "attention");
     assert_eq!(item("cookies"), "attention");
     assert_eq!(item("radius"), "ok");
+    assert_eq!(item("outbox"), "ok");
+    assert!(h.body["outbox"]["waiting"].as_i64().is_some());
+    assert_eq!(h.body["outbox"]["limit_seconds"], 600);
     assert!(h.body["schema_version"].as_i64().unwrap() >= 46);
 
     // ISP staff, and signed-out callers, cannot read either.
