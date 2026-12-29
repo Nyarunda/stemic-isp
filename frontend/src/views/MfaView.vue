@@ -4,6 +4,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { api, ApiError, type Me } from '../api'
 import { logout, nextStep, session } from '../session'
 import { notify } from '../ui'
+import { qrMatrix, qrPath } from '../qr'
 
 const router = useRouter()
 const route = useRoute()
@@ -14,6 +15,11 @@ const busy = ref(false)
 const copied = ref(false)
 const codeInput = ref<HTMLInputElement | null>(null)
 
+// The QR code is drawn here in the browser; the key is never sent to another service.
+const qr = computed(() => {
+  const grid = setup.value ? qrMatrix(setup.value.otpauth_uri) : null
+  return grid ? qrPath(grid) : null
+})
 const settingUp = computed(() => !!me.value && !me.value.mfa_enabled)
 const digits = computed(() => code.value.replace(/\D/g, '').slice(0, 6))
 
@@ -92,15 +98,23 @@ void focusCode()
         <template v-if="settingUp && !setup">
           <ol class="steps">
             <li>Install Google Authenticator, Microsoft Authenticator or Authy.</li>
-            <li>Add the key this page shows.</li>
+            <li>Scan the code this page shows, or type in the key under it.</li>
             <li>Enter the 6-digit code to finish.</li>
           </ol>
           <button class="btn" type="button" @click="startSetup">Set up two-step sign-in</button>
         </template>
 
         <template v-if="settingUp && setup">
+          <div v-if="qr" class="step-block">
+            <p class="step-label">1. Scan with your phone</p>
+            <svg class="qr" :viewBox="`0 0 ${qr.size} ${qr.size}`" role="img" aria-label="QR code for your authenticator app" shape-rendering="crispEdges">
+              <rect width="100%" height="100%" fill="#fff" />
+              <path :d="qr.path" fill="#000" />
+            </svg>
+            <p class="cell-secondary">In your authenticator app choose Add account, then Scan a QR code.</p>
+          </div>
           <div class="step-block">
-            <p class="step-label">1. Add this key</p>
+            <p class="step-label">{{ qr ? "Can't scan? Type this key instead" : '1. Add this key' }}</p>
             <div class="secret-row">
               <code class="secret">{{ setup.secret }}</code>
               <button class="btn btn-outline btn-sm" type="button" @click="copySecret">
@@ -147,6 +161,7 @@ void focusCode()
   background: var(--sidebar);
 }
 .auth-card { width: 100%; max-width: 400px; }
+.qr { width: 200px; height: 200px; border: 1px solid var(--border); border-radius: var(--radius-sm); align-self: center; }
 .mfa-head { display: flex; flex-direction: column; gap: 4px; grid-template-columns: none; }
 .eyebrow {
   margin: 0;
