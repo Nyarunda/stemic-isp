@@ -1,8 +1,6 @@
 <script setup lang="ts">
 import { ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { ApiError } from '../api'
-import { notify } from '../ui'
 import { login, nextStep } from '../session'
 
 const router = useRouter()
@@ -18,10 +16,8 @@ async function submit() {
     password.value = ''
     const next = typeof route.query.next === 'string' && route.query.next.startsWith('/') ? route.query.next : '/dashboard'
     await router.push(nextStep(me) ?? next)
-  } catch (e) {
-    if (!(e instanceof ApiError)) notify('error', 'unreachable')
-    else if (e.code === 'bad_origin') notify('error', 'originBlocked')
-    else if (e.status !== 429 && e.status < 500) notify('error', 'signInFailed')
+  } catch {
+    password.value = ''
   } finally {
     busy.value = false
   }

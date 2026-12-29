@@ -2,7 +2,7 @@
 // cannot read; requests are same-origin through the Vite proxy (dev) or the
 // reverse proxy (production).
 
-import { notify } from './ui'
+import { notify, notifyApiFailure } from './ui'
 
 export class ApiError extends Error {
   constructor(public status: number, public code: string, message: string) {
@@ -11,23 +11,28 @@ export class ApiError extends Error {
 }
 
 export async function api<T>(method: string, path: string, body?: unknown): Promise<T> {
-  const response = await fetch(`/api${path}`, {
-    method,
-    credentials: 'same-origin',
-    headers: body === undefined ? {} : { 'Content-Type': 'application/json' },
-    body: body === undefined ? undefined : JSON.stringify(body),
-  })
+  let response: Response
+  try {
+    response = await fetch(`/api${path}`, {
+      method,
+      credentials: 'same-origin',
+      headers: body === undefined ? {} : { 'Content-Type': 'application/json' },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    })
+  } catch {
+    notify('error', 'unreachable')
+    throw new ApiError(0, 'unreachable', 'Could not reach the server.')
+  }
   if (response.status === 204) return undefined as T
   const payload: unknown = await response.json().catch(() => null)
   if (!response.ok) {
     const error = payload as { error?: string; message?: string } | null
-    const notConfigured = error?.error === 'invitation_delivery_not_configured'
-    const text = notConfigured ? 'Invitation delivery is not configured.' : response.status === 503 ? 'The server is busy. Try again in a moment.' : error?.message ?? response.statusText
-    if (notConfigured) notify('error','invitationConfig')
-    else if (response.status === 503) notify('error','busy')
-    else if (response.status === 429) notify('warning','rateLimit')
-    else if (method !== 'GET' && response.status >= 500) notify('error','failed')
-    throw new ApiError(response.status, error?.error ?? 'error', text)
+    const code = error?.error ?? 'error'
+    notifyApiFailure(method, path, response.status, code)
+    const text = response.status === 503
+      ? 'The server is busy. Try again in a moment.'
+      : error?.message ?? response.statusText
+    throw new ApiError(response.status, code, text)
   }
   return payload as T
 }
