@@ -39,10 +39,13 @@ pub struct StaffView {
     pub id: Uuid,
     pub username: Option<String>,
     pub email: Option<String>,
+    pub phone: Option<String>,
     pub display_name: String,
     pub status: String,
     pub mfa_enabled: bool,
     pub must_change_password: bool,
+    #[serde(with = "time::serde::rfc3339")]
+    pub password_changed_at: OffsetDateTime,
     pub permissions: Vec<String>,
     #[serde(with = "time::serde::rfc3339")]
     pub created_at: OffsetDateTime,
@@ -59,13 +62,13 @@ pub struct StaffCredentials {
 }
 
 const STAFF_SELECT: &str =
-    "SELECT u.id, u.username, u.email, u.display_name, u.status, u.mfa_enabled, \
+    "SELECT u.id, u.username, u.email, u.phone, u.password_changed_at, u.display_name, u.status, u.mfa_enabled, \
         u.must_change_password, u.created_at, \
         coalesce(array_agg(g.permission_key ORDER BY g.permission_key) \
                  FILTER (WHERE g.permission_key IS NOT NULL), '{}') AS permissions \
  FROM isp.users u LEFT JOIN isp.platform_staff_permissions g ON g.user_id = u.id \
  WHERE u.is_platform_staff";
-const STAFF_GROUP: &str = " GROUP BY u.id, u.username, u.email, u.display_name, u.status, \
+const STAFF_GROUP: &str = " GROUP BY u.id, u.username, u.email, u.phone, u.password_changed_at, u.display_name, u.status, \
         u.mfa_enabled, u.must_change_password, u.created_at";
 
 /// 16 characters from an alphabet without look-alikes (0/O, 1/l/I).

@@ -17,6 +17,8 @@ pub struct TenantSummary {
     pub id: Uuid,
     pub slug: String,
     pub display_name: String,
+    pub account_no: String,
+    pub contact_phone: Option<String>,
     pub status: String,
     #[serde(with = "time::serde::rfc3339")]
     pub created_at: OffsetDateTime,
@@ -91,7 +93,7 @@ pub async fn list_tenants(
     let total: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM isp.tenants t \
           WHERE ($1::text IS NULL OR t.status = $1) \
-            AND ($2::text IS NULL OR t.slug ILIKE $2 OR t.display_name ILIKE $2)",
+            AND ($2::text IS NULL OR t.slug ILIKE $2 OR t.display_name ILIKE $2 OR t.account_no ILIKE $2 OR t.contact_phone ILIKE $2)",
     )
     .bind(&status)
     .bind(&pattern)
@@ -99,12 +101,12 @@ pub async fn list_tenants(
     .await?;
     let mut rows = sqlx::query_as::<_, TenantSummary>(
         "WITH page AS ( \
-            SELECT t.id, t.slug, t.display_name, t.status, t.created_at FROM isp.tenants t \
+            SELECT t.id, t.slug, t.display_name, t.account_no, t.contact_phone, t.status, t.created_at FROM isp.tenants t \
              WHERE ($1::text IS NULL OR t.status = $1) \
-               AND ($2::text IS NULL OR t.slug ILIKE $2 OR t.display_name ILIKE $2) \
+               AND ($2::text IS NULL OR t.slug ILIKE $2 OR t.display_name ILIKE $2 OR t.account_no ILIKE $2 OR t.contact_phone ILIKE $2) \
                AND ($3::timestamptz IS NULL OR (t.created_at, t.id) < ($3, $4)) \
              ORDER BY t.created_at DESC, t.id DESC LIMIT $5) \
-         SELECT p.id, p.slug, p.display_name, p.status, p.created_at, \
+         SELECT p.id, p.slug, p.display_name, p.account_no, p.contact_phone, p.status, p.created_at, \
                 (SELECT count(*) FROM isp.memberships m WHERE m.tenant_id = p.id) AS members \
            FROM page p ORDER BY p.created_at DESC, p.id DESC",
     )
@@ -126,6 +128,58 @@ pub async fn list_tenants(
     Ok(Json(
         json!({ "items": rows, "total": total, "next_cursor": next }),
     ))
+}
+
+#[derive(Deserialize)]
+pub struct ContactRequest {
+    /// A mobile number, or empty to clear it.
+    pub contact_phone: String,
+}
+
+/// Sets or clears the ISP's contact mobile number. The number is never written to
+/// the audit log; the entry records only that it was set or cleared.
+pub async fn update_contact(
+    State(state): State<AppState>,
+    meta: crate::auth::ClientMeta,
+    ctx: AuthContext,
+    axum::extract::Path(id): axum::extract::Path<Uuid>,
+    Json(request): Json<ContactRequest>,
+) -> ApiResult<Json<Value>> {
+    ctx.require_platform(PlatformPermission::TenantsManage)?;
+    let phone = parse_contact_phone(&request.contact_phone)?;
+    let mut tx = db::begin_scoped(&state.pool, &ctx.platform_scope()).await?;
+    let changed = sqlx::query("UPDATE isp.tenants SET contact_phone = $2 WHERE id = $1")
+        .bind(id)
+        .bind(&phone)
+        .execute(&mut *tx)
+        .await?
+        .rows_affected();
+    if changed == 0 {
+        return Err(ApiError::NotFound);
+    }
+    crate::audit::record(
+        &mut tx,
+        &crate::audit::AuditEvent::new("platform.tenant_contact", crate::audit::Outcome::Success)
+            .tenant(id)
+            .actor(ctx.user_id)
+            .platform()
+            .target("tenant", id)
+            .ip(meta.ip.as_deref())
+            .details(json!({ "set": phone.is_some() })),
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(Json(json!({ "contact_phone": phone })))
+}
+
+/// Empty clears the number; anything else must be a valid mobile number.
+pub fn parse_contact_phone(input: &str) -> ApiResult<Option<String>> {
+    if input.trim().is_empty() {
+        return Ok(None);
+    }
+    crate::auth::identifier::normalise_phone(input)
+        .map(Some)
+        .ok_or_else(|| ApiError::BadRequest("enter a valid mobile number".into()))
 }
 
 /// Months of ISP sign-ups shown in the chart, this month included.
