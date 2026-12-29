@@ -5,10 +5,15 @@ CREATE SEQUENCE isp.tenant_account_seq;
 ALTER TABLE isp.tenants ADD COLUMN account_no text;
 ALTER TABLE isp.tenants ADD COLUMN contact_phone text;
 
+-- Row security is forced on tenants and the migrator has no UPDATE policy, so the backfill
+-- would silently change nothing. Lift it for this one statement, inside this migration's transaction.
+ALTER TABLE isp.tenants NO FORCE ROW LEVEL SECURITY;
 UPDATE isp.tenants t
    SET account_no = 'ISP-' || lpad(s.n::text, 5, '0')
   FROM (SELECT id, row_number() OVER (ORDER BY created_at, id) AS n FROM isp.tenants) s
  WHERE s.id = t.id;
+
+ALTER TABLE isp.tenants FORCE ROW LEVEL SECURITY;
 
 SELECT setval('isp.tenant_account_seq', greatest((SELECT count(*) FROM isp.tenants), 1),
               (SELECT count(*) > 0 FROM isp.tenants));
