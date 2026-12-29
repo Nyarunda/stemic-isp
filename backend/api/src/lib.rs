@@ -252,6 +252,7 @@ pub fn app(state: AppState) -> Router {
         .route("/tickets/{id}/messages", post(routes::tickets::message))
         .route("/tickets/{id}/assign", post(routes::tickets::assign))
         .route("/customers", get(customers::list).post(customers::create))
+        .route("/customers/import", post(routes::customer_import::import))
         .route(
             "/customers/{id}",
             get(customers::get).patch(customers::update),
