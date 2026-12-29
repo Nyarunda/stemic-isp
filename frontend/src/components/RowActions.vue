@@ -50,9 +50,8 @@ onBeforeUnmount(() => { document.removeEventListener('pointerdown', outside); wi
 </script>
 <template>
   <span v-if="asIcons" class="icon-row" role="group" :aria-label="label">
-    <button v-for="action in actions" :key="action.key" type="button" class="icon-btn" :class="{ destructive: action.destructive }" :title="action.label" :aria-label="action.label" :disabled="disabled" @click="emit('select', action.key)">
-      <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" v-html="actionIcons[action.icon as string]" />
-      <span class="icon-label" aria-hidden="true">{{ action.short ?? action.label }}</span>
+    <button v-for="action in actions" :key="action.key" type="button" class="icon-btn" :class="{ destructive: action.destructive }" :data-tip="action.label" :aria-label="action.label" :disabled="disabled" @click="emit('select', action.key)">
+      <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" v-html="actionIcons[action.icon as string]" />
     </button>
   </span>
   <button v-else-if="actions.length" ref="trigger" class="btn btn-outline btn-sm" type="button" :aria-label="label" aria-haspopup="menu" :aria-expanded="open" :disabled="disabled" @keydown="keydown" @click="open ? close(true) : show()">Actions <span aria-hidden="true">▾</span></button>
@@ -64,12 +63,15 @@ onBeforeUnmount(() => { document.removeEventListener('pointerdown', outside); wi
 </template>
 <style scoped>
 .icon-row { display:inline-flex; flex-wrap:nowrap; gap:4px; }
-.icon-btn { display:inline-flex; flex-direction:column; align-items:center; justify-content:center; gap:2px; min-width:44px; height:40px; padding:3px 7px; color:var(--primary); background:color-mix(in srgb, var(--primary) 9%, transparent); border:1px solid color-mix(in srgb, var(--primary) 35%, transparent); border-radius:var(--radius-sm); font:inherit; cursor:pointer; }
-.icon-label { font-size:10px; line-height:12px; font-weight:500; white-space:nowrap; }
-.icon-btn:hover:not(:disabled) { background:color-mix(in srgb, currentColor 18%, transparent); }
+.icon-btn { position:relative; display:inline-grid; place-items:center; width:28px; height:28px; padding:0; color:var(--primary); background:color-mix(in srgb, var(--primary) 9%, transparent); border:1px solid color-mix(in srgb, var(--primary) 30%, transparent); border-radius:var(--radius-sm); cursor:pointer; }
+.icon-btn:hover:not(:disabled), .icon-btn:focus-visible { background:color-mix(in srgb, currentColor 18%, transparent); }
 .icon-btn:focus-visible { outline:2px solid var(--ring); outline-offset:1px; }
 .icon-btn:disabled { opacity:.5; cursor:not-allowed; }
 .icon-btn.destructive { color:var(--destructive); background:color-mix(in srgb, var(--destructive) 9%, transparent); border-color:color-mix(in srgb, var(--destructive) 40%, transparent); }
+/* Short tooltip on hover and keyboard focus, saying what the button does. */
+.icon-btn::after { content:attr(data-tip); position:absolute; bottom:calc(100% + 6px); right:0; z-index:40; padding:4px 8px; border-radius:var(--radius-sm); background:var(--foreground); color:var(--background); font-size:12px; line-height:16px; white-space:nowrap; pointer-events:none; opacity:0; transition:opacity .12s; }
+.icon-btn:hover::after, .icon-btn:focus-visible::after { opacity:1; }
+@media (prefers-reduced-motion: reduce) { .icon-btn::after { transition:none; } }
 .row-menu { position:fixed; z-index:30; display:grid; width:min(200px,calc(100vw - 16px)); max-height:calc(100dvh - 16px); overflow:auto; padding:6px; background:var(--popover); color:var(--foreground); border:1px solid var(--border); border-radius:var(--radius-lg); box-shadow:var(--shadow-md); }
 .row-menu button { background:transparent; border:0; color:inherit; text-align:left; padding:10px; border-radius:var(--radius-sm); font:inherit; cursor:pointer; }
 .row-menu button:hover,.row-menu button:focus-visible { background:var(--accent); outline:2px solid var(--ring); }
