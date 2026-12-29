@@ -51,6 +51,20 @@ async function optional<T>(request: Promise<T>): Promise<T | null> {
   }
 }
 
+// Last 7 days of payments from this customer, oldest to newest, by the ISP's own days (Nairobi).
+const nairobiDay = (when: Date) => new Intl.DateTimeFormat('en-CA', { timeZone: 'Africa/Nairobi' }).format(when)
+const days = computed(() => {
+  const out: { day: string; amount_minor: number; count: number }[] = []
+  for (let i = 6; i >= 0; i--) {
+    const iso = nairobiDay(new Date(Date.now() - i * 86_400_000))
+    const dayPayments = payments.value.filter((p) => nairobiDay(new Date(p.received_at)) === iso)
+    out.push({ day: iso, amount_minor: dayPayments.reduce((sum, p) => sum + p.amount_minor, 0), count: dayPayments.length })
+  }
+  return out
+})
+const maxDay = computed(() => Math.max(1, ...days.value.map((d) => d.amount_minor)))
+const dayLabel = (iso: string) => new Date(iso + 'T12:00:00+03:00').toLocaleDateString('en-KE', { weekday: 'short', timeZone: 'Africa/Nairobi' })
+
 async function load() {
   const current = ++generation
   loading.value = true
@@ -258,6 +272,19 @@ onUnmounted(() => { generation++ })
         </div>
       </div>
 
+      <div v-if="payments.length" class="card">
+        <div class="card-header"><h2>Payments, last 7 days</h2><p class="description">Money received from this customer</p></div>
+        <div class="card-content">
+          <ul class="bars" role="list" aria-label="Payments received per day">
+            <li v-for="d in days" :key="d.day" :title="dayLabel(d.day) + ': ' + formatKes(d.amount_minor) + ' from ' + d.count + ' payment' + (d.count === 1 ? '' : 's')">
+              <span class="bar-value">{{ d.amount_minor ? formatKes(d.amount_minor).replace('KES ', '') : '' }}</span>
+              <span class="bar" :style="{ height: Math.max(d.amount_minor ? 4 : 2, Math.round((d.amount_minor / maxDay) * 100)) + 'px' }" :class="{ empty: !d.amount_minor }" />
+              <span class="bar-label">{{ dayLabel(d.day) }}</span>
+            </li>
+          </ul>
+        </div>
+      </div>
+
       <div class="card">
         <div class="card-header">
           <h2>Subscription</h2>
@@ -368,4 +395,10 @@ onUnmounted(() => { generation++ })
 <style scoped>
 .actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 .stack { display: flex; flex-direction: column; gap: 10px; }
+.bars { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 8px; align-items: end; height: 120px; }
+.bars li { display: flex; flex-direction: column; align-items: center; justify-content: flex-end; gap: 4px; height: 100%; min-width: 0; }
+.bar { width: 100%; max-width: 36px; background: var(--primary); border-radius: var(--radius-sm) var(--radius-sm) 0 0; }
+.bar.empty { background: var(--border); }
+.bar-value { font-size: 11px; color: var(--muted-foreground); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
+.bar-label { font-size: 12px; color: var(--muted-foreground); }
 </style>

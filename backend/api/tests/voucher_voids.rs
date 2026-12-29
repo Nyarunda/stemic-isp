@@ -351,7 +351,7 @@ async fn an_approved_void_refunds_float_books_once_and_voids_the_codes() {
     let day = scoped_scalar::<String>(
         &app,
         isp.tenant,
-        "SELECT (now()::date)::text FROM isp.tenants WHERE id = $1",
+        "SELECT ((now() AT TIME ZONE 'Africa/Nairobi')::date)::text FROM isp.tenants WHERE id = $1",
     )
     .await;
     let report = app
