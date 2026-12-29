@@ -1,13 +1,13 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
-import { useRoute } from 'vue-router'
 import { api, ApiError, formatMinor, formatTime, type AuditRow, type JournalEntry, type Member } from '../api'
 import { canPlatform } from '../session'
 import TenantHostsCard from './TenantHostsCard.vue'
 import TenantSmsCreditsCard from './TenantSmsCreditsCard.vue'
 
-const route = useRoute()
-const tenantId = computed(() => String(route.params.id))
+// Opened as a window over the ISP list; the list passes the ISP's id.
+const props = defineProps<{ tenantId: string }>()
+const tenantId = computed(() => props.tenantId)
 const tabs = computed(() =>
   [
     { key: 'members', label: 'Staff', show: canPlatform('platform.members.read') },
@@ -46,14 +46,8 @@ onMounted(() => {
 </script>
 
 <template>
-  <div class="page">
-    <div class="page-head">
-      <div>
-        <h1>Support view</h1>
-        <p class="muted">Read-only. Each view is recorded in this ISP's activity log under your name.</p>
-      </div>
-      <RouterLink class="btn btn-outline" to="/platform/tenants">Back to ISPs</RouterLink>
-    </div>
+  <div class="stack">
+    <p class="muted">Read-only. Each view is recorded in this ISP's activity log under your name.</p>
     <div class="tabs" role="tablist">
       <button
         v-for="t in tabs" :key="t.key" type="button" role="tab" class="btn btn-sm"
@@ -131,4 +125,5 @@ onMounted(() => {
 
 <style scoped>
 .tabs { display: flex; gap: 6px; }
+.stack { display: grid; gap: 12px; }
 </style>
