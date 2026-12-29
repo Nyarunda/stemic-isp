@@ -1,7 +1,7 @@
 import { createApp } from 'vue'
 import App from './App.vue'
 import router from './router'
-import './styles/tokens.css'
+import './styles/app.css'
 
 import { activateAudio, applyTheme, notify } from './ui'
 applyTheme()
