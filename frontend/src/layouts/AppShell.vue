@@ -22,9 +22,23 @@ function menuKey(event:KeyboardEvent){
   if(list.length)list[event.key==='Home'?0:event.key==='End'?list.length-1:(index+(event.key==='ArrowUp'?-1:1)+list.length)%list.length]?.focus()
 }
 function outside(event:PointerEvent){if(event.target instanceof Node&&!menuRoot.value?.contains(event.target))closeMenu()}
-onMounted(()=>document.addEventListener('pointerdown',outside))
-onUnmounted(()=>document.removeEventListener('pointerdown',outside))
-watch(()=>route.fullPath,()=>closeMenu())
+
+const SIDEBAR_KEY = 'stemic-sidebar'
+const collapsed = ref(false)
+function persistSidebar(value: boolean) {
+  try { localStorage.setItem(SIDEBAR_KEY, value ? 'collapsed' : 'expanded') } catch { /* preference only */ }
+}
+function toggleSidebar() {
+  collapsed.value = !collapsed.value
+  persistSidebar(collapsed.value)
+}
+
+onMounted(() => {
+  document.addEventListener('pointerdown', outside)
+  try { collapsed.value = localStorage.getItem(SIDEBAR_KEY) === 'collapsed' } catch { /* ignore */ }
+})
+onUnmounted(() => document.removeEventListener('pointerdown', outside))
+watch(() => route.fullPath, () => closeMenu())
 
 const me = computed(() => session.me)
 const initials = computed(() =>
@@ -102,12 +116,12 @@ async function signOut() {
 </script>
 
 <template>
-  <div class="shell">
-    <aside class="sidebar">
+  <div class="shell" :data-collapsed="collapsed">
+    <aside class="sidebar" :class="{ collapsed }">
       <div class="sidebar-header">
-        <div class="brand"><span class="mark">S</span>Stemic ISP</div>
+        <div class="brand"><span class="mark">S</span><span class="brand-text">Stemic ISP</span></div>
         <select
-          v-if="me && me.memberships.length > 1"
+          v-if="me && me.memberships.length > 1 && !collapsed"
           class="input input-sm"
           :value="me.active_tenant?.id ?? ''"
           aria-label="Active ISP"
@@ -116,15 +130,16 @@ async function signOut() {
           <option value="" disabled>Choose an ISP</option>
           <option v-for="m in me.memberships" :key="m.tenant_id" :value="m.tenant_id">{{ m.name }}</option>
         </select>
-        <div v-else-if="me?.active_tenant" class="tenant-name">{{ me.active_tenant.name }}</div>
+        <div v-else-if="me?.active_tenant && !collapsed" class="tenant-name">{{ me.active_tenant.name }}</div>
       </div>
       <nav class="sidebar-content">
         <template v-for="group in groups" :key="group.label">
           <div v-if="group.items.some((i) => i.show)" class="group">
-            <div class="group-label">{{ group.label }}</div>
+            <div class="group-label">{{ collapsed ? '·' : group.label }}</div>
             <template v-for="item in group.items" :key="item.to">
-              <RouterLink v-if="item.show" :to="item.to" class="menu-item" exact-active-class="active">
-                {{ item.label }}
+              <RouterLink v-if="item.show" :to="item.to" class="menu-item" exact-active-class="active" :title="item.label">
+                <span class="menu-mark">{{ item.label.slice(0, 1) }}</span>
+                <span class="menu-label">{{ item.label }}</span>
               </RouterLink>
             </template>
           </div>
@@ -133,6 +148,9 @@ async function signOut() {
     </aside>
     <div class="inset">
       <header class="header">
+        <button class="btn btn-ghost sidebar-toggle" type="button" :aria-pressed="collapsed" :aria-label="collapsed ? 'Expand sidebar' : 'Collapse sidebar'" @click="toggleSidebar">
+          {{ collapsed ? '»' : '«' }}
+        </button>
         <span class="muted header-login">{{ loginLabel(me) }}</span>
         <span class="spacer" />
         <div ref="menuRoot" class="account-menu" @keydown="menuKey">
@@ -162,25 +180,36 @@ async function signOut() {
 .sidebar {
   width: var(--sidebar-width); flex: none; background: var(--sidebar); color: var(--sidebar-foreground);
   border-right: 1px solid var(--sidebar-border); display: flex; flex-direction: column;
-  position: sticky; top: 0; height: 100vh;
+  position: sticky; top: 0; height: 100vh; overflow: hidden;
+  transition: width 200ms var(--ease);
 }
+.sidebar.collapsed { width: 56px; }
 .sidebar-header { padding: 8px; display: flex; flex-direction: column; gap: 8px; }
-.brand { display: flex; align-items: center; gap: 8px; height: 32px; padding: 0 8px; font-weight: 600; }
+.brand { display: flex; align-items: center; gap: 8px; height: 32px; padding: 0 8px; font-weight: 600; min-width: 0; }
+.brand-text { white-space: nowrap; overflow: hidden; transition: opacity 150ms var(--ease); }
+.sidebar.collapsed .brand-text,
+.sidebar.collapsed .tenant-name,
+.sidebar.collapsed .menu-label { opacity: 0; width: 0; overflow: hidden; }
 .mark {
-  width: 24px; height: 24px; border-radius: var(--radius-sm); display: grid; place-items: center;
+  width: 24px; height: 24px; border-radius: var(--radius-sm); display: grid; place-items: center; flex: none;
   background: var(--sidebar-primary); color: var(--sidebar-primary-foreground); font-size: 12px;
 }
-.tenant-name { padding: 0 8px; color: var(--muted-foreground); }
-.sidebar-content { flex: 1; overflow-y: auto; padding: 0 8px; }
+.tenant-name { padding: 0 8px; color: var(--muted-foreground); white-space: nowrap; overflow: hidden; transition: opacity 150ms var(--ease); }
+.sidebar-content { flex: 1; overflow-y: auto; overflow-x: hidden; padding: 0 8px; }
 .group { padding: 8px 0; }
 .group-label {
   height: 32px; display: flex; align-items: center; padding: 0 8px; font-size: 12px; line-height: 16px;
   font-weight: 500; color: color-mix(in srgb, var(--sidebar-foreground) 70%, transparent);
+  white-space: nowrap; overflow: hidden;
 }
 .menu-item {
-  display: flex; align-items: center; height: 32px; padding: 0 8px; border-radius: var(--radius-md);
-  text-decoration: none; transition: background 0.15s var(--ease);
+  display: flex; align-items: center; gap: 8px; height: 32px; padding: 0 8px; border-radius: var(--radius-md);
+  text-decoration: none; transition: background 0.15s var(--ease); min-width: 0;
 }
+.menu-mark {
+  width: 16px; flex: none; text-align: center; font-size: 12px; font-weight: 600; color: var(--muted-foreground);
+}
+.menu-label { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; transition: opacity 150ms var(--ease); }
 .menu-item:hover { background: var(--sidebar-accent); }
 .menu-item.active { background: var(--sidebar-accent); font-weight: 500; }
 .sidebar-footer { padding: 8px; border-top: 1px solid var(--sidebar-border); }
@@ -190,18 +219,26 @@ async function signOut() {
   display: grid; place-items: center; font-weight: 500; font-size: 12px; flex: none;
 }
 .user-text { min-width: 0; }
-.inset { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.inset { flex: 1; min-width: 0; display: flex; flex-direction: column; transition: margin 200ms var(--ease); }
 .header {
   height: var(--header-height); display: flex; align-items: center; gap: 8px; padding: 0 16px;
   border-bottom: 1px solid var(--border); position: sticky; top: 0; z-index: 1;
   background: color-mix(in srgb, var(--background) 50%, transparent); backdrop-filter: blur(8px);
 }
+.sidebar-toggle { width: 32px; padding: 0; flex: none; }
 .spacer { flex: 1; }
 .content { padding: 16px 20px; max-width: 1200px; width: 100%; margin: 0 auto; }
 @media (max-width: 800px) {
   .shell { flex-direction: column; }
-  .sidebar { width: 100%; height: auto; position: static; }
+  .sidebar { width: 100%; height: auto; position: static; transition: none; }
+  .sidebar.collapsed { width: 100%; }
+  .sidebar.collapsed .brand-text,
+  .sidebar.collapsed .tenant-name,
+  .sidebar.collapsed .menu-label { opacity: 1; width: auto; }
   .content { padding: 16px; }
 }
- .account-menu{position:relative;min-width:0}.account-button{height:auto;min-height:40px;padding:4px 8px;max-width:100%}.account-label{display:grid;text-align:left;min-width:0}.account-label strong,.account-label small{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:220px}.account-label small{color:var(--muted-foreground);font-size:11px}.account-popover{position:absolute;right:0;top:calc(100% + 8px);width:min(280px,calc(100vw - 32px));display:grid;padding:6px;background:var(--popover);border:1px solid var(--border);border-radius:var(--radius-lg);box-shadow:var(--shadow-md);z-index:4}.account-popover :is([role=menuitem],[role=menuitemcheckbox]){border:0;background:transparent;color:var(--foreground);padding:10px;text-align:left;text-decoration:none;font:inherit;border-radius:var(--radius-sm);cursor:pointer}.account-popover :is([role=menuitem],[role=menuitemcheckbox]):hover,.account-popover :is([role=menuitem],[role=menuitemcheckbox]):focus{background:var(--accent);outline:2px solid var(--ring)}.menu-status{padding:8px 10px}.account-popover hr{width:100%;border:0;border-top:1px solid var(--border)}.header{min-height:56px;height:auto}.avatar{color:var(--foreground)}@media(max-width:600px){.header-login{display:none}.account-label strong,.account-label small{max-width:190px}.content{padding:12px}}
+.account-menu{position:relative;min-width:0}.account-button{height:auto;min-height:40px;padding:4px 8px;max-width:100%}.account-label{display:grid;text-align:left;min-width:0}.account-label strong,.account-label small{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:220px}.account-label small{color:var(--muted-foreground);font-size:11px}.account-popover{position:absolute;right:0;top:calc(100% + 8px);width:min(280px,calc(100vw - 32px));display:grid;padding:6px;background:var(--popover);border:1px solid var(--border);border-radius:var(--radius-lg);box-shadow:var(--shadow-md);z-index:4}.account-popover :is([role=menuitem],[role=menuitemcheckbox]){border:0;background:transparent;color:var(--foreground);padding:10px;text-align:left;text-decoration:none;font:inherit;border-radius:var(--radius-sm);cursor:pointer}.account-popover :is([role=menuitem],[role=menuitemcheckbox]):hover,.account-popover :is([role=menuitem],[role=menuitemcheckbox]):focus{background:var(--accent);outline:2px solid var(--ring)}.menu-status{padding:8px 10px}.account-popover hr{width:100%;border:0;border-top:1px solid var(--border)}.header{min-height:56px;height:auto}.avatar{color:var(--foreground)}@media(max-width:600px){.header-login{display:none}.account-label strong,.account-label small{max-width:190px}.content{padding:12px}}
+@media (prefers-reduced-motion: reduce) {
+  .sidebar, .inset, .brand-text, .tenant-name, .menu-label { transition: none; }
+}
 </style>
