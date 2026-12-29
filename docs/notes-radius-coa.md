@@ -38,7 +38,7 @@ Only the Disconnect half of RFC 5176.
 ## What is not implemented
 
 - CoA-Request (code 43) that can change rate-limit or other attributes mid-session.
-- Instant FUP or speed changes. Rate limits and Session-Timeout are set only in the authorize reply. A running session keeps those values until the next login or hourly re-check.
+- Instant FUP or speed changes. Rate limits and Session-Timeout are set only in the authorize reply. A running session keeps those values until it ends or the router asks again when its Session-Timeout runs out.
 - Event-Timestamp, Message-Authenticator, and the full set of identification attributes from the RFC.
 - Live testing against a real FreeRADIUS server or router.
 
