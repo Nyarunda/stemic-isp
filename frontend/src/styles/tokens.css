@@ -188,3 +188,4 @@ textarea.input { height:auto; min-height:80px; padding:10px; }
 /* Sign-in style pages (sign in, change password, invitation, two-step): a centred card. */
 .auth { min-height: 100vh; display: grid; place-items: center; padding: 24px 16px; background: var(--sidebar); }
 .auth-card { width: 100%; max-width: 400px; }
+.stack { display: flex; flex-direction: column; gap: 12px; }
