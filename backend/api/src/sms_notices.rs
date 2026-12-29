@@ -358,6 +358,17 @@ pub async fn load_credentials(
     state: &AppState,
     tenant: Uuid,
 ) -> Option<ProviderCredentials> {
+    // An ISP that buys texts from the platform sends through the platform's login.
+    let platform: bool = sqlx::query_scalar(
+        "SELECT coalesce((SELECT source = 'platform' FROM isp.sms_credit_accounts WHERE tenant_id = $1), false)",
+    )
+    .bind(tenant)
+    .fetch_one(&mut *conn)
+    .await
+    .unwrap_or(false);
+    if platform {
+        return state.config.sms_platform.clone();
+    }
     let raw = secrets_store::get(conn, &state.config.keyring, tenant, SECRET_NAME)
         .await
         .ok()??;

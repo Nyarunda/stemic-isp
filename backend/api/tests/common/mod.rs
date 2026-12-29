@@ -54,17 +54,26 @@ pub async fn setup() -> Option<TestApp> {
 
 /// Like `setup`, with the given trusted reverse proxies.
 pub async fn setup_with_proxies(trusted_proxies: TrustedProxies) -> Option<TestApp> {
-    setup_full(trusted_proxies, isp_api::sms::SmsConfig::default()).await
+    setup_full(trusted_proxies, isp_api::sms::SmsConfig::default(), None).await
 }
 
 /// Like `setup`, with the given SMS settings.
 pub async fn setup_with_sms(sms: isp_api::sms::SmsConfig) -> Option<TestApp> {
-    setup_full(TrustedProxies::default(), sms).await
+    setup_full(TrustedProxies::default(), sms, None).await
+}
+
+/// Like `setup_with_sms`, with a platform SMS provider login configured.
+pub async fn setup_with_platform_sms(
+    sms: isp_api::sms::SmsConfig,
+    platform: isp_api::sms::ProviderCredentials,
+) -> Option<TestApp> {
+    setup_full(TrustedProxies::default(), sms, Some(platform)).await
 }
 
 async fn setup_full(
     trusted_proxies: TrustedProxies,
     sms: isp_api::sms::SmsConfig,
+    sms_platform: Option<isp_api::sms::ProviderCredentials>,
 ) -> Option<TestApp> {
     let (Ok(app_url), Ok(migration_url)) = (
         std::env::var("TEST_DATABASE_URL"),
@@ -100,6 +109,7 @@ async fn setup_full(
         invitation_mail_from: None,
         invitation_sendmail_path: "/usr/sbin/sendmail".into(),
         sms,
+        sms_platform,
         portal_mock_payments: true,
         radius_token_sha256: Some(<[u8; 32]>::from(Sha256::digest(RADIUS_TOKEN.as_bytes()))),
         hosts: Default::default(),

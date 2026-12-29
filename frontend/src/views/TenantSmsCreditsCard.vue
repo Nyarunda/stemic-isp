@@ -8,29 +8,41 @@ const props = defineProps<{ tenantId: string }>()
 
 const balance = ref(0)
 const enforced = ref(false)
+const source = ref('own')
+const price = ref<number | null>(null)
+const note = ref('')
+const platformReady = ref(false)
 const add = ref<number | null>(null)
 const error = ref('')
 const busy = ref(false)
 const canManage = computed(() => canPlatform('platform.tenants.manage'))
 
+interface Account { balance: number; enforced: boolean; source: string; agreed_price_minor: number | null; note: string }
+function apply(r: Account) {
+  balance.value = r.balance
+  enforced.value = r.enforced
+  source.value = r.source
+  price.value = r.agreed_price_minor
+  note.value = r.note
+}
+
 async function load() {
   try {
-    const r = await api<{ balance: number; enforced: boolean }>('GET', `/platform/tenants/${props.tenantId}/sms-credits`)
-    balance.value = r.balance
-    enforced.value = r.enforced
+    const r = await api<Account & { platform_provider_configured: boolean }>('GET', `/platform/tenants/${props.tenantId}/sms-credits`)
+    apply(r)
+    platformReady.value = r.platform_provider_configured
     error.value = ''
   } catch (e) {
     error.value = e instanceof Error ? e.message : String(e)
   }
 }
 
-async function change(body: { add?: number; enforced?: boolean }) {
+async function change(body: { add?: number; enforced?: boolean; source?: string; agreed_price_minor?: number; note?: string }) {
   busy.value = true
   error.value = ''
   try {
-    const r = await api<{ balance: number; enforced: boolean }>('POST', `/platform/tenants/${props.tenantId}/sms-credits`, body)
-    balance.value = r.balance
-    enforced.value = r.enforced
+    const r = await api<Account>('POST', `/platform/tenants/${props.tenantId}/sms-credits`, body)
+    apply(r)
     add.value = null
     notify('success', 'updated')
   } catch (e) {
@@ -52,7 +64,23 @@ watch(() => props.tenantId, load)
     </div>
     <div class="card-content">
       <p v-if="error" class="error-text" role="alert">{{ error }}</p>
-      <p>Balance: <strong>{{ balance }}</strong> · Counting: <strong>{{ enforced ? 'on' : 'off' }}</strong></p>
+      <p>Balance: <strong>{{ balance }}</strong> · Counting: <strong>{{ enforced ? 'on' : 'off' }}</strong> · Sent through: <strong>{{ source === 'platform' ? 'your provider' : 'their own provider' }}</strong></p>
+      <p v-if="!platformReady" class="muted small">Your own SMS provider login is not set on this server (SMS_PLATFORM_USERNAME and SMS_PLATFORM_API_KEY), so an ISP cannot be moved onto it yet.</p>
+      <div v-if="canManage" class="field-row">
+        <div class="field"><label for="sc-source">Who sends</label>
+          <select id="sc-source" class="input" :value="source" :disabled="busy" @change="change({ source: ($event.target as HTMLSelectElement).value })">
+            <option value="own">The ISP's own provider</option>
+            <option value="platform" :disabled="!platformReady">Your provider (they buy from you)</option>
+          </select>
+        </div>
+      </div>
+      <form v-if="canManage" class="stack" @submit.prevent="change({ agreed_price_minor: price ?? 0, note })">
+        <div class="field-row">
+          <div class="field"><label for="sc-price">Agreed price per text (cents)</label><input id="sc-price" v-model.number="price" class="input" type="number" min="0" max="100000" step="1" /></div>
+          <div class="field"><label for="sc-note">Note</label><input id="sc-note" v-model="note" class="input" maxlength="200" /></div>
+        </div>
+        <button class="btn btn-outline" :disabled="busy">Save agreement</button>
+      </form>
       <form v-if="canManage" class="stack" @submit.prevent="add && change({ add })">
         <div class="field"><label for="sc-add">Add credits</label><input id="sc-add" v-model.number="add" class="input" type="number" min="1" max="100000" step="1" /></div>
         <button class="btn" :disabled="busy || !add">Add</button>

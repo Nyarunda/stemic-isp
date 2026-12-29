@@ -55,6 +55,8 @@ pub struct SmsOverview {
     pub failed_30_days: i64,
     /// Credits left, when the platform counts this ISP's texts.
     pub credits: Option<i32>,
+    /// `own` (the ISP's provider login) or `platform` (texts are sent through the platform).
+    pub source: String,
 }
 
 pub async fn get_settings(
@@ -84,22 +86,29 @@ pub async fn get_settings(
         .await?
         .iter()
         .any(|secret| secret.name == SECRET_NAME);
-    let credits: Option<i32> = sqlx::query_scalar(
-        "SELECT balance FROM isp.sms_credit_accounts WHERE tenant_id = $1 AND enforced",
+    let account: Option<(i32, bool, String)> = sqlx::query_as(
+        "SELECT balance, enforced, source FROM isp.sms_credit_accounts WHERE tenant_id = $1",
     )
     .bind(tenant.tenant_id)
     .fetch_optional(&mut *tx)
     .await?;
+    let credits = account.as_ref().filter(|a| a.1).map(|a| a.0);
+    let source = account.map_or_else(|| "own".to_string(), |a| a.2);
     tx.commit().await?;
     Ok(Json(SmsOverview {
         platform_enabled: state.sms.enabled(),
         settings,
-        provider_configured: configured,
+        provider_configured: if source == "platform" {
+            state.config.sms_platform.is_some()
+        } else {
+            configured
+        },
         sent_today: counts.0,
         sent_this_month: counts.1,
         queued: counts.2,
         failed_30_days: counts.3,
         credits,
+        source,
     }))
 }
 
