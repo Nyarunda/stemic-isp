@@ -28,6 +28,10 @@ const collapsed = ref(false)
 function persistSidebar(value: boolean) {
   try { localStorage.setItem(SIDEBAR_KEY, value ? 'collapsed' : 'expanded') } catch { /* preference only */ }
 }
+// Up to two initials, so "SMS notices" and "SMS campaigns" are not both just "S".
+function mark(label: string) {
+  return label.split(/\s+/).filter(Boolean).slice(0, 2).map((w) => w[0].toUpperCase()).join('')
+}
 function toggleSidebar() {
   collapsed.value = !collapsed.value
   persistSidebar(collapsed.value)
@@ -138,7 +142,7 @@ async function signOut() {
             <div class="group-label">{{ collapsed ? '·' : group.label }}</div>
             <template v-for="item in group.items" :key="item.to">
               <RouterLink v-if="item.show" :to="item.to" class="menu-item" exact-active-class="active" :title="item.label">
-                <span class="menu-mark">{{ item.label.slice(0, 1) }}</span>
+                <span class="menu-mark" aria-hidden="true">{{ mark(item.label) }}</span>
                 <span class="menu-label">{{ item.label }}</span>
               </RouterLink>
             </template>
@@ -148,7 +152,7 @@ async function signOut() {
     </aside>
     <div class="inset">
       <header class="header">
-        <button class="btn btn-ghost sidebar-toggle" type="button" :aria-pressed="collapsed" :aria-label="collapsed ? 'Expand sidebar' : 'Collapse sidebar'" @click="toggleSidebar">
+        <button class="btn btn-ghost sidebar-toggle" type="button" aria-label="Toggle sidebar" :aria-expanded="!collapsed" :title="collapsed ? 'Expand sidebar' : 'Collapse sidebar'" @click="toggleSidebar">
           {{ collapsed ? '»' : '«' }}
         </button>
         <span class="muted header-login">{{ loginLabel(me) }}</span>
@@ -207,7 +211,7 @@ async function signOut() {
   text-decoration: none; transition: background 0.15s var(--ease); min-width: 0;
 }
 .menu-mark {
-  width: 16px; flex: none; text-align: center; font-size: 12px; font-weight: 600; color: var(--muted-foreground);
+  width: 24px; flex: none; text-align: center; font-size: 11px; font-weight: 600; color: var(--muted-foreground);
 }
 .menu-label { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; transition: opacity 150ms var(--ease); }
 .menu-item:hover { background: var(--sidebar-accent); }
