@@ -49,6 +49,13 @@ pub struct PortalSettings {
     /// Stop taking new orders while every router is reported unreachable.
     #[serde(default = "yes")]
     pub pause_when_offline: bool,
+    /// How many devices one pass may be used on (1 to 5).
+    #[serde(default = "one")]
+    pub devices_per_pass: i16,
+}
+
+fn one() -> i16 {
+    1
 }
 
 fn yes() -> bool {
@@ -106,6 +113,9 @@ impl PortalSettings {
         {
             return bad("customer care number may only have digits, spaces, + and -");
         }
+        if !(1..=5).contains(&self.devices_per_pass) {
+            return bad("a pass can be used on 1 to 5 devices");
+        }
         if self.notice.chars().count() > 280 {
             return bad("notice must be at most 280 characters");
         }
@@ -125,7 +135,7 @@ impl PortalSettings {
 }
 
 const SETTINGS_FIELDS: &str = "display_name, theme, accent_color, care_phone, notice, enabled, \
-     advert_image_url, advert_link_url, advert_alt, pause_when_offline";
+     advert_image_url, advert_link_url, advert_alt, pause_when_offline, devices_per_pass";
 
 async fn load_settings(conn: &mut PgConnection, tenant_id: Uuid) -> ApiResult<PortalSettings> {
     let row = sqlx::query_as::<_, PortalSettings>(&format!(
@@ -153,6 +163,7 @@ async fn load_settings(conn: &mut PgConnection, tenant_id: Uuid) -> ApiResult<Po
         advert_link_url: String::new(),
         advert_alt: String::new(),
         pause_when_offline: true,
+        devices_per_pass: 1,
     })
 }
 
@@ -186,13 +197,14 @@ pub async fn put_settings(
     .await?;
     let saved = sqlx::query_as::<_, PortalSettings>(&format!(
         "INSERT INTO isp.portal_settings (tenant_id, {SETTINGS_FIELDS}, updated_by) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13) \
          ON CONFLICT (tenant_id) DO UPDATE SET display_name = EXCLUDED.display_name, \
              theme = EXCLUDED.theme, accent_color = EXCLUDED.accent_color, \
              care_phone = EXCLUDED.care_phone, notice = EXCLUDED.notice, \
              enabled = EXCLUDED.enabled, advert_image_url = EXCLUDED.advert_image_url, \
              advert_link_url = EXCLUDED.advert_link_url, advert_alt = EXCLUDED.advert_alt, \
              pause_when_offline = EXCLUDED.pause_when_offline, \
+             devices_per_pass = EXCLUDED.devices_per_pass, \
              updated_by = EXCLUDED.updated_by, updated_at = now() \
          RETURNING {SETTINGS_FIELDS}"
     ))
@@ -207,6 +219,7 @@ pub async fn put_settings(
     .bind(request.advert_link_url.trim())
     .bind(request.advert_alt.trim())
     .bind(request.pause_when_offline)
+    .bind(request.devices_per_pass)
     .bind(ctx.user_id)
     .fetch_one(&mut *tx)
     .await?;

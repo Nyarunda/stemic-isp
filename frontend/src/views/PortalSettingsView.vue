@@ -10,7 +10,7 @@ const notice = ref('')
 const canEdit = computed(() => can('tenant.manage'))
 const form = reactive<PortalSettings>({
   display_name: '', theme: 'clean', accent_color: '#0f766e', care_phone: '', notice: '', enabled: false,
-  advert_image_url: '', advert_link_url: '', advert_alt: '', pause_when_offline: true,
+  advert_image_url: '', advert_link_url: '', advert_alt: '', pause_when_offline: true, devices_per_pass: 1,
 })
 const link = computed(() => `${window.location.origin}/portal/${session.me?.active_tenant?.slug ?? ''}`)
 const themes = [
@@ -78,6 +78,10 @@ watch(() => session.me?.active_tenant?.id, () => { notice.value = ''; void load(
         <div class="field"><label for="s-adalt">Picture description</label><input id="s-adalt" v-model="form.advert_alt" class="input" maxlength="80" :disabled="!canEdit" /></div>
         <div class="field"><label for="s-notice">Notice (optional, up to 280 characters)</label><textarea id="s-notice" v-model="form.notice" class="input" maxlength="280" rows="3" :disabled="!canEdit" /></div>
         <div class="field"><label><input v-model="form.enabled" type="checkbox" :disabled="!canEdit" /> Hotspot page is on</label></div>
+        <div class="field"><label for="p-devices">Devices per pass</label>
+          <select id="p-devices" v-model.number="form.devices_per_pass" class="input" :disabled="!canEdit"><option v-for="n in 5" :key="n" :value="n">{{ n }}</option></select>
+          <p class="muted">All devices share the pass's time. The first login starts the clock.</p>
+        </div>
         <div class="field"><label><input v-model="form.pause_when_offline" type="checkbox" :disabled="!canEdit" /> Pause new purchases while the network is down</label></div>
         <div v-if="canEdit" class="actions"><button class="btn" type="submit" :disabled="busy">{{ busy ? 'Saving…' : 'Save' }}</button></div>
       </div>

@@ -50,6 +50,11 @@ pub enum Verdict {
     Resume {
         timeout_seconds: i64,
     },
+    /// A further device on a pass that allows more than one: it shares the pass's end time.
+    AddDevice {
+        end_at: OffsetDateTime,
+        timeout_seconds: i64,
+    },
     Reject(Reason),
 }
 
@@ -108,6 +113,43 @@ pub fn decide(
                 }
             }
         }
+    }
+}
+
+/// Like [`decide`], for a pass that may be used on up to `max_devices` devices. All devices share
+/// the end time of the first one; a device already on the pass just resumes.
+pub fn decide_devices(
+    now: OffsetDateTime,
+    created_at: OffsetDateTime,
+    duration_minutes: i64,
+    clock: Clock,
+    grants: &[Grant],
+    device_key: &[u8],
+    max_devices: usize,
+) -> Verdict {
+    if let Some(own) = grants.iter().find(|g| g.device_key == device_key) {
+        return decide(
+            now,
+            created_at,
+            duration_minutes,
+            clock,
+            Some(own),
+            device_key,
+        );
+    }
+    let Some(first) = grants.iter().min_by_key(|g| g.end_at) else {
+        return decide(now, created_at, duration_minutes, clock, None, device_key);
+    };
+    if grants.len() >= max_devices.max(1) {
+        return Verdict::Reject(Reason::WrongDevice);
+    }
+    let left = (first.end_at - now).whole_seconds() - SAFETY_SECONDS;
+    if left <= 0 {
+        return Verdict::Reject(Reason::TimeUsedUp);
+    }
+    Verdict::AddDevice {
+        end_at: first.end_at,
+        timeout_seconds: left,
     }
 }
 
@@ -478,5 +520,45 @@ mod tests {
         );
         assert_eq!(normalise_mac("aa:bb:cc"), None);
         assert_eq!(normalise_mac("zz:bb:cc:dd:ee:0f"), None);
+    }
+
+    #[test]
+    fn extra_devices_share_the_end_time_up_to_the_limit() {
+        let end = T0 + Duration::minutes(60);
+        let one = [grant(1, end)];
+        let at = T0 + Duration::minutes(10);
+        // Limit 1: the second device is refused, as before.
+        assert_eq!(
+            decide_devices(at, T0, 60, Clock::FirstUse, &one, &[2; 32], 1),
+            Verdict::Reject(Reason::WrongDevice)
+        );
+        // Limit 2: it joins and gets only the time that is left.
+        assert_eq!(
+            decide_devices(at, T0, 60, Clock::FirstUse, &one, &[2; 32], 2),
+            Verdict::AddDevice {
+                end_at: end,
+                timeout_seconds: 50 * 60 - SAFETY_SECONDS
+            }
+        );
+        // A third is refused; a known device still resumes.
+        let two = [grant(1, end), grant(2, end)];
+        assert_eq!(
+            decide_devices(at, T0, 60, Clock::FirstUse, &two, &[3; 32], 2),
+            Verdict::Reject(Reason::WrongDevice)
+        );
+        assert!(matches!(
+            decide_devices(at, T0, 60, Clock::FirstUse, &two, &[2; 32], 2),
+            Verdict::Resume { .. }
+        ));
+        // No new device once the time is used up.
+        assert_eq!(
+            decide_devices(end, T0, 60, Clock::FirstUse, &one, &[2; 32], 2),
+            Verdict::Reject(Reason::TimeUsedUp)
+        );
+        // No grants yet: the first login starts the clock as usual.
+        assert!(matches!(
+            decide_devices(at, T0, 60, Clock::FirstUse, &[], &[1; 32], 3),
+            Verdict::Start { .. }
+        ));
     }
 }

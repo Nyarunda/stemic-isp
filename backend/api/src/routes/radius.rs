@@ -179,27 +179,37 @@ pub async fn authorize(
         .bind(pass_id.to_string())
         .execute(&mut *tx)
         .await?;
-    let stored: Option<(Vec<u8>, OffsetDateTime)> = sqlx::query_as(
+    let stored: Vec<(Vec<u8>, OffsetDateTime)> = sqlx::query_as(
         "SELECT device_key, end_at FROM isp.hotspot_access_grants WHERE tenant_id = $1 AND pass_id = $2",
     )
     .bind(tenant_id)
     .bind(pass_id)
-    .fetch_optional(&mut *tx)
+    .fetch_all(&mut *tx)
     .await?;
-    let grant = stored.map(|(device_key, end_at)| Grant { device_key, end_at });
+    let grants: Vec<Grant> = stored
+        .into_iter()
+        .map(|(device_key, end_at)| Grant { device_key, end_at })
+        .collect();
+    let max_devices: i16 = sqlx::query_scalar(
+        "SELECT coalesce((SELECT devices_per_pass FROM isp.portal_settings WHERE tenant_id = $1), 1::smallint)",
+    )
+    .bind(tenant_id)
+    .fetch_one(&mut *tx)
+    .await?;
     let now = OffsetDateTime::now_utc();
     let clock = if from_order {
         radius::Clock::Payment
     } else {
         radius::Clock::FirstUse
     };
-    let verdict = radius::decide(
+    let verdict = radius::decide_devices(
         now,
         created_at,
         i64::from(minutes),
         clock,
-        grant.as_ref(),
+        &grants,
         &device,
+        usize::try_from(max_devices).unwrap_or(1),
     );
     let timeout = match verdict {
         Verdict::Reject(_) => {
@@ -208,6 +218,30 @@ pub async fn authorize(
             return Ok(refuse());
         }
         Verdict::Resume { timeout_seconds } => timeout_seconds,
+        Verdict::AddDevice {
+            end_at,
+            timeout_seconds,
+        } => {
+            sqlx::query(
+                "INSERT INTO isp.hotspot_access_grants (tenant_id, pass_id, device_key, started_at, end_at) \
+                 VALUES ($1, $2, $3, $4, $5)",
+            )
+            .bind(tenant_id)
+            .bind(pass_id)
+            .bind(&device)
+            .bind(now)
+            .bind(end_at)
+            .execute(&mut *tx)
+            .await?;
+            audit::record(
+                &mut tx,
+                &AuditEvent::new("hotspot.access.device_added", Outcome::Success)
+                    .tenant(tenant_id)
+                    .target("hotspot_pass", pass_id),
+            )
+            .await?;
+            timeout_seconds
+        }
         Verdict::Start {
             end_at,
             timeout_seconds,

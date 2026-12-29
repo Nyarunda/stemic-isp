@@ -180,6 +180,7 @@ onUnmounted(() => { disposed = true; stopPolling() })
         <p class="muted">Choose a pass to get online.</p>
       </header>
       <p v-if="page.notice" class="notice-box">{{ page.notice }}</p>
+      <p v-if="(page.devices_per_pass ?? 1) > 1" class="muted">One pass works on up to {{ page.devices_per_pass }} devices at the same time.</p>
       <p v-if="page.sales_paused" class="notice-box" role="status">New purchases are paused because the network is down. Please try again soon. If you already have a voucher code you can still use it below.</p>
       <component :is="page.advert_link_url ? 'a' : 'div'" v-if="page.advert_image_url" class="advert" :href="page.advert_link_url || undefined" target="_blank" rel="noopener noreferrer sponsored">
         <img :src="page.advert_image_url" :alt="page.advert_alt || 'Advert'" loading="lazy" referrerpolicy="no-referrer" />
