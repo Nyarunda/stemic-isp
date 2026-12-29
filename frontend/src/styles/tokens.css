@@ -185,3 +185,6 @@ textarea.input { height:auto; min-height:80px; padding:10px; }
 .perm-box .perm:hover { background: var(--accent); }
 .perm-box .perm input { margin: 2px 0 0; }
 @media (max-width: 600px) { .dialog-form, .perm-box { grid-template-columns: minmax(0, 1fr); } }
+/* Sign-in style pages (sign in, change password, invitation, two-step): a centred card. */
+.auth { min-height: 100vh; display: grid; place-items: center; padding: 24px 16px; background: var(--sidebar); }
+.auth-card { width: 100%; max-width: 400px; }
