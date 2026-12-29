@@ -42,7 +42,7 @@ From `docs/operations.md`.
 | 2.3 | Start a campaign to a small test group (or all, if the ISP is tiny). | Campaign created. Count shown. | Text appears in the audit detail. |
 | 2.4 | Opt a number out, then campaign again. | That number is skipped. | Opted-out number still receives. |
 | 2.5 | Try a campaign over 2000 numbers (or confirm the cap in the UI). | Refused. | Accepted. |
-| 2.6 | Try outside 8am-8pm if you can control the clock, or note the window. | Held or skipped until the window. Check in the code which. | Sent at night. |
+| 2.6 | Try outside 8am-8pm if you can control the clock, or note the window. | Held and retried inside the window, not dropped. | Sent at night. |
 
 ## 3. SMS credits and who sends
 
@@ -69,7 +69,7 @@ From `portal.rs`. Setting `devices_per_pass`, 1 to 5, default 1.
 |------|------------|----------------|--------------------|
 | 4.1 | Portal settings. Set devices per pass to 2. Save. | Saved. Public page says one pass works on up to 2 devices. | Save refused, or the page does not mention devices. |
 | 4.2 | Try 0 and 6. | Refused: "a pass can be used on 1 to 5 devices". | Accepted. |
-| 4.3 | Buy or redeem a pass. Connect a second device. | Check in the code whether authorize enforces the number, or only the page shows it. Older passes were locked to 1. | Second device accepted when the setting is 1, or refused when it is 2. |
+| 4.3 | Buy or redeem a pass. Connect a second device. | With the setting at 2 the second device connects and shares the first device's end time; a third is refused. With 1 the second is refused. A device that already connected keeps working. | Second device accepted when the setting is 1, or refused when it is 2. |
 
 ## 5. Customer CSV import
 
@@ -95,14 +95,13 @@ From `frontend/src/layouts/AppShell.vue`. Preference key `stemic-sidebar` in loc
 
 | Step | What to do | You should see | Failure looks like |
 |------|------------|----------------|--------------------|
-| 6.1 | Click the sidebar toggle in the header. | Sidebar narrows. Labels hide or shrink. Page content widens. | No change, or the page jumps with no animation. Check in the code for the exact control. |
+| 6.1 | Click the sidebar toggle (button labelled "Toggle sidebar") in the header. | Sidebar narrows. Labels hide or shrink. Page content widens. | No change, or the page jumps with no animation. Check in the code for the exact control. |
 | 6.2 | Reload the page. | Stays collapsed. | Resets to wide. |
 | 6.3 | Expand again. Reload. | Stays wide. | Sticks on collapsed. |
 | 6.4 | On a phone-width window. | Check in the code: sidebar may stack full width instead of collapsing. | Desktop collapse breaks the phone layout. |
 
 ## Check in the code
 
-- Exact menu labels for campaigns, credits, CSV import, and the sidebar toggle.
-- Whether `devices_per_pass` is enforced on RADIUS authorize, or only shown on the portal. Older pass rows were constrained to 1.
-- Whether a campaign outside 8am-8pm is held or skipped.
+- Menu labels, answered from the code: "SMS campaigns" in the menu, a "New campaign" button on that page, the SMS credits card on the platform page for an ISP, and an import button on the Customers page.
+- Answered from the code: `devices_per_pass` is enforced at RADIUS authorize and read at each login. Lowering it later never removes devices already added. A campaign outside 08:00 to 20:00 Nairobi time is held and retried (about every 30 minutes), not dropped.
 - How a router is marked unreachable in the UI (incident vs health).

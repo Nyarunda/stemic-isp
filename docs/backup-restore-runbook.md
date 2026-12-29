@@ -8,7 +8,7 @@ Never run a restore against the live database. The restore script refuses a data
 ## What must survive
 
 The database: customers, books, payments, vouchers, passes, audit.
-The sealed credentials master key is not in the database. Store it separately, offline. Without it a restored database cannot open stored secrets.
+The master keys (`ISP_MASTER_KEYS` and `ISP_ACTIVE_MASTER_KEY` in the server's environment) are not in the database. Store them separately, offline. Without them a restored database cannot open stored secrets.
 
 ## Daily backup
 
@@ -63,4 +63,4 @@ Daily dumps mean up to a day of loss. WAL archiving is outside this repository. 
 ## Check in the code
 
 - Exact cron example is not in this repo. The script names are `scripts/backup-database.sh` and `scripts/restore-database.sh`.
-- Whether the backup script already copies off-server, or only writes locally. `operations.md` says copy it yourself.
+- Answered from the code: `scripts/backup-database.sh` writes locally and deletes dumps older than 14 days. It does not copy off the server; you must.
