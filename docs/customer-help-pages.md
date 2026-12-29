@@ -16,17 +16,17 @@ If you do not see a prompt, check that the phone has signal and that you entered
 
 ## If a payment fails
 
-- You were not charged, or the money will return. Do not pay a second time until you know.
+- Do not pay a second time until you know what happened to the first payment.
 - Wait two minutes and try again with the same phone.
 - If money left your M-Pesa and you have no code, note the M-Pesa message code and the time, and contact the ISP. Do not send the same payment again.
 - Staff can match the receipt. They will not ask for your M-Pesa PIN.
 
 ## How a pass works on several devices
 
-- One code is for one device at a time, unless the plan says otherwise.
-- If you connect a second phone with the same code, it is refused.
-- Disconnect the first device before using another.
-- Time keeps running while you are connected. Reconnecting does not add time.
+- Your ISP decides how many devices one code works on (the portal page says if it is more than one). The first device to log in is always allowed.
+- Devices share the same pass and the same end time. A second device never gets extra time.
+- If you try more devices than allowed, the extra one is refused.
+- The time runs from your first login to the end time, whether or not you stay connected. Reconnecting never adds time.
 - When the time ends, buy a new pass.
 
 ## What we will not ask

@@ -66,7 +66,7 @@ Reference files (do not treat as code to ship):
 | # | Question | What "yes" looks like |
 |---|----------|------------------------|
 | 4.1 | Is a pass created only after a committed payment or a single-use voucher redemption? | No pass from an unconfirmed callback. |
-| 4.2 | Is the device limit snapshotted (proposed default 1)? | Second device refused unless the plan says otherwise. |
+| 4.2 | Is the device limit fixed when the pass is made? | Domain types propose a snapshot. The running code does not snapshot: it reads the ISP's portal setting (1 to 5, default 1) at each login, and lowering it never removes devices already added. Reviewer decides whether a snapshot is needed before any router write. |
 | 4.3 | Is raw MAC never stored? | Only HMAC (`device_key`) and `key_version`. |
 | 4.4 | Is first activation limited (proposed 24 h from pass creation)? | After `redeem_by`, `RedeemByPassed`. |
 | 4.5 | Is activation blocked until fencing and owner approval? | `ActivationBlocked` until the review passes. |

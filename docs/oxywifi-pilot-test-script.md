@@ -66,7 +66,8 @@ Pass means: the expected result happened, money was not double-credited, and no 
 |---|------------|----------------|------|
 | 5.1 | On phone A, redeem the one-minute voucher and log in | Online; session ends by itself near 30 s early | |
 | 5.2 | Reconnect phone A before the end | Only the time left; end time does not move | |
-| 5.3 | Log in on phone B with the same code | Refused | |
+| 5.3 | Log in on phone B with the same code (devices per pass left at 1) | Refused | |
+| 5.3b | Set devices per pass to 2 on the portal settings page; log in on phone B | Online with the same end time as phone A; a third phone is refused | |
 | 5.4 | Buy a pass on the portal (sandbox); show the Wi-Fi code; log in | Online; time counts from payment | |
 | 5.5 | Monthly customer logs in over PPPoE | Online at plan speed | |
 | 5.6 | Use data past the cap | Speed drops to the slower plan, or refused if none | |
@@ -76,6 +77,20 @@ Pass means: the expected result happened, money was not double-credited, and no 
 | 5.10 | Leave a redeemed voucher unused over 24 h | Refused | |
 | 5.11 | Reboot the router mid-session | Reconnect gets only the time left | |
 | 5.12 | A router with a wrong identity | Refused | |
+
+## 6. New features (added after the first script)
+
+| # | Click / do | You should see | Pass |
+|---|------------|----------------|------|
+| 6.1 | Owner: SMS campaigns, add a template, send a campaign to a group of 2 test numbers | Campaign listed with 2 texts queued; sent between 8am and 8pm; an opted-out number is skipped | |
+| 6.2 | Platform: ISP page, SMS credits: add 2, turn counting on; send 3 test texts | Two sent, third skipped as "no credits"; ISP sees credits left drop | |
+| 6.3 | Platform: set an ISP to "your provider" (server has the platform login set) | Texts send through the platform login; counting turns on | |
+| 6.4 | Customers, Import from CSV: check a file with one bad row, then a good file | Bad row listed by number, nobody added; good file adds all; same file again adds nobody | |
+| 6.5 | Online now: end a hotspot session; block a device and try again | Session ends; device refused at next login | |
+| 6.6 | Portal settings: set an advert image (https only) | Advert shows on the hotspot page | |
+| 6.7 | With every router showing unreachable, open the hotspot page | Purchases paused with a notice; voucher codes still work | |
+| 6.8 | Same outage with an ISP support number and SMS on | One text when down, one when back | |
+| 6.9 | Platform: add the ISP's web address (name.base-domain) | Address listed; works only once ADMIN_HOST/SUPPORT_HOST are set | |
 
 ## Optional (only if the disconnect worker is deliberately on)
 

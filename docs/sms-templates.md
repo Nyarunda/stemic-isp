@@ -3,7 +3,7 @@
 Status: wording only. Not wired to the sender.
 Each line is one SMS: 160 characters or fewer, printable ASCII where the current sender requires it.
 Swahili lines avoid accents so they stay inside the GSM 160 limit.
-Replace `{name}`, `{amount}`, `{code}`, `{until}`, `{plan}` before send.
+The placeholders `{name}`, `{amount}`, `{code}`, `{until}`, `{plan}` are for you to fill by hand before you send. SMS campaigns send the text exactly as typed and do not fill placeholders, so type the real values in. Receipts, pass and reminder notices are written by the system and do not use these lines.
 
 ## Receipts
 
