@@ -3,7 +3,7 @@ import { nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { computed } from 'vue'
 import { useRoute } from 'vue-router'
 import { actionIcons } from './actionIcons'
-export interface Action { key: string; label: string; destructive?: boolean; icon?: string }
+export interface Action { key: string; label: string; destructive?: boolean; icon?: string; short?: string }
 const props = defineProps<{ actions: Action[]; label: string; disabled?: boolean }>()
 const emit = defineEmits<{ select: [key: string] }>()
 const route = useRoute()
@@ -51,7 +51,8 @@ onBeforeUnmount(() => { document.removeEventListener('pointerdown', outside); wi
 <template>
   <span v-if="asIcons" class="icon-row" role="group" :aria-label="label">
     <button v-for="action in actions" :key="action.key" type="button" class="icon-btn" :class="{ destructive: action.destructive }" :title="action.label" :aria-label="action.label" :disabled="disabled" @click="emit('select', action.key)">
-      <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" v-html="actionIcons[action.icon as string]" />
+      <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" v-html="actionIcons[action.icon as string]" />
+      <span class="icon-label" aria-hidden="true">{{ action.short ?? action.label }}</span>
     </button>
   </span>
   <button v-else-if="actions.length" ref="trigger" class="btn btn-outline btn-sm" type="button" :aria-label="label" aria-haspopup="menu" :aria-expanded="open" :disabled="disabled" @keydown="keydown" @click="open ? close(true) : show()">Actions <span aria-hidden="true">▾</span></button>
@@ -63,7 +64,8 @@ onBeforeUnmount(() => { document.removeEventListener('pointerdown', outside); wi
 </template>
 <style scoped>
 .icon-row { display:inline-flex; gap:4px; }
-.icon-btn { display:inline-grid; place-items:center; width:28px; height:28px; padding:0; background:transparent; color:var(--foreground); border:1px solid var(--border); border-radius:var(--radius-md); cursor:pointer; }
+.icon-btn { display:inline-flex; flex-direction:column; align-items:center; justify-content:center; gap:2px; min-width:40px; height:38px; padding:2px 6px; background:transparent; color:var(--foreground); border:1px solid var(--border); border-radius:var(--radius-md); cursor:pointer; }
+.icon-label { font-size:10px; line-height:12px; font-weight:500; white-space:nowrap; }
 .icon-btn:hover:not(:disabled) { background:var(--accent); }
 .icon-btn:focus-visible { outline:2px solid var(--ring); outline-offset:1px; }
 .icon-btn:disabled { opacity:.5; cursor:not-allowed; }
