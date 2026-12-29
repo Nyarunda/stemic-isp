@@ -498,6 +498,8 @@ jobs:
             cat package-lock.json
             echo "::endgroup::"
           fi
+      - name: Every signed-in page names its permission
+        run: python3 ../scripts/check-route-permissions.py src/router.ts
       - name: Type-check and build
         run: npm run build
       - name: Dependency vulnerability scan

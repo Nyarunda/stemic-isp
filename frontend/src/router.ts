@@ -1,5 +1,5 @@
 import { createRouter, createWebHistory } from 'vue-router'
-import { can, loadSession, nextStep, session } from './session'
+import { can, canPlatform, loadSession, nextStep, session } from './session'
 
 const router = createRouter({
   history: createWebHistory(),
@@ -21,32 +21,32 @@ const router = createRouter({
         { path: 'dashboard', component: () => import('./views/DashboardView.vue') },
         { path: 'tickets', component: () => import('./views/TicketsView.vue'), meta: { permission: 'tickets.read' } },
         { path: 'tickets/:id', component: () => import('./views/TicketDetailView.vue'), meta: { permission: 'tickets.read' } },
-        { path: 'customers', component: () => import('./views/CustomersView.vue') },
+        { path: 'customers', component: () => import('./views/CustomersView.vue'), meta: { permission: 'customers.read' } },
         { path: 'customers/import', component: () => import('./views/CustomersImportView.vue'), meta: { permission: 'customers.read' } },
-        { path: 'customers/:id/billing', component: () => import('./views/CustomerBillingView.vue') },
-        { path: 'reports/billing', component: () => import('./views/BillingReportView.vue') },
-        { path: 'billing/settings', component: () => import('./views/BillingSettingsView.vue') },
+        { path: 'customers/:id/billing', component: () => import('./views/CustomerBillingView.vue'), meta: { permission: 'customers.read' } },
+        { path: 'reports/billing', component: () => import('./views/BillingReportView.vue'), meta: { permission: 'billing.read' } },
+        { path: 'billing/settings', component: () => import('./views/BillingSettingsView.vue'), meta: { permission: 'billing.read' } },
         { path: 'support-settings', component: () => import('./views/SupportSettingsView.vue'), meta: { permission: 'tickets.read' } },
-        { path: 'portal-settings', component: () => import('./views/PortalSettingsView.vue') },
+        { path: 'portal-settings', component: () => import('./views/PortalSettingsView.vue'), meta: { permission: 'tenant.read' } },
         { path: 'readiness', component: () => import('./views/ReadinessView.vue'), meta: { permission: 'tenant.manage' } },
-        { path: 'plans', component: () => import('./views/PlansView.vue') },
-        { path: 'mpesa', component: () => import('./views/MpesaReceiptsView.vue') },
-        { path: 'sms', component: () => import('./views/SmsSettingsView.vue') },
+        { path: 'plans', component: () => import('./views/PlansView.vue'), meta: { permission: 'plans.read' } },
+        { path: 'mpesa', component: () => import('./views/MpesaReceiptsView.vue'), meta: { permission: 'billing.read' } },
+        { path: 'sms', component: () => import('./views/SmsSettingsView.vue'), meta: { permission: 'tenant.read' } },
         { path: 'sms/campaigns', component: () => import('./views/SmsCampaignsView.vue'), meta: { permission: 'customers.read' } },
-        { path: 'agents', component: () => import('./views/AgentsView.vue') },
-        { path: 'online', component: () => import('./views/OnlineView.vue') },
-        { path: 'network/incidents', component: () => import('./views/NetworkIncidentsView.vue') },
-        { path: 'routers', component: () => import('./views/RoutersView.vue') },
-        { path: 'users', component: () => import('./views/UsersView.vue') },
-        { path: 'journal', component: () => import('./views/JournalView.vue') },
-        { path: 'audit', component: () => import('./views/AuditView.vue') },
-        { path: 'secrets', component: () => import('./views/SecretsView.vue') },
+        { path: 'agents', component: () => import('./views/AgentsView.vue'), meta: { permission: 'vouchers.read' } },
+        { path: 'online', component: () => import('./views/OnlineView.vue'), meta: { permission: 'customers.read' } },
+        { path: 'network/incidents', component: () => import('./views/NetworkIncidentsView.vue'), meta: { permission: 'routers.read' } },
+        { path: 'routers', component: () => import('./views/RoutersView.vue'), meta: { permission: 'routers.read' } },
+        { path: 'users', component: () => import('./views/UsersView.vue'), meta: { permission: 'users.read' } },
+        { path: 'journal', component: () => import('./views/JournalView.vue'), meta: { permission: 'journal.read' } },
+        { path: 'audit', component: () => import('./views/AuditView.vue'), meta: { permission: 'audit.read' } },
+        { path: 'secrets', component: () => import('./views/SecretsView.vue'), meta: { permission: 'secrets.manage' } },
         { path: 'profile', component: () => import('./views/ProfileView.vue') },
         { path: 'platform/overview', redirect: '/dashboard' },
-        { path: 'platform/health', component: () => import('./views/PlatformHealthView.vue') },
-        { path: 'platform/tenants', component: () => import('./views/PlatformTenantsView.vue') },
-        { path: 'platform/tenants/:id', component: () => import('./views/PlatformTenantView.vue') },
-        { path: 'platform/staff', component: () => import('./views/PlatformStaffView.vue') },
+        { path: 'platform/health', component: () => import('./views/PlatformHealthView.vue'), meta: { platform: 'platform.tenants.read' } },
+        { path: 'platform/tenants', component: () => import('./views/PlatformTenantsView.vue'), meta: { platform: 'platform.tenants.read' } },
+        { path: 'platform/tenants/:id', component: () => import('./views/PlatformTenantView.vue'), meta: { platform: 'platform.tenants.read' } },
+        { path: 'platform/staff', component: () => import('./views/PlatformStaffView.vue'), meta: { platform: 'platform.staff.manage' } },
       ],
     },
   ],
@@ -65,6 +65,7 @@ router.beforeEach(async (to) => {
   const step = nextStep(me)
   if (step && to.path !== step && !(step === '/select-isp' && to.path === '/mfa')) return step
   if (typeof to.meta.permission === 'string' && !can(to.meta.permission)) return '/dashboard'
+  if (typeof to.meta.platform === 'string' && !canPlatform(to.meta.platform)) return '/dashboard'
   return true
 })
 
