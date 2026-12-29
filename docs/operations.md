@@ -58,3 +58,7 @@ When a router has an open "unreachable" incident the support line gets one text,
 ## SMS campaigns
 
 Staff with customer-manage permission can send one message (160 characters) to all customers or to hotspot buyers of the last 90 days, from SMS campaigns in the menu, and save templates. Campaign texts are normal notices: ISP SMS switch, opt-out list, daily cap, 8am-8pm sending window and the provider login all apply, a number is texted once per campaign, and a campaign over 2000 numbers is refused. Campaign text is never written to logs or audit details; the audit entry records only the group and the count.
+
+## SMS credits
+
+Platform staff open an ISP under Platform and use SMS credits to add credits (1 to 100000 at a time) and to turn counting on. While counting is on, each text sent uses one credit and the ISP's notices are skipped with the reason "no credits" at zero; the ISP sees the balance on its SMS notices page. Counting is off by default, so nothing changes for an ISP until you turn it on. Buying credits through M-Pesa is not built: it needs a decision on price per text and a platform collection account, and a platform M-Pesa flow is a separate piece of work.

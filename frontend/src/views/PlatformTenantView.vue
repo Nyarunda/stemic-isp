@@ -4,6 +4,7 @@ import { useRoute } from 'vue-router'
 import { api, ApiError, formatMinor, formatTime, type AuditRow, type JournalEntry, type Member } from '../api'
 import { canPlatform } from '../session'
 import TenantHostsCard from './TenantHostsCard.vue'
+import TenantSmsCreditsCard from './TenantSmsCreditsCard.vue'
 
 const route = useRoute()
 const tenantId = computed(() => String(route.params.id))
@@ -124,6 +125,7 @@ onMounted(() => {
       </div>
     </div>
     <TenantHostsCard :tenant-id="tenantId" />
+    <TenantSmsCreditsCard :tenant-id="tenantId" />
   </div>
 </template>
 

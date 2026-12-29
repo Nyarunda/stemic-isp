@@ -106,6 +106,10 @@ pub fn app(state: AppState) -> Router {
         )
         .route("/platform/host-settings", get(routes::hosts::settings))
         .route(
+            "/platform/tenants/{id}/sms-credits",
+            get(routes::sms_credits::get).post(routes::sms_credits::change),
+        )
+        .route(
             "/platform/tenants/{id}/hosts",
             get(routes::hosts::list).post(routes::hosts::add),
         )

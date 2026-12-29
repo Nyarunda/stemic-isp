@@ -526,6 +526,18 @@ async fn send_one(state: &AppState, notice: &Due, now: OffsetDateTime) -> Step {
     } else if today >= i64::from(settings.daily_cap) {
         return Step::Skip("daily_cap");
     }
+    // An ISP on counted credits with none left does not send.
+    let out_of_credits: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM isp.sms_credit_accounts \
+          WHERE tenant_id = $1 AND enforced AND balance <= 0)",
+    )
+    .bind(notice.tenant_id)
+    .fetch_one(&mut *tx)
+    .await
+    .unwrap_or(false);
+    if out_of_credits {
+        return Step::Skip("no_credits");
+    }
     let credentials = load_credentials(&mut tx, state, notice.tenant_id).await;
     let _ = tx.rollback().await;
     let Some(credentials) = credentials else {
@@ -600,6 +612,25 @@ async fn record(
     .bind(delay_minutes)
     .execute(&mut *tx)
     .await?;
+    if sql_state == "sent" {
+        // One credit per text sent, only for an ISP on counted credits.
+        let used = sqlx::query(
+            "UPDATE isp.sms_credit_accounts SET balance = greatest(balance - 1, 0), updated_at = now() \
+              WHERE tenant_id = $1 AND enforced",
+        )
+        .bind(notice.tenant_id)
+        .execute(&mut *tx)
+        .await?
+        .rows_affected();
+        if used > 0 {
+            sqlx::query(
+                "INSERT INTO isp.sms_credit_entries (tenant_id, delta, reason) VALUES ($1, -1, 'send')",
+            )
+            .bind(notice.tenant_id)
+            .execute(&mut *tx)
+            .await?;
+        }
+    }
     tx.commit().await
 }
 

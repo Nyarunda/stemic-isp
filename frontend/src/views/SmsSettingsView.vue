@@ -10,7 +10,7 @@ interface Settings {
 }
 interface Overview {
   platform_enabled: boolean; settings: Settings | null; provider_configured: boolean
-  sent_today: number; sent_this_month: number; queued: number; failed_30_days: number
+  sent_today: number; sent_this_month: number; queued: number; failed_30_days: number; credits: number | null
 }
 
 interface Message { id: string; kind: string; phone: string; state: string; attempts: number; last_error: string | null; created_at: string; sent_at: string | null; resends: number; can_resend: boolean }
@@ -36,6 +36,7 @@ const reasons: Record<string, string> = {
   opted_out: 'Number opted out',
   stale: 'Too old to be useful',
   quiet_hours: 'Waiting for daytime (8am to 8pm)',
+  no_credits: 'No SMS credits left. Ask the platform to add more',
 }
 const reason = (m: Message) => (m.last_error ? reasons[m.last_error] ?? 'Not sent' : '-')
 const overview = ref<Overview | null>(null)
@@ -124,6 +125,7 @@ onMounted(load)
         <p>Sent this month: <strong>{{ overview.sent_this_month }}</strong></p>
         <p>Waiting: <strong>{{ overview.queued }}</strong></p>
         <p>Failed (30 days): <strong>{{ overview.failed_30_days }}</strong></p>
+        <p v-if="overview.credits !== null">Credits left: <strong>{{ overview.credits }}</strong></p>
       </div>
     </div>
 
