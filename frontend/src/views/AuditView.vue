@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import Empty from '../components/Empty.vue'
 import { onMounted, ref } from 'vue'
 import { api, formatTime, type AuditRow } from '../api'
 
@@ -45,7 +46,7 @@ function outcomeClass(outcome: string) {
             </tr>
           </tbody>
         </table>
-        <p v-if="rows.length === 0" class="empty">No records yet.</p>
+        <Empty v-if="rows.length === 0" text="No records yet." />
       </div>
     </div>
   </div>

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import Empty from '../components/Empty.vue'
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import AppDialog from '../components/AppDialog.vue'
 import ListPager from '../components/ListPager.vue'
@@ -176,7 +177,7 @@ onMounted(load)
             </tr>
           </tbody>
         </table>
-        <p v-if="!loading && shown.length === 0" class="empty">{{ search.trim() || statusFilter ? 'No staff match.' : 'No staff yet.' }}</p>
+        <Empty v-if="loading || shown.length === 0" :loading="loading" :text="search.trim() || statusFilter ? 'No staff match.' : 'No staff yet.'" />
       </div>
       <ListPager :total="shown.length" :page="pageIndex" :page-size="pageSize" :has-next="(pageIndex + 1) * pageSize < shown.length" :loading="loading" @prev="pageIndex--" @next="pageIndex++" @size="setSize" />
     </div>

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import Empty from '../components/Empty.vue'
 import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { api, formatTime, type RouterHealth, type RouterHealthStatus, type RouterInventory } from '../api'
 import { can, session } from '../session'
@@ -228,7 +229,7 @@ onUnmounted(() => { generation++; clearForm() })
             </tr>
           </tbody>
         </table>
-        <p v-if="!rows.length" class="empty">{{ loading ? 'Loading…' : 'No routers registered.' }}</p>
+        <Empty v-if="!rows.length" :loading="loading" text="No routers registered." />
       </div>
       <div v-if="next" class="card-content">
         <button class="btn btn-outline" type="button" :disabled="loading || busy" @click="load(true)">Load more</button>

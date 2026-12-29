@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import Empty from '../components/Empty.vue'
 import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { api, formatKes, formatTime, parseKes, type Plan, type PlanCustomers, type PlanRouter, type PlanSales, type RouterInventory, type Services } from '../api'
 import { can, session } from '../session'
@@ -406,7 +407,7 @@ onUnmounted(() => { generation++ })
             </tr>
           </tbody>
         </table>
-        <p v-if="!visible.length" class="empty">{{ loading ? 'Loading…' : anyService ? 'No plans yet.' : 'Turn on a service above to add plans.' }}</p>
+        <Empty v-if="!visible.length" :loading="loading" :text="anyService ? 'No plans yet.' : 'Turn on a service above to add plans.'" />
       </div>
     </div>
   </div>

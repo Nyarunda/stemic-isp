@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import Empty from '../components/Empty.vue'
 import AppDialog from '../components/AppDialog.vue'
 import RowActions, { type Action } from '../components/RowActions.vue'
 import CustomerTicketsDialog from '../components/CustomerTicketsDialog.vue'
@@ -263,7 +264,7 @@ onUnmounted(() => { generation++; clearTimeout(timer) })
             </tr>
           </tbody>
         </table>
-        <p v-if="!rows.length" class="empty">{{ loading ? 'Loading…' : 'No customers found.' }}</p>
+        <Empty v-if="!rows.length" :loading="loading" text="No customers found." />
       </div>
       <div v-if="next" class="card-content">
         <button class="btn btn-outline" type="button" :disabled="loading || busy" @click="load(true)">Load more</button>

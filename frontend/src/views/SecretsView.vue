@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import Empty from '../components/Empty.vue'
 import { onMounted, reactive, ref } from 'vue'
 import { api, ApiError, formatTime, type SecretSummary } from '../api'
 
@@ -59,7 +60,7 @@ onMounted(load)
             </tr>
           </tbody>
         </table>
-        <p v-if="rows.length === 0" class="empty">No credentials stored.</p>
+        <Empty v-if="rows.length === 0" text="No credentials stored." />
       </div>
     </div>
   </div>
