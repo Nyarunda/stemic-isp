@@ -76,6 +76,7 @@ export function notify(kind:Kind, notice:Notice) {
 export function notifyApiFailure(method: string, path: string, status: number, code: string) {
   if (code === 'invitation_delivery_not_configured') return notify('error', 'invitationConfig')
   if (code === 'bad_origin') return notify('error', 'originBlocked')
+  if (path.startsWith('/auth/login') && status < 500) return notify('error', 'signInFailed')
   if (path.startsWith('/auth/mfa/setup')) return notify('error', 'mfaSetupFailed')
   if (path.startsWith('/auth/mfa/') && status < 500) return notify('error', 'mfaInvalid')
   if (status === 401) return notify('error', 'unauthenticated')
