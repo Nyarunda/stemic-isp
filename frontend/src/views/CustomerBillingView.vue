@@ -6,6 +6,7 @@ import {
   type Customer, type Invoice, type Payment, type Plan, type RefundPreview,
   type ServicePeriod, type Subscription, type Wallet, type WalletMovement,
 } from '../api'
+import AppDialog from '../components/AppDialog.vue'
 import { can, session } from '../session'
 
 // The page, or (embedded) a window opened from the customer list; the window passes the customer id.
@@ -21,6 +22,50 @@ const textKind: Record<string, string> = {
   invoice_overdue: 'Invoice overdue', subscription_expiry: 'Expiry reminder', campaign: 'Campaign', mpesa_alert: 'M-Pesa alert', network_alert: 'Network alert',
 }
 const textState: Record<string, string> = { queued: 'Waiting to send', sent: 'Sent', failed: 'Failed', skipped: 'Not sent' }
+// Pay-later promises: a customer who has promised to pay by a date is not suspended for non-payment until then.
+type Promise_ = { id: string; promised_on: string; note: string; state: 'standing' | 'lapsed' | 'cancelled' }
+const promises = ref<Promise_[]>([])
+const promiseState: Record<string, string> = { standing: 'Standing', lapsed: 'Date passed', cancelled: 'Cancelled' }
+const promising = ref(false)
+const promiseForm = reactive({ promised_on: '', note: '' })
+const standing = computed(() => promises.value.find((p) => p.state === 'standing'))
+const nairobiToday = () => new Date(Date.now() + 3 * 3600_000).toISOString().slice(0, 10)
+const nairobiLimit = () => new Date(Date.now() + 3 * 3600_000 + 14 * 86400_000).toISOString().slice(0, 10)
+function openPromise() {
+  promiseForm.promised_on = ''
+  promiseForm.note = ''
+  error.value = ''
+  promising.value = true
+}
+async function savePromise() {
+  if (busy.value) return
+  busy.value = true
+  error.value = ''
+  try {
+    await api('POST', `/customers/${customerId.value}/promises`, { promised_on: promiseForm.promised_on, note: promiseForm.note })
+    promising.value = false
+    notice.value = 'Promise recorded. This customer will not be suspended for non-payment until that date.'
+    await load()
+  } catch (e) {
+    error.value = message(e)
+  } finally {
+    busy.value = false
+  }
+}
+async function cancelPromise(p: Promise_) {
+  if (busy.value) return
+  busy.value = true
+  error.value = ''
+  try {
+    await api('POST', `/promises/${p.id}/cancel`, {})
+    notice.value = 'Promise cancelled. The normal rules apply again.'
+    await load()
+  } catch (e) {
+    error.value = message(e)
+  } finally {
+    busy.value = false
+  }
+}
 const subscription = ref<Subscription | null>(null)
 const wallet = ref<Wallet | null>(null)
 const movements = ref<WalletMovement[]>([])
@@ -80,7 +125,7 @@ async function load() {
   preview.value = null
   try {
     const id = customerId.value
-    const [cust, sub, wal, moves, bills, paid, planList, recent] = await Promise.all([
+    const [cust, sub, wal, moves, bills, paid, planList, recent, promised] = await Promise.all([
       api<Customer>('GET', `/customers/${id}`),
       optional(api<Subscription>('GET', `/customers/${id}/subscription`)),
       api<Wallet>('GET', `/customers/${id}/wallet`),
@@ -89,11 +134,13 @@ async function load() {
       api<Payment[]>('GET', `/payments?customer_id=${id}&limit=20`),
       api<Plan[]>('GET', '/plans'),
       optional(api<TextLine[]>('GET', `/customers/${id}/messages`)),
+      optional(api<Promise_[]>('GET', `/customers/${id}/promises`)),
     ])
     const periodList = sub ? await api<ServicePeriod[]>('GET', `/subscriptions/${sub.id}/periods`) : []
     if (generation !== current) return
     customer.value = cust
     texts.value = recent ?? []
+    promises.value = promised ?? []
     subscription.value = sub
     wallet.value = wal
     movements.value = moves
@@ -337,6 +384,30 @@ onUnmounted(() => { generation++ })
       </div>
 
       <div class="card card-flush">
+        <div class="card-header">
+          <h2>Pay later</h2>
+          <p class="description">A promise to pay by a date holds off automatic suspension until then. It does not change speed or invoices.</p>
+        </div>
+        <div v-if="canManage && !standing" class="card-content actions">
+          <button class="btn" type="button" :disabled="busy" @click="openPromise">Record a promise</button>
+        </div>
+        <div class="table-wrap">
+          <table v-if="promises.length">
+            <thead><tr><th>Pays by</th><th>Note</th><th>Status</th><th v-if="canManage"></th></tr></thead>
+            <tbody>
+              <tr v-for="p in promises" :key="p.id">
+                <td>{{ p.promised_on }}</td>
+                <td>{{ p.note || '—' }}</td>
+                <td><span class="badge" :class="p.state === 'standing' ? 'badge-success' : p.state === 'lapsed' ? 'badge-warning' : 'badge-outline'">{{ promiseState[p.state] }}</span></td>
+                <td v-if="canManage"><button v-if="p.state === 'standing'" class="btn btn-outline" type="button" :disabled="busy" @click="cancelPromise(p)">Cancel</button></td>
+              </tr>
+            </tbody>
+          </table>
+          <p v-else class="empty">No promises recorded for this customer.</p>
+        </div>
+      </div>
+
+      <div class="card card-flush">
         <div class="card-header"><h2>Recent texts</h2><p class="description">The last three messages sent to this number.</p></div>
         <div class="table-wrap">
           <table v-if="texts.length">
@@ -416,7 +487,25 @@ onUnmounted(() => { generation++ })
         </div>
       </div>
     </template>
-  </div>
+      <AppDialog v-if="promising" title="Record a promise to pay" :busy="busy" @close="promising = false">
+      <form class="dialog-form" aria-label="New promise" @submit.prevent="savePromise">
+        <div class="field">
+          <label for="promise-date">Pays by</label>
+          <input id="promise-date" v-model="promiseForm.promised_on" class="input" type="date" required :min="nairobiToday()" :max="nairobiLimit()" />
+        </div>
+        <div class="field">
+          <label for="promise-note">Note (optional)</label>
+          <input id="promise-note" v-model="promiseForm.note" class="input" maxlength="200" />
+        </div>
+        <p class="hint span-2">Up to 14 days ahead. Until that date this customer will not be suspended for non-payment.</p>
+        <p v-if="error" class="error-text span-2" role="alert">{{ error }}</p>
+        <div class="dialog-actions span-2">
+          <button class="btn btn-outline" type="button" :disabled="busy" @click="promising = false">Cancel</button>
+          <button class="btn" type="submit" :disabled="busy || !promiseForm.promised_on">Record promise</button>
+        </div>
+      </form>
+    </AppDialog>
+</div>
 </template>
 
 <style scoped>

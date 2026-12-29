@@ -32,6 +32,11 @@ SELECT id, customer_id, renew, suspend FROM ( \
                                                                AND r.settlement_id = t.id))) \
           AND l.ends_at - make_interval(days => ss.invoice_lead_days::int) <= (now() + $4::bigint * interval '1 second')) AS renew, \
          (ss.auto_suspend_days IS NOT NULL AND c.status = 'active' \
+          AND NOT EXISTS (SELECT 1 FROM isp.payment_promises pp \
+                           WHERE pp.tenant_id = s.tenant_id AND pp.customer_id = s.customer_id \
+                             AND pp.status = 'active' \
+                             AND pp.promised_on >= ((now() + $4::bigint * interval '1 second') \
+                                                    AT TIME ZONE 'Africa/Nairobi')::date) \
           AND (now() + $4::bigint * interval '1 second') > l.ends_at + make_interval(days => (l.grace_days + ss.auto_suspend_days)::int)) AS suspend \
     FROM isp.subscriptions s \
     JOIN isp.service_settings ss ON ss.tenant_id = s.tenant_id \

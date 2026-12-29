@@ -354,3 +354,101 @@ async fn the_tenant_listing_is_for_the_system_worker_only() {
     tx.commit().await.unwrap();
     assert!(listed.contains(&isp.tenant));
 }
+
+/// Records a promise as the user who created the customer (row security wants a signed-in user).
+async fn promise(app: &TestApp, isp: &Isp, customer: Uuid, status: &str, days_ahead: i32) {
+    let mut tx = db::begin_scoped(
+        &app.app_pool,
+        &Scope {
+            tenant_id: Some(isp.tenant),
+            ..Scope::default()
+        },
+    )
+    .await
+    .unwrap();
+    let user: Uuid =
+        sqlx::query_scalar("SELECT created_by FROM isp.customers WHERE tenant_id = $1 AND id = $2")
+            .bind(isp.tenant)
+            .bind(customer)
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap();
+    tx.commit().await.unwrap();
+    let mut tx = db::begin_scoped(
+        &app.app_pool,
+        &Scope {
+            user_id: Some(user),
+            tenant_id: Some(isp.tenant),
+            ..Scope::default()
+        },
+    )
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO isp.payment_promises \
+            (tenant_id, customer_id, promised_on, created_by, status, cancelled_at) \
+         VALUES ($1, $2, ((now() AT TIME ZONE 'Africa/Nairobi')::date) + $3, $4, $5, \
+                 CASE WHEN $5 = 'cancelled' THEN now() END)",
+    )
+    .bind(isp.tenant)
+    .bind(customer)
+    .bind(days_ahead)
+    .bind(user)
+    .bind(status)
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_standing_promise_holds_off_suspension_until_it_is_cancelled() {
+    let Some(app) = common::setup().await else {
+        return;
+    };
+    let isp = isp(&app).await;
+    let (customer, _) = paid_first_month(&app, &isp, 0).await;
+    sql(
+        &app,
+        &isp,
+        "UPDATE isp.service_settings SET auto_suspend_days = 2 WHERE tenant_id = $1",
+    )
+    .await;
+    // A promise that reaches past the clock's date: the customer is left alone.
+    promise(&app, &isp, customer, "active", 70).await;
+    let held = billing_clock::run_tenant_at(&app.app_pool, isp.tenant, 60 * DAY)
+        .await
+        .unwrap();
+    assert_eq!((held.suspended, held.failed), (0, 0));
+    assert_eq!(customer_state(&app, &isp, customer).await.0, "active");
+
+    // Once the date has passed it protects nobody.
+    let late = billing_clock::run_tenant_at(&app.app_pool, isp.tenant, 75 * DAY)
+        .await
+        .unwrap();
+    assert_eq!((late.suspended, late.failed), (1, 0));
+    assert_eq!(
+        customer_state(&app, &isp, customer).await,
+        ("suspended".into(), Some("payment".into()))
+    );
+}
+
+#[tokio::test]
+async fn a_cancelled_promise_no_longer_protects() {
+    let Some(app) = common::setup().await else {
+        return;
+    };
+    let isp = isp(&app).await;
+    let (customer, _) = paid_first_month(&app, &isp, 0).await;
+    sql(
+        &app,
+        &isp,
+        "UPDATE isp.service_settings SET auto_suspend_days = 2 WHERE tenant_id = $1",
+    )
+    .await;
+    promise(&app, &isp, customer, "cancelled", 70).await;
+    let report = billing_clock::run_tenant_at(&app.app_pool, isp.tenant, 60 * DAY)
+        .await
+        .unwrap();
+    assert_eq!((report.suspended, report.failed), (1, 0));
+}

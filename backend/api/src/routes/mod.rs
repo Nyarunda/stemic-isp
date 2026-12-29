@@ -23,6 +23,7 @@ pub mod platform_staff;
 pub mod platform_support;
 pub mod platform_team;
 pub mod portal;
+pub mod promises;
 pub mod radius;
 pub mod radius_service;
 pub mod readiness;
