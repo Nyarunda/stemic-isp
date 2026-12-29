@@ -21,7 +21,6 @@ const busy = ref(false)
 const recoverId = ref('')
 const recovery = reactive({ email: '', display_name: '' })
 const canManage = computed(() => canPlatform('platform.tenants.manage'))
-// The tab lives in the address (?tab=invitations) so a refresh or a shared link keeps it.
 const tab = computed<'orgs' | 'invitations'>(() => canManage.value && route.query.tab === 'invitations' ? 'invitations' : 'orgs')
 function setTab(next: 'orgs' | 'invitations', focus = false) {
   void router.replace({ path: route.path, query: next === 'orgs' ? {} : { tab: next } })
@@ -30,7 +29,6 @@ function setTab(next: 'orgs' | 'invitations', focus = false) {
 const supportViews = computed(() =>
   ['platform.members.read', 'platform.audit.read', 'platform.transactions.read'].some(canPlatform),
 )
-// Names of every organisation loaded so far, so invitations for organisations on other pages still show a name.
 const known = reactive<Record<string, string>>({})
 const tenantNames = computed(() => known)
 const total = ref(0)
@@ -42,7 +40,23 @@ const statusFilter = ref('')
 let generation = 0
 let searchTimer: ReturnType<typeof setTimeout> | undefined
 
-// The summary has no active-owner count. The recovery API decides eligibility.
+function initials(name: string) {
+  const parts = name.trim().split(/\s+/).slice(0, 2)
+  return parts.map(p => p[0] ?? '').join('').toUpperCase() || '?'
+}
+function statusLabel(t: TenantSummary) {
+  if (t.status === 'pending_owner' || (t.status === 'active' && t.members === 0)) return 'Awaiting owner'
+  if (t.status === 'active') return 'Active'
+  if (t.status === 'paused') return 'Paused'
+  if (t.status === 'closed') return 'Closed'
+  return t.status
+}
+function statusClass(t: TenantSummary) {
+  const label = statusLabel(t)
+  if (label === 'Active') return 'badge-success'
+  if (label === 'Closed') return 'badge-outline'
+  return 'badge-warning'
+}
 function canAttemptRecovery(t: TenantSummary) { return t.status === 'pending_owner' || t.status === 'active' }
 function actions(t: TenantSummary): Action[] {
   const result: Action[] = []
@@ -66,7 +80,6 @@ function query(cursor?: string | null) {
   if (cursor) params.set('cursor', cursor)
   return '/platform/tenants?' + params.toString()
 }
-// Always the first page: a new search, a filter change, or a refresh after a change.
 async function load() {
   const mine = ++generation
   loading.value = true
@@ -148,11 +161,11 @@ onMounted(load)
     <div class="page-head">
       <div>
         <h1>ISP Customers</h1>
-        <p class="muted">Platform administration. Every action here is audited as Stemic support.</p>
+        <p class="description">Platform administration. Every action here is audited as Stemic support.</p>
       </div>
       <button v-if="canManage" class="btn" type="button" @click="showForm = true; issued = null; recoverId = ''; error = ''">New ISP</button>
     </div>
-    <p v-if="error" class="error-text" role="alert">{{ error }}</p>
+
     <AppDialog v-if="showForm || issued || recoverId" :title="issued ? 'Invitation details' : recoverId ? 'Recover owner invitation' : 'New ISP'" :busy="busy" @close="closeDialog">
     <InvitationDelivery v-if="issued" :issued="issued" @dismiss="closeDialog" />
     <form v-else-if="showForm" class="dialog-form" aria-label="New ISP" @submit.prevent="create">
@@ -178,28 +191,48 @@ onMounted(load)
       </div>
     </form>
     </AppDialog>
+
     <div v-if="canManage" class="tabs" role="tablist" aria-label="Platform administration sections">
       <button id="tab-orgs" class="tab" :class="{ active: tab === 'orgs' }" role="tab" type="button" :aria-selected="tab === 'orgs'" aria-controls="panel-orgs" :tabindex="tab === 'orgs' ? 0 : -1" @click="setTab('orgs')" @keydown.right.prevent="setTab('invitations', true)" @keydown.left.prevent="setTab('invitations', true)">Customers<span v-if="!loading" class="count">{{ total.toLocaleString() }}</span></button>
       <button id="tab-invitations" class="tab" :class="{ active: tab === 'invitations' }" role="tab" type="button" :aria-selected="tab === 'invitations'" aria-controls="panel-invitations" :tabindex="tab === 'invitations' ? 0 : -1" @click="setTab('invitations')" @keydown.right.prevent="setTab('orgs', true)" @keydown.left.prevent="setTab('orgs', true)">Invitations</button>
     </div>
+
     <div v-if="tab === 'orgs'" id="panel-orgs" role="tabpanel" aria-labelledby="tab-orgs" class="panel">
       <div class="toolbar" role="search">
-        <div class="field grow"><label for="t-search">Search</label><input id="t-search" v-model="search" class="input" type="search" maxlength="60" autocomplete="off" placeholder="Name or slug" /></div>
-        <div class="field"><label for="t-status">Status</label>
+        <label class="search">
+          <span class="sr">Search</span>
+          <input id="t-search" v-model="search" class="input" type="search" maxlength="60" autocomplete="off" placeholder="Search name or slug" />
+        </label>
+        <label class="filter">
+          Status
           <select id="t-status" v-model="statusFilter" class="input">
-            <option value="">All</option><option value="active">Active</option><option value="pending_owner">Awaiting owner</option><option value="paused">Paused</option><option value="closed">Closed</option>
+            <option value="">All</option>
+            <option value="active">Active</option>
+            <option value="pending_owner">Awaiting owner</option>
+            <option value="paused">Paused</option>
+            <option value="closed">Closed</option>
           </select>
-        </div>
+        </label>
+        <button v-if="search.trim() || statusFilter" class="btn btn-ghost btn-sm" type="button" @click="clearFilters">Clear</button>
+        <span class="meta">{{ loading ? 'Loading…' : total.toLocaleString() + ' total' }}</span>
       </div>
-      <p class="muted summary" role="status" aria-live="polite">{{ loading ? 'Loading…' : total === 1 ? '1 organisation' : total.toLocaleString() + ' organisations' }}<template v-if="!loading && rows.length < total"> · showing {{ rows.length.toLocaleString() }}</template></p>
+
       <div class="card card-flush">
         <div class="table-wrap">
           <table>
             <thead><tr><th>ISP</th><th>Status</th><th class="num">Staff</th><th>Created</th><th>Actions</th></tr></thead>
             <tbody>
               <tr v-for="t in rows" :key="t.id">
-                <td><div class="cell-primary">{{ t.display_name }}</div><div class="cell-secondary mono">{{ t.slug }}</div></td>
-                <td><span class="badge" :class="t.status === 'active' ? 'badge-success' : 'badge-warning'">{{ t.status === 'pending_owner' || (t.status === 'active' && t.members === 0) ? 'Awaiting owner' : t.status }}</span></td>
+                <td>
+                  <div class="who">
+                    <span class="avatar" aria-hidden="true">{{ initials(t.display_name) }}</span>
+                    <span>
+                      <span class="cell-primary">{{ t.display_name }}</span>
+                      <span class="cell-secondary mono">{{ t.slug }}</span>
+                    </span>
+                  </div>
+                </td>
+                <td><span class="badge" :class="statusClass(t)">{{ statusLabel(t) }}</span></td>
                 <td class="num">{{ t.members }}</td>
                 <td class="muted">{{ formatTime(t.created_at) }}</td>
                 <td class="actions">
@@ -208,7 +241,7 @@ onMounted(load)
               </tr>
             </tbody>
           </table>
-          <p v-if="!loading && rows.length === 0" class="empty">{{ search.trim() || statusFilter ? 'No organisations match.' : 'No ISPs yet.' }} <button v-if="search.trim() || statusFilter" class="btn btn-ghost btn-sm" type="button" @click="clearFilters">Clear filters</button></p>
+          <p v-if="!loading && rows.length === 0" class="empty">{{ search.trim() || statusFilter ? 'No organisations match.' : 'No ISPs yet.' }}</p>
         </div>
         <div v-if="next" class="more"><button class="btn btn-outline" type="button" :disabled="loadingMore || loading" @click="more">{{ loadingMore ? 'Loading…' : 'Load more' }}</button></div>
       </div>
@@ -220,15 +253,25 @@ onMounted(load)
 </template>
 
 <style scoped>
-.toolbar { display:flex; gap:12px; flex-wrap:wrap; align-items:flex-end; margin-bottom:8px; }
-.toolbar .grow { flex:1 1 240px; }
-.summary { margin:0 0 8px; }
+.toolbar { display:flex; gap:10px; flex-wrap:wrap; align-items:center; }
+.search { flex:1 1 220px; min-width:0; }
+.search .input { width:100%; }
+.filter { display:flex; align-items:center; gap:6px; color:var(--muted-foreground); font-size:13px; }
+.filter .input { width:auto; min-width:140px; }
+.meta { margin-left:auto; color:var(--muted-foreground); font-size:13px; }
+.sr { position:absolute; width:1px; height:1px; overflow:hidden; clip:rect(0 0 0 0); }
+.who { display:flex; align-items:center; gap:10px; }
+.avatar {
+  display:grid; place-items:center; width:32px; height:32px; flex:none;
+  border-radius:999px; background:var(--muted); color:var(--foreground);
+  font-size:12px; font-weight:500; letter-spacing:.02em;
+}
 .more { display:flex; justify-content:center; padding:12px; border-top:1px solid var(--border); }
-
-.tabs { display:flex; gap:4px; border-bottom:1px solid var(--border); margin:0 0 6px; overflow-x:auto; overflow-y:hidden; scrollbar-width:none; }
+.tabs { display:flex; gap:4px; border-bottom:1px solid var(--border); margin:0 0 2px; overflow-x:auto; overflow-y:hidden; scrollbar-width:none; }
 .tab { appearance:none; background:none; border:0; border-bottom:2px solid transparent; padding:8px 12px; margin-bottom:-1px; font:inherit; font-weight:500; color:var(--muted-foreground); cursor:pointer; display:inline-flex; gap:8px; align-items:center; white-space:nowrap; }
 .tab:hover { color:var(--foreground); }
 .tab.active { color:var(--foreground); border-bottom-color:var(--foreground); }
 .tab:focus-visible { outline:2px solid var(--ring); outline-offset:-2px; border-radius:var(--radius-sm); }
 .count { font-size:.75rem; padding:1px 8px; border-radius:999px; background:var(--secondary); color:var(--secondary-foreground); }
+@media (max-width:600px) { .meta { margin-left:0; } }
 </style>
