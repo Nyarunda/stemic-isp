@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import Empty from '../components/Empty.vue'
 import AppDialog from '../components/AppDialog.vue'
 import { notify } from '../ui'
 import { computed, onMounted, reactive, ref } from 'vue'
@@ -132,7 +133,7 @@ onMounted(load)
             </tr>
           </tbody>
         </table>
-        <p v-if="members.length === 0" class="empty">No staff yet.</p>
+        <Empty v-if="members.length === 0" text="No staff yet." />
       </div>
     </div>
 

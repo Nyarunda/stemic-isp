@@ -120,7 +120,7 @@ void focusCode()
             v-model="code"
             class="input code"
             inputmode="numeric"
-            autocomplete="one-time-code"
+            autocomplete="one-time-code" autofocus
             pattern="[0-9]{6}"
             maxlength="6"
             placeholder="000000"

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import Empty from '../components/Empty.vue'
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { api, formatTime } from '../api'
 import { can, session } from '../session'
@@ -123,7 +124,7 @@ watch(() => session.me?.active_tenant?.id, () => { data.value = null; void load(
             </tr>
           </tbody>
         </table>
-        <p v-if="!(data?.items.length)" class="empty" role="status">{{ loading ? 'Loading…' : show === 'open' ? 'No open incidents.' : 'No incidents.' }}</p>
+        <Empty v-if="!(data?.items.length)" :loading="loading" :text="show === 'open' ? 'No open incidents.' : 'No incidents.'" />
       </div>
     </div>
 

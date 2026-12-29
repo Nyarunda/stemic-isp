@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import Empty from '../components/Empty.vue'
 import { computed, onMounted, reactive, ref } from 'vue'
 import { ApiError, api, formatDuration, formatKes, formatTime, newKey, parseKes, type Plan } from '../api'
 import { can, session } from '../session'
@@ -240,7 +241,7 @@ onMounted(load)
             </tr>
           </tbody>
         </table>
-        <p v-if="!agents.length" class="empty">No agents yet.</p>
+        <Empty v-if="!agents.length" text="No agents yet." />
       </div>
     </div>
 
@@ -326,7 +327,7 @@ onMounted(load)
               </tr>
             </tbody>
           </table>
-          <p v-if="!batches.length" class="empty">No batches yet.</p>
+          <Empty v-if="!batches.length" text="No batches yet." />
         </div>
       </div>
 

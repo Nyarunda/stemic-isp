@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import Empty from '../components/Empty.vue'
 import { computed, onMounted, reactive, ref } from 'vue'
 import { api, ApiError, formatMinor, formatTime, type Account, type JournalEntry } from '../api'
 import { can } from '../session'
@@ -161,7 +162,7 @@ onMounted(load)
             </tr>
           </tbody>
         </table>
-        <p v-if="entries.length === 0" class="empty">No entries yet.</p>
+        <Empty v-if="entries.length === 0" text="No entries yet." />
       </div>
     </div>
 
@@ -186,7 +187,7 @@ onMounted(load)
             <tr v-for="a in accounts" :key="a.id"><td class="mono">{{ a.code }}</td><td>{{ a.name }}</td><td class="muted">{{ a.kind }}</td></tr>
           </tbody>
         </table>
-        <p v-if="accounts.length === 0" class="empty">No accounts yet.</p>
+        <Empty v-if="accounts.length === 0" text="No accounts yet." />
       </div>
     </div>
   </div>

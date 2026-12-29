@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import Empty from '../components/Empty.vue'
 import { notify } from '../ui'
 import { onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
@@ -93,7 +94,7 @@ onUnmounted(() => { generation++; metadataGeneration++; clearTimeout(timer) })
       </div>
       <div class="table-wrap"><table><thead><tr><th>Ticket</th><th>Status</th><th>Priority</th><th>Deadline</th><th>Category</th><th>Assignee</th><th>Updated</th></tr></thead><tbody>
         <tr v-for="row in rows" :key="row.id"><td><a v-if="embedded" href="#" class="cell-primary" @click.prevent="emit('open', row.id)">#{{ row.number }} · {{ row.subject }}</a><RouterLink v-else :to="'/tickets/' + row.id" class="cell-primary">#{{ row.number }} · {{ row.subject }}</RouterLink><div class="cell-secondary">{{ row.source }}</div></td><td><span class="badge badge-outline">{{ label(row.status) }}</span></td><td><span class="badge" :class="row.priority === 'urgent' ? 'badge-destructive' : row.priority === 'high' ? 'badge-warning' : 'badge-outline'">{{ row.priority }}</span></td><td><span v-if="row.sla_state" class="badge" :class="slaBadge(row.sla_state)">{{ slaText(row.sla_state) }}</span></td><td>{{ categories.find(c => c.id === row.category_id)?.name ?? '—' }}</td><td>{{ name(row.assignee_user_id) }}</td><td>{{ formatTime(row.updated_at) }}</td></tr>
-      </tbody></table><p v-if="!rows.length" class="empty" role="status">{{ loading ? 'Loading tickets…' : 'No matching tickets.' }}</p></div>
+      </tbody></table><Empty v-if="!rows.length" :loading="loading" text="No matching tickets." /></div>
       <div class="card-content actions"><label for="ts-size">Rows per page</label><select id="ts-size" v-model.number="pageSize" class="input"><option :value="25">25</option><option :value="50">50</option><option :value="100">100</option></select><button class="btn btn-outline" type="button" :disabled="loading || offset === 0" @click="page(-1)">Previous</button><span>{{ total ? offset + 1 : 0 }}–{{ Math.min(offset + rows.length, total) }} of {{ total }}</span><button class="btn btn-outline" type="button" :disabled="loading || offset + pageSize >= total" @click="page(1)">Next</button></div>
     </div>
   </div>

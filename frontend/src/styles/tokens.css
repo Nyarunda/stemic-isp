@@ -154,7 +154,7 @@ a { color: inherit; }
 table { width: 100%; border-collapse: collapse; }
 thead tr { background: color-mix(in srgb, var(--muted) 15%, transparent); border-bottom: 1px solid var(--border); }
 th { height: 36px; padding: 0 12px; text-align: left; font-weight: 500; white-space: nowrap; }
-td { padding: 8px 12px; border-bottom: 1px solid var(--border); vertical-align: middle; }
+td { padding: 8px 12px; border-bottom: 1px solid var(--border); vertical-align: middle; font-variant-numeric: tabular-nums; }
 tbody tr:last-child td { border-bottom: 0; }
 tbody tr:hover { background: color-mix(in srgb, var(--muted) 50%, transparent); }
 .cell-primary { font-weight: 500; }

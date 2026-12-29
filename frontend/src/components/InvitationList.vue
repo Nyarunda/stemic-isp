@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import Empty from './Empty.vue'
 import { onMounted, onBeforeUnmount, ref, watch } from 'vue'
 import AppDialog from './AppDialog.vue'
 import RowActions from './RowActions.vue'
@@ -111,7 +112,7 @@ watch(() => props.revision, load)
           </tr>
         </tbody>
       </table>
-      <p v-if="!rows.length" class="empty">No invitations.</p>
+      <Empty v-if="!rows.length" text="No invitations." />
     </div>
   </div>
 </template>
