@@ -4,9 +4,11 @@ import RowActions, { type Action } from '../components/RowActions.vue'
 import AppDialog from '../components/AppDialog.vue'
 import { notify } from '../ui'
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
-import { api, ApiError, formatTime, type TenantPage, type TenantSummary, type IssuedInvitation } from '../api'
+import { api, ApiError, formatTime, type TenantPage, type TenantSummary, type IssuedInvitation, type DirectCredentials } from '../api'
 import InvitationList from '../components/InvitationList.vue'
 import InvitationDelivery from '../components/InvitationDelivery.vue'
+import SignInHandover from '../components/SignInHandover.vue'
+import OwnerSignInFields, { type SignInFields } from '../components/OwnerSignInFields.vue'
 import ListPager from '../components/ListPager.vue'
 import PlatformTenantView from './PlatformTenantView.vue'
 import { canPlatform } from '../session'
@@ -28,6 +30,11 @@ const viewRow = ref<TenantSummary | null>(null)
 const statusRow = ref<{ row: TenantSummary; kind: 'paused' | 'active' | 'closed' } | null>(null)
 const closeConfirm = ref('')
 const issued = ref<IssuedInvitation | null>(null)
+// Owners without email: a username and temporary password handed over instead of an invitation.
+const ownerMode = ref<'invite' | 'direct'>('invite')
+const emptyOwner = (): SignInFields => ({ name: '', username: '', phone: '', email: '', password: '' })
+const owner = reactive<SignInFields>(emptyOwner())
+const handover = ref<DirectCredentials | null>(null)
 const revision = ref(0)
 const busy = ref(false)
 const recoverId = ref('')
@@ -77,7 +84,7 @@ function actions(t: TenantSummary): Action[] {
   const result: Action[] = [{ key: 'view', label: 'View details', icon: 'view', short: 'View' }]
   if (supportViews.value) result.push({ key: 'support', label: 'Support view', icon: 'support', short: 'Support' })
   if (canManage.value) result.push({ key: 'contact', label: 'Edit', icon: 'edit', short: 'Edit' })
-  if (canManage.value && canAttemptRecovery(t)) result.push({ key: 'recover', label: 'Recover owner', icon: 'recover', short: 'Owner' })
+  if (canManage.value && canAttemptRecovery(t)) result.push({ key: 'recover', label: 'Owner access', icon: 'recover', short: 'Owner' })
   if (canManage.value && t.status === 'active') result.push({ key: 'pause', label: 'Pause ISP', icon: 'pause', short: 'Pause' })
   if (canManage.value && t.status === 'paused') result.push({ key: 'reactivate', label: 'Reactivate ISP', icon: 'play', short: 'Resume' })
   if (canManage.value && t.status !== 'closed') result.push({ key: 'close', label: 'Close ISP', destructive: true, icon: 'ban', short: 'Close' })
@@ -96,11 +103,11 @@ function rowAction(t: TenantSummary, key: string) {
     statusRow.value = { row: t, kind: key === 'pause' ? 'paused' : key === 'reactivate' ? 'active' : 'closed' }
   }
   if (key === 'recover' && canManage.value && canAttemptRecovery(t)) {
-    error.value = ''; issued.value = null; showForm.value = false
+    error.value = ''; issued.value = null; showForm.value = false; handover.value = null; ownerMode.value = 'invite'; Object.assign(owner, emptyOwner())
     Object.assign(recovery, { email: '', display_name: '' }); recoverId.value = t.id
   }
 }
-function resetDialogs() { error.value = ''; issued.value = null; showForm.value = false; recoverId.value = ''; contactId.value = ''; viewRow.value = null; statusRow.value = null }
+function resetDialogs() { error.value = ''; issued.value = null; handover.value = null; ownerMode.value = 'invite'; Object.assign(owner, emptyOwner()); showForm.value = false; recoverId.value = ''; contactId.value = ''; viewRow.value = null; statusRow.value = null }
 function closeDialog() { if (busy.value) return; resetDialogs() }
 function query(cursor?: string | null) {
   const params = new URLSearchParams({ limit: String(pageSize.value) })
@@ -139,10 +146,21 @@ watch(search, () => { if (searchTimer) clearTimeout(searchTimer); searchTimer = 
 watch(statusFilter, () => { void load() })
 onBeforeUnmount(() => { if (searchTimer) clearTimeout(searchTimer); generation++ })
 
+const ownerBody = () => ({ owner_username: owner.username, owner_name: owner.name, owner_phone: owner.phone, owner_email: owner.email, temporary_password: owner.password })
 async function create() {
   error.value = ''
   busy.value = true
   try {
+    if (ownerMode.value === 'direct') {
+      handover.value = await api<DirectCredentials>('POST', '/platform/tenants/direct', { slug: form.slug, display_name: form.display_name, contact_phone: form.contact_phone, ...ownerBody() })
+      Object.assign(form, { slug: '', display_name: '', owner_email: '', owner_name: '', contact_phone: '' })
+      Object.assign(owner, emptyOwner())
+      showForm.value = false
+      notify('success', 'created')
+      revision.value++
+      await load()
+      return
+    }
     issued.value = await api<IssuedInvitation>('POST', '/platform/tenant-invitations', { ...form })
     Object.assign(form, { slug: '', display_name: '', owner_email: '', owner_name: '', contact_phone: '' })
     showForm.value = false
@@ -206,6 +224,15 @@ async function recover() {
   busy.value = true
   error.value = ''
   try {
+    if (ownerMode.value === 'direct') {
+      handover.value = await api<DirectCredentials>('POST', '/platform/tenants/' + recoverId.value + '/owner-sign-in', ownerBody())
+      recoverId.value = ''
+      Object.assign(owner, emptyOwner())
+      notify('success', 'created')
+      revision.value++
+      await load()
+      return
+    }
     issued.value = await api<IssuedInvitation>('POST', '/platform/tenants/' + recoverId.value + '/owner-invitation', { ...recovery })
     recoverId.value = ''
     notify('success','invited')
@@ -229,21 +256,29 @@ onMounted(load)
         <h1>ISP Customers</h1>
         <p class="description">Platform administration. Every action here is audited as Stemic support.</p>
       </div>
-      <button v-if="canManage" class="btn" type="button" @click="showForm = true; issued = null; recoverId = ''; error = ''">New ISP</button>
+      <button v-if="canManage" class="btn" type="button" @click="showForm = true; issued = null; handover = null; ownerMode = 'invite'; recoverId = ''; error = ''">New ISP</button>
     </div>
 
-    <AppDialog v-if="showForm || issued || recoverId || contactId || viewRow || statusRow" :title="issued ? 'Invitation details' : recoverId ? 'Recover owner invitation' : contactId ? 'Edit ISP' : viewRow ? viewRow.display_name : statusRow ? statusText.title : 'New ISP'" :busy="busy" @close="closeDialog">
-    <InvitationDelivery v-if="issued" :issued="issued" @dismiss="closeDialog" />
+    <AppDialog v-if="showForm || issued || handover || recoverId || contactId || viewRow || statusRow" :title="handover ? 'Sign-in details' : issued ? 'Invitation details' : recoverId ? 'Owner access' : contactId ? 'Edit ISP' : viewRow ? viewRow.display_name : statusRow ? statusText.title : 'New ISP'" :busy="busy" @close="closeDialog">
+    <SignInHandover v-if="handover" :username="handover.username" :password="handover.temporary_password" :expires="handover.temporary_password_expires_at" @dismiss="closeDialog" />
+    <InvitationDelivery v-else-if="issued" :issued="issued" @dismiss="closeDialog" />
     <form v-else-if="showForm" class="dialog-form" aria-label="New ISP" @submit.prevent="create">
       <p v-if="error" class="error-text" role="alert">{{ error }}</p>
-      <p class="muted hint">Creates the organisation and invites its first owner. Access begins only after the recipient accepts.</p>
+      <div class="seg" role="radiogroup" aria-label="How the owner gets access">
+        <button type="button" role="radio" class="pill" :class="{ active: ownerMode === 'invite' }" :aria-checked="ownerMode === 'invite'" @click="ownerMode = 'invite'">Invite by email</button>
+        <button type="button" role="radio" class="pill" :class="{ active: ownerMode === 'direct' }" :aria-checked="ownerMode === 'direct'" @click="ownerMode = 'direct'">Give a username and password</button>
+      </div>
+      <p class="muted hint">{{ ownerMode === 'invite' ? 'Creates the organisation and invites its first owner. Access begins only after the recipient accepts.' : 'Creates the organisation and gives its first owner a username and temporary password to change at first sign-in. No email needed.' }}</p>
       <div class="field"><label for="dn">ISP name</label><input id="dn" v-model="form.display_name" class="input" required /></div>
       <div class="field"><label for="sl">Slug</label><input id="sl" v-model="form.slug" class="input mono" placeholder="oxywifi" autocapitalize="none" required /></div>
-      <div class="field"><label for="on">Owner name</label><input id="on" v-model="form.owner_name" class="input" required /></div>
-      <div class="field"><label for="oe">Owner email</label><input id="oe" v-model="form.owner_email" class="input" type="email" required /></div>
-      <div class="field"><label for="cp">Mobile number (optional)</label><input id="cp" v-model="form.contact_phone" class="input mono" type="tel" inputmode="tel" placeholder="0712 345 678" autocomplete="off" /></div>
+      <template v-if="ownerMode === 'invite'">
+        <div class="field"><label for="on">Owner name</label><input id="on" v-model="form.owner_name" class="input" required /></div>
+        <div class="field"><label for="oe">Owner email</label><input id="oe" v-model="form.owner_email" class="input" type="email" required /></div>
+      </template>
+      <div class="field"><label for="cp">ISP mobile number (optional)</label><input id="cp" v-model="form.contact_phone" class="input mono" type="tel" inputmode="tel" placeholder="0712 345 678" autocomplete="off" /></div>
+      <OwnerSignInFields v-if="ownerMode === 'direct'" v-model="owner" id-prefix="no" name-label="Owner name" />
       <div class="dialog-actions">
-        <button class="btn" type="submit" :disabled="busy">{{ busy ? 'Creating…' : 'Create and invite owner' }}</button>
+        <button class="btn" type="submit" :disabled="busy">{{ busy ? 'Creating…' : ownerMode === 'invite' ? 'Create and invite owner' : 'Create and give sign-in' }}</button>
         <button class="btn btn-outline" type="button" :disabled="busy" @click="closeDialog">Cancel</button>
       </div>
     </form>
@@ -282,12 +317,19 @@ onMounted(load)
       </div>
     </form>
     <form v-else-if="recoverId" class="dialog-form" aria-label="Recover owner" @submit.prevent="recover">
-      <p class="muted hint">Recover owner for {{ tenantNames[recoverId] }}. Revoke any previous pending owner invitation first, or use Resend to keep its recipient.</p>
+      <div class="seg" role="radiogroup" aria-label="How the owner gets access">
+        <button type="button" role="radio" class="pill" :class="{ active: ownerMode === 'invite' }" :aria-checked="ownerMode === 'invite'" @click="ownerMode = 'invite'">Invite by email</button>
+        <button type="button" role="radio" class="pill" :class="{ active: ownerMode === 'direct' }" :aria-checked="ownerMode === 'direct'" @click="ownerMode = 'direct'">Give a username and password</button>
+      </div>
+      <p class="muted hint">{{ ownerMode === 'invite' ? 'Recover owner for ' + tenantNames[recoverId] + '. Revoke any previous pending owner invitation first, or use Resend to keep its recipient.' : 'Give ' + tenantNames[recoverId] + ' an owner a username and temporary password. Any open owner invitation is cancelled. Works only while the ISP has no active owner.' }}</p>
       <p v-if="error" class="error-text" role="alert">{{ error }}</p>
-      <div class="field"><label for="recover-name">Owner name</label><input id="recover-name" v-model="recovery.display_name" class="input" required /></div>
-      <div class="field"><label for="recover-email">Owner email</label><input id="recover-email" v-model="recovery.email" class="input" type="email" required /></div>
+      <template v-if="ownerMode === 'invite'">
+        <div class="field"><label for="recover-name">Owner name</label><input id="recover-name" v-model="recovery.display_name" class="input" required /></div>
+        <div class="field"><label for="recover-email">Owner email</label><input id="recover-email" v-model="recovery.email" class="input" type="email" required /></div>
+      </template>
+      <OwnerSignInFields v-else v-model="owner" id-prefix="ro" name-label="Owner name" />
       <div class="dialog-actions">
-        <button class="btn" type="submit" :disabled="busy">{{ busy ? 'Sending…' : 'Send replacement invitation' }}</button>
+        <button class="btn" type="submit" :disabled="busy">{{ busy ? 'Working…' : ownerMode === 'invite' ? 'Send replacement invitation' : 'Give sign-in' }}</button>
         <button class="btn btn-outline" type="button" :disabled="busy" @click="closeDialog">Cancel</button>
       </div>
     </form>
@@ -361,6 +403,9 @@ onMounted(load)
 </template>
 
 <style scoped>
+.seg { display:flex; flex-wrap:wrap; gap:6px; grid-column:1 / -1; }
+.pill { appearance:none; background:none; border:1px solid var(--border); border-radius:999px; padding:4px 12px; font:inherit; font-size:13px; color:var(--muted-foreground); cursor:pointer; }
+.pill.active { background:var(--foreground); border-color:var(--foreground); color:var(--background); }
 .toolbar { display:flex; gap:10px; flex-wrap:wrap; align-items:center; }
 .search { flex:1 1 220px; min-width:0; }
 .search .input { width:100%; }
