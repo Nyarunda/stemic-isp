@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import { api, formatKes, formatTime, type AuditRow, type DashboardSummary, type Member } from '../api'
-import { can, session } from '../session'
+import { can, canPlatform, session } from '../session'
+import PlatformOverviewView from './PlatformOverviewView.vue'
 
 interface Org { id: string; slug: string; display_name: string; status: string; created_at: string; members: number }
 
@@ -10,6 +11,9 @@ const members = ref<Member[]>([])
 const audit = ref<AuditRow[]>([])
 const error = ref('')
 const summary = ref<DashboardSummary>({})
+
+// One dashboard address: platform staff with no ISP chosen see the platform summary here.
+const platformMode = computed(() => !session.me?.active_tenant && canPlatform('platform.tenants.read'))
 
 const maxDay = computed(() => Math.max(1, ...(summary.value.payments?.days.map((d) => d.amount_minor) ?? [0])))
 const dayLabel = (iso: string) => new Date(iso + 'T00:00:00').toLocaleDateString('en-KE', { weekday: 'short' })
@@ -34,7 +38,8 @@ onMounted(async () => {
 </script>
 
 <template>
-  <div class="page">
+  <PlatformOverviewView v-if="platformMode" />
+  <div v-else class="page">
     <div class="page-head">
       <div>
         <h1>{{ org?.display_name ?? 'Dashboard' }}</h1>
