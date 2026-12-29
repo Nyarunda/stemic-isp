@@ -23,7 +23,7 @@ sqlx prepared statements need PgBouncer ≥ 1.21 and `max_prepared_statements`, 
 | Piece | Pilot size |
 |-------|------------|
 | API | 256–512 MB limit | Rust binary is small; headroom for spikes |
-| Postgres | 1 GB `shared_buffers` on a 2 GB box, or 25% of RAM on a 4 GB box | Do not starve the OS |
+| Postgres | About 25% of RAM for `shared_buffers`: roughly 512 MB on a 2 GB box, 1 GB on a 4 GB box | The first draft said 1 GB on a 2 GB box, which is half the RAM and leaves too little for the OS and FreeRADIUS |
 | FreeRADIUS | 128 MB is enough for the pilot | |
 | Whole server | 2 GB minimum, 4 GB comfortable | 2 GB works if nothing else is chatty |
 

@@ -74,5 +74,5 @@ Requires MFA, `role_key == owner`, and exactly one active membership. Sound for 
 
 - `mpesa_receipts::ingest` body (only the callback call site).
 - Expiry job that books breakage.
-- Portal `mock_pay` production guard (called out in the old audit; confirm `PORTAL_MOCK_PAYMENTS` cannot be on in production).
+- Portal `mock_pay` production guard. Checked afterwards: `config.rs` (`mock_payments_allowed`) refuses to start with `PORTAL_MOCK_PAYMENTS=true` unless cookies are non-secure AND the server binds to loopback, and `mock_pay` also checks the flag. So it cannot be on in a normal production setup.
 - RADIUS `decide_service` FUP arithmetic.

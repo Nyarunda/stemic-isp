@@ -12,7 +12,7 @@ Source: `frontend/src/` on main at the branch point.
 
 **Gaps**
 - Sidebar links are in the tab order with no skip link. A keyboard user tabs through every visible item before the page.
-- Collapsed sidebar (if the collapse branch is merged) hides labels but keeps the control; confirm `title` is announced. Prefer `aria-label` on the link.
+- Collapsed sidebar: now merged (#184). Link text stays in the page for screen readers (hidden visually only) and the two-letter marks are `aria-hidden`; the toggle has a fixed label with `aria-expanded`. Still worth a manual check with a screen reader.
 - No visible focus style was confirmed on the sidebar `RouterLink` beyond the browser default.
 - Modals: confirm focus is trapped and returned. Not verified in every dialog.
 

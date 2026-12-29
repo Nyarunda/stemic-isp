@@ -23,7 +23,7 @@ This note does not decide that. Check the current ODPC guidance before go-live.
 | Hotspot phone on an order | portal orders | The pass |
 | RADIUS user name, session counters, NAS id | `radius_sessions`, `hotspot_sessions` | Access and FUP |
 | Voucher: hash of the code, last 4 characters | `vouchers` | Redeem without storing the code |
-| Device: not a raw MAC in the domain-types design (HMAC only) | confirm what the live schema stores | Device limit |
+| Device: a keyed one-way code of the device address, never the address (checked in `routes/radius.rs` `device_key`) | `hotspot_sessions`, `hotspot_access_grants`, `blocked_devices` | Device limit and blocking |
 | Audit: actor, action, ip, no secrets | `audit` | Accountability |
 
 Staff data (email, password hash, MFA secret) is separate and more sensitive. MFA secrets are encrypted and not readable by the app role.
@@ -51,7 +51,9 @@ A customer may ask for erasure. Money records usually cannot be deleted. A worka
 - Keep voucher hashes (they are not the code) until the retention above, then delete.
 - Do not promise full deletion of financial records.
 
-**Decision needed from you:** after how many days a closed customer may be masked, and whether hotspot-only buyers (no account) are in scope. Until you decide, do not build an erasure endpoint.
+**Decision needed from you:** after how many days a closed customer may be masked automatically, and whether hotspot-only buyers (no account) are in scope.
+
+What already exists (checked in the code): `POST /customers/{id}/erase`, a staff action on a **closed** customer. It replaces the name, clears phone, email, site and notes, and sets `erased_at`; the account number and financial links stay. It cannot be undone and is not automatic. What it does **not** reach: phone numbers in hotspot orders and passes, SMS notice rows (bodies are blanked after 90 days, the phone stays), RADIUS and hotspot session rows, and the receipt tables. Those need a decision before anyone is told that all personal data is erased.
 
 ## Pilot hygiene
 
