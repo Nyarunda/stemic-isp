@@ -30,3 +30,7 @@ Status: built and tested in the sandbox. Not yet run against a real router.
 ## Not built
 - Per-pass extra devices, SMS campaigns, SMS credits and sender names, and pausing sales when a site is
   offline (compared with other WiFi billing services; see the backlog).
+
+## Devices per pass
+
+The ISP picks 1 to 5 devices per pass on the hotspot portal settings page (default 1). The first login starts the clock; each further device (until the limit) is added to the same pass and shares its end time, so a second device never gets extra time. A device is stored only as a one-way code, as before. The limit applies to vouchers and portal-bought passes alike, and lowering it never removes devices already added.

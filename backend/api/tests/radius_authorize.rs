@@ -708,3 +708,58 @@ async fn staff_see_who_is_online_end_sessions_and_block_a_device() {
     let online = call(&app, Method::GET, "/api/online", &other.viewer, Value::Null).await;
     assert_eq!(online.body["items"].as_array().unwrap().len(), 0);
 }
+
+#[tokio::test]
+async fn a_pass_can_be_used_on_as_many_devices_as_the_isp_allows_sharing_one_end_time() {
+    let Some(app) = common::setup().await else {
+        return;
+    };
+    let (isp, slug, plan, agent) = setup_isp(&app).await;
+    let nas = nas_for(&app, &isp.owner, isp.tenant).await;
+    let code = redeemed_code(&app, &isp, &slug, plan, agent).await;
+    let settings = |devices: i64| {
+        json!({"display_name": "Oxy", "theme": "clean", "accent_color": "#0f766e",
+            "care_phone": "", "notice": "", "enabled": true, "devices_per_pass": devices})
+    };
+    for bad in [0, 6] {
+        let r = call(
+            &app,
+            Method::PUT,
+            "/api/portal-settings",
+            &isp.admin,
+            settings(bad),
+        )
+        .await;
+        assert_eq!(r.status, StatusCode::BAD_REQUEST, "{:?}", r.body);
+    }
+    let saved = call(
+        &app,
+        Method::PUT,
+        "/api/portal-settings",
+        &isp.admin,
+        settings(2),
+    )
+    .await;
+    assert_eq!(saved.status, StatusCode::OK, "{:?}", saved.body);
+    assert_eq!(saved.body["devices_per_pass"], 2);
+
+    let phone = "AA:BB:CC:00:11:22";
+    let laptop = "AA:BB:CC:00:11:33";
+    let third = "AA:BB:CC:00:11:44";
+    let (s, body) = ask(&app, Some(RADIUS_TOKEN), login(&nas, &code, phone)).await;
+    assert_eq!(s, StatusCode::OK, "{body:?}");
+    let first = body["reply:Session-Timeout"]["value"][0].as_i64().unwrap();
+    // The second device joins and shares the same end time (no more than what is left).
+    let (s, body) = ask(&app, Some(RADIUS_TOKEN), login(&nas, &code, laptop)).await;
+    assert_eq!(s, StatusCode::OK, "{body:?}");
+    assert!(body["reply:Session-Timeout"]["value"][0].as_i64().unwrap() <= first);
+    assert_eq!(grants(&app, isp.tenant).await, 2);
+    // A third is refused, and both known devices still log in.
+    let (s, _) = ask(&app, Some(RADIUS_TOKEN), login(&nas, &code, third)).await;
+    assert_eq!(s, StatusCode::UNAUTHORIZED);
+    for mac in [phone, laptop] {
+        let (s, _) = ask(&app, Some(RADIUS_TOKEN), login(&nas, &code, mac)).await;
+        assert_eq!(s, StatusCode::OK);
+    }
+    assert_eq!(grants(&app, isp.tenant).await, 2);
+}
