@@ -38,6 +38,7 @@ const router = createRouter({
         { path: 'network/incidents', component: () => import('./views/NetworkIncidentsView.vue'), meta: { permission: 'routers.read' } },
         { path: 'routers', component: () => import('./views/RoutersView.vue'), meta: { permission: 'routers.read' } },
         { path: 'users', component: () => import('./views/UsersView.vue'), meta: { permission: 'users.read' } },
+        { path: 'expenses', component: () => import('./views/ExpensesView.vue'), meta: { permission: 'journal.read' } },
         { path: 'journal', component: () => import('./views/JournalView.vue'), meta: { permission: 'journal.read' } },
         { path: 'audit', component: () => import('./views/AuditView.vue'), meta: { permission: 'audit.read' } },
         { path: 'secrets', component: () => import('./views/SecretsView.vue'), meta: { permission: 'secrets.manage' } },

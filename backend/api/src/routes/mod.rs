@@ -5,6 +5,7 @@ pub mod customer_import;
 pub mod customers;
 pub mod dashboard;
 pub mod direct_members;
+pub mod expenses;
 pub mod health;
 pub mod hosts;
 pub mod invitations;

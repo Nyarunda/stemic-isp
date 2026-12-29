@@ -93,7 +93,7 @@ onMounted(async () => {
       <RouterLink v-if="summary.payments" to="/mpesa" class="card kpi link" aria-label="Payments this month">
         <div class="card-header"><span class="description">This month</span></div>
         <div class="card-content kpi-value money">{{ formatKes(summary.payments.month_minor) }}</div>
-        <div class="card-content muted small">Received since the 1st</div>
+        <div class="card-content muted small">Received since the 1st<template v-if="summary.payments.expenses_month_minor !== null"> · {{ formatKes(summary.payments.expenses_month_minor) }} spent · {{ formatKes(summary.payments.month_minor - summary.payments.expenses_month_minor) }} left</template></div>
       </RouterLink>
       <RouterLink v-if="summary.customers" to="/customers?status=no_pass" class="card kpi link" aria-label="Customers with no active pass">
         <div class="card-header"><span class="description">No active pass</span></div>

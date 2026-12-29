@@ -38,11 +38,11 @@ use axum::routing::{get, patch, post, put};
 use axum::{middleware as axum_middleware, Extension, Router};
 
 use crate::routes::{
-    auth as auth_routes, billing, billing_settings, customers, direct_members, health, invitations,
-    journal as journal_routes, mpesa, mpesa_callbacks, mpesa_receipts as mpesa_receipt_routes,
-    phone, plans, platform, platform_staff, platform_support, portal, refunds, reports, reversal,
-    routers, settlement, sms as sms_routes, sms_campaigns, subscriptions, support_portal, tenant,
-    voucher_voids, vouchers, wireguard,
+    auth as auth_routes, billing, billing_settings, customers, direct_members, expenses, health,
+    invitations, journal as journal_routes, mpesa, mpesa_callbacks,
+    mpesa_receipts as mpesa_receipt_routes, phone, plans, platform, platform_staff,
+    platform_support, portal, refunds, reports, reversal, routers, settlement, sms as sms_routes,
+    sms_campaigns, subscriptions, support_portal, tenant, voucher_voids, vouchers, wireguard,
 };
 use crate::state::AppState;
 
@@ -184,6 +184,8 @@ pub fn app(state: AppState) -> Router {
             "/journal/entries",
             get(journal_routes::list_entries).post(journal_routes::post_entry),
         )
+        .route("/expenses", get(expenses::list).post(expenses::create))
+        .route("/expenses/{id}/void", post(expenses::void))
         .route(
             "/journal/entries/{entry_id}/reverse",
             post(journal_routes::reverse_entry),
