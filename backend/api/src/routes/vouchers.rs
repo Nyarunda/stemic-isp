@@ -162,6 +162,80 @@ pub async fn list_agents(
     Ok(Json(rows))
 }
 
+#[derive(Serialize, sqlx::FromRow)]
+pub struct StatementLine {
+    pub id: Uuid,
+    /// topup, batch, commission or void_refund.
+    pub kind: String,
+    pub amount_minor: i64,
+    /// The balance after this line.
+    pub balance_minor: i64,
+    pub created_at: time::OffsetDateTime,
+}
+
+#[derive(Serialize)]
+pub struct AgentStatement {
+    pub agent_id: Uuid,
+    pub name: String,
+    pub float_minor: i64,
+    pub topups_minor: i64,
+    pub batches_minor: i64,
+    pub commission_minor: i64,
+    pub refunds_minor: i64,
+    pub lines: Vec<StatementLine>,
+}
+
+/// An agent's whole float history, newest first, with the running balance on each line and totals by kind.
+pub async fn agent_statement(
+    State(state): State<AppState>,
+    ctx: AuthContext,
+    Path(agent_id): Path<Uuid>,
+) -> ApiResult<Json<AgentStatement>> {
+    let tenant = ctx.require_tenant(Permission::VouchersRead)?;
+    let mut tx = db::begin_scoped(&state.pool, &ctx.tenant_scope(tenant)).await?;
+    let name: Option<String> =
+        sqlx::query_scalar("SELECT name FROM isp.agents WHERE tenant_id = $1 AND id = $2")
+            .bind(tenant.tenant_id)
+            .bind(agent_id)
+            .fetch_optional(&mut *tx)
+            .await?;
+    let name = name.ok_or(ApiError::NotFound)?;
+    let totals: (i64, i64, i64, i64, i64) = sqlx::query_as(
+        "SELECT coalesce(sum(amount_minor), 0)::bigint, \
+                coalesce(sum(amount_minor) FILTER (WHERE kind = 'topup'), 0)::bigint, \
+                coalesce(-sum(amount_minor) FILTER (WHERE kind = 'batch'), 0)::bigint, \
+                coalesce(sum(amount_minor) FILTER (WHERE kind = 'commission'), 0)::bigint, \
+                coalesce(sum(amount_minor) FILTER (WHERE kind = 'void_refund'), 0)::bigint \
+           FROM isp.agent_float_entries WHERE tenant_id = $1 AND agent_id = $2",
+    )
+    .bind(tenant.tenant_id)
+    .bind(agent_id)
+    .fetch_one(&mut *tx)
+    .await?;
+    let lines = sqlx::query_as::<_, StatementLine>(
+        "SELECT id, kind, amount_minor, balance_minor, created_at FROM ( \
+            SELECT f.id, f.kind, f.amount_minor, f.created_at, \
+                   sum(f.amount_minor) OVER (ORDER BY f.created_at, f.id)::bigint AS balance_minor \
+              FROM isp.agent_float_entries f WHERE f.tenant_id = $1 AND f.agent_id = $2) h \
+          ORDER BY created_at DESC, id DESC LIMIT 300",
+    )
+    .bind(tenant.tenant_id)
+    .bind(agent_id)
+    .fetch_all(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(Json(AgentStatement {
+        agent_id,
+        name,
+        float_minor: totals.0,
+        topups_minor: totals.1,
+        batches_minor: totals.2,
+        commission_minor: totals.3,
+        refunds_minor: totals.4,
+        lines,
+    }))
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct NewAgent {

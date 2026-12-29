@@ -26,7 +26,22 @@ const issued = ref<Issued | null>(null)
 const voids = ref<Void[]>([])
 const voidBatch = ref<Batch | null>(null)
 // Which form window is open: add agent, top up the float, or make a voucher batch.
-const dialog = ref<'agent' | 'topup' | 'batch' | null>(null)
+const dialog = ref<'agent' | 'topup' | 'batch' | 'statement' | null>(null)
+type StatementLine = { id: string; kind: 'topup' | 'batch' | 'commission' | 'void_refund'; amount_minor: number; balance_minor: number; created_at: string }
+type Statement = { name: string; float_minor: number; topups_minor: number; batches_minor: number; commission_minor: number; refunds_minor: number; lines: StatementLine[] }
+const statement = ref<Statement | null>(null)
+const kindLabel: Record<StatementLine['kind'], string> = { topup: 'Top-up', batch: 'Voucher batch', commission: 'Commission', void_refund: 'Void refund' }
+async function openStatement() {
+  if (!current.value) return
+  error.value = ''
+  statement.value = null
+  dialog.value = 'statement'
+  try {
+    statement.value = await api<Statement>('GET', `/agents/${current.value.id}/statement`)
+  } catch (e) {
+    error.value = e instanceof ApiError ? e.message : String(e)
+  }
+}
 function openDialog(which: 'agent' | 'topup' | 'batch') { error.value = ''; notice.value = ''; dialog.value = which }
 function closeDialogs() { if (busy.value) return; dialog.value = null; voidBatch.value = null; issued.value = null; error.value = '' }
 const busy = ref(false)
@@ -262,12 +277,44 @@ onMounted(load)
       <div class="card">
         <div class="card-header">
           <div><h2>{{ current.name }}</h2><p class="description">Float {{ formatKes(current.float_minor) }}</p></div>
-          <div v-if="canManage" class="actions">
+          <div class="actions">
+            <button class="btn btn-outline" type="button" :disabled="busy" @click="openStatement">Statement</button>
+            <template v-if="canManage">
             <button class="btn btn-outline" type="button" :disabled="busy" @click="openDialog('topup')">Top up float</button>
             <button class="btn" type="button" :disabled="busy" @click="openDialog('batch')">New voucher batch</button>
+            </template>
           </div>
         </div>
       </div>
+
+      <AppDialog v-if="dialog === 'statement' && current" wide :title="'Statement · ' + current.name" @close="closeDialogs">
+        <div class="stack">
+          <p v-if="error" class="error-text" role="alert">{{ error }}</p>
+          <p v-else-if="!statement" class="muted">Loading…</p>
+          <template v-if="statement">
+            <p class="description">
+              Float now <strong>{{ formatKes(statement.float_minor) }}</strong>.
+              Topped up {{ formatKes(statement.topups_minor) }}, bought batches {{ formatKes(statement.batches_minor) }},
+              earned commission {{ formatKes(statement.commission_minor) }}<template v-if="statement.refunds_minor">, refunded {{ formatKes(statement.refunds_minor) }}</template>.
+            </p>
+            <div class="table-wrap">
+              <table>
+                <thead><tr><th>When</th><th>What</th><th class="num">Amount</th><th class="num">Float after</th></tr></thead>
+                <tbody>
+                  <tr v-for="l in statement.lines" :key="l.id">
+                    <td>{{ formatTime(l.created_at) }}</td>
+                    <td>{{ kindLabel[l.kind] ?? l.kind }}</td>
+                    <td class="num">{{ l.amount_minor < 0 ? '−' : '+' }}{{ formatKes(Math.abs(l.amount_minor)) }}</td>
+                    <td class="num">{{ formatKes(l.balance_minor) }}</td>
+                  </tr>
+                </tbody>
+              </table>
+              <Empty v-if="!statement.lines.length" text="Nothing yet." />
+            </div>
+          </template>
+          <div class="dialog-actions"><button class="btn btn-outline" type="button" @click="closeDialogs">Close</button></div>
+        </div>
+      </AppDialog>
 
       <AppDialog v-if="dialog === 'topup' && current" :title="'Top up float · ' + current.name" :busy="busy" @close="closeDialogs">
         <form class="dialog-form" aria-label="Top up float" @submit.prevent="topUp">
