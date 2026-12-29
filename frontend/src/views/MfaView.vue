@@ -3,13 +3,13 @@ import { computed, nextTick, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { api, ApiError, type Me } from '../api'
 import { logout, nextStep, session } from '../session'
+import { notify } from '../ui'
 
 const router = useRouter()
 const route = useRoute()
 const me = computed(() => session.me)
 const setup = ref<{ secret: string; otpauth_uri: string } | null>(null)
 const code = ref('')
-const error = ref('')
 const busy = ref(false)
 const copied = ref(false)
 const codeInput = ref<HTMLInputElement | null>(null)
@@ -27,12 +27,11 @@ async function focusCode() {
 }
 
 async function startSetup() {
-  error.value = ''
   try {
     setup.value = await api('POST', '/auth/mfa/setup', {})
     await focusCode()
-  } catch (e) {
-    error.value = e instanceof ApiError ? e.message : 'Could not start setup.'
+  } catch {
+    notify('error', 'mfaSetupFailed')
   }
 }
 
@@ -41,14 +40,14 @@ async function copySecret() {
   try {
     await navigator.clipboard.writeText(setup.value.secret)
     copied.value = true
+    notify('success', 'copied')
     window.setTimeout(() => { copied.value = false }, 1500)
   } catch {
-    error.value = 'Could not copy. Select the key and copy it yourself.'
+    notify('error', 'copyFailed')
   }
 }
 
 async function submit() {
-  error.value = ''
   busy.value = true
   try {
     const path = settingUp.value ? '/auth/mfa/enable' : '/auth/mfa/verify'
@@ -57,11 +56,14 @@ async function submit() {
     const step = nextStep(session.me)
     await router.push(route.query.next === '/invite' && step !== '/mfa' ? '/invite' : (step ?? '/dashboard'))
   } catch (e) {
-    error.value = e instanceof ApiError ? e.message : 'Could not verify the code.'
     if (e instanceof ApiError && e.status === 401 && e.code === 'unauthenticated') {
       await logout()
       await router.push('/login')
+      return
     }
+    notify('error', e instanceof ApiError && e.status < 500 ? 'mfaInvalid' : 'failed')
+    code.value = ''
+    await focusCode()
   } finally {
     busy.value = false
   }
@@ -126,7 +128,6 @@ void focusCode()
             required
           />
         </div>
-        <p v-if="error" class="error-text" role="alert">{{ error }}</p>
         <div class="actions">
           <button v-if="!settingUp || setup" class="btn" type="submit" :disabled="busy || digits.length !== 6">
             {{ busy ? 'Checking…' : 'Verify' }}
