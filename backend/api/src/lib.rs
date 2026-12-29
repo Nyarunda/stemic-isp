@@ -303,6 +303,7 @@ pub fn app(state: AppState) -> Router {
             "/customers/{id}",
             get(customers::get).patch(customers::update),
         )
+        .route("/customers/{id}/messages", get(customers::recent_messages))
         .route("/customers/{id}/suspend", post(customers::suspend))
         .route("/customers/{id}/reactivate", post(customers::reactivate))
         .route("/customers/{id}/close", post(customers::close))

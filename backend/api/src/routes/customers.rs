@@ -171,6 +171,48 @@ pub async fn get(
     Ok(Json(row))
 }
 
+/// One text message sent to a customer, without its text or number: only what happened to it.
+#[derive(Serialize, sqlx::FromRow)]
+pub struct MessageLine {
+    pub id: Uuid,
+    pub kind: String,
+    pub state: String,
+    #[serde(with = "time::serde::rfc3339")]
+    pub created_at: OffsetDateTime,
+}
+
+/// The last three text messages sent to this customer's number, newest first.
+pub async fn recent_messages(
+    State(state): State<AppState>,
+    ctx: AuthContext,
+    Path(id): Path<Uuid>,
+) -> ApiResult<Json<Vec<MessageLine>>> {
+    let tenant = ctx.require_tenant(Permission::CustomersRead)?;
+    let mut tx = db::begin_scoped(&state.pool, &ctx.tenant_scope(tenant)).await?;
+    let found: Option<Option<String>> =
+        sqlx::query_scalar("SELECT phone FROM isp.customers WHERE tenant_id = $1 AND id = $2")
+            .bind(tenant.tenant_id)
+            .bind(id)
+            .fetch_optional(&mut *tx)
+            .await?;
+    let phone = found.ok_or(ApiError::NotFound)?;
+    let rows = match phone {
+        Some(phone) => {
+            sqlx::query_as::<_, MessageLine>(
+                "SELECT id, kind, state, created_at FROM isp.sms_notices \
+                  WHERE tenant_id = $1 AND phone = $2 ORDER BY created_at DESC, id DESC LIMIT 3",
+            )
+            .bind(tenant.tenant_id)
+            .bind(phone)
+            .fetch_all(&mut *tx)
+            .await?
+        }
+        None => Vec::new(),
+    };
+    tx.commit().await?;
+    Ok(Json(rows))
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Details {
