@@ -13,7 +13,8 @@ No code was changed.
 | C4 | Replay a portal order pay with the same idempotency key and a different amount | 409; no second credit | Fingerprint mismatch |
 | C5 | Hit mock-pay when `PORTAL_MOCK_PAYMENTS` is false | Refused | Flag off |
 | C6 | Connect with a voucher after the 24 h unused window | Rejected by authorize | TooLateToStart |
-| C7 | Two devices, one code, device limit 1 | Second refused | Authorize on second MAC |
+| C7 | Two devices, one code, devices per pass 1 (the default) | Second refused | Authorize on second MAC |
+| C8 | Devices per pass 2: a third device; and a second device after the pass time is used up | Third refused; second refused (time used up); a known device still resumes; end time never moves | `a_pass_can_be_used_on_as_many_devices...` covers the first half; add the expired case |
 
 ## Hostile agent
 
