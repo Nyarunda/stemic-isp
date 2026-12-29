@@ -3,6 +3,7 @@ import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import { ApiError, api, formatKes, formatTime, type Customer } from '../api'
 import { can, session } from '../session'
 import CustomerBillingDialog from '../components/CustomerBillingDialog.vue'
+import AppDialog from '../components/AppDialog.vue'
 
 // Customer billing opens in a window over the receipt.
 const billingFor = ref<{ id: string; name: string } | null>(null)
@@ -281,7 +282,7 @@ onBeforeUnmount(() => clearTimeout(searchTimer))
       </div>
     </div>
     <p v-if="notice" class="notice" role="status">{{ notice }}</p>
-    <p v-if="error" class="error-text" role="alert">{{ error }}</p>
+    <p v-if="error && !selectedReceipt" class="error-text" role="alert">{{ error }}</p>
 
     <div class="card">
       <div class="card-header">
@@ -400,15 +401,14 @@ onBeforeUnmount(() => clearTimeout(searchTimer))
       </div>
     </div>
 
-    <div v-if="selectedReceipt" class="card" data-testid="receipt-detail">
-      <div class="card-header">
-        <h2>Receipt {{ selectedReceipt.trans_id }}</h2>
-        <p class="description">
-          {{ formatKes(selectedReceipt.amount_minor) }}, paid to {{ selectedReceipt.shortcode }} on {{ formatTime(selectedReceipt.trans_time) }}.
-          <span v-if="!live"><strong>Sandbox: practice only. This can never credit a customer.</strong></span>
-        </p>
-      </div>
-      <div class="card-content stack">
+    <AppDialog v-if="selectedReceipt" wide :title="'Receipt ' + selectedReceipt.trans_id" @close="selected = null">
+    <div class="stack" data-testid="receipt-detail">
+      <p v-if="error" class="error-text" role="alert">{{ error }}</p>
+      <p class="description">
+        {{ formatKes(selectedReceipt.amount_minor) }}, paid to {{ selectedReceipt.shortcode }} on {{ formatTime(selectedReceipt.trans_time) }}.
+        <span v-if="!live"><strong>Sandbox: practice only. This can never credit a customer.</strong></span>
+      </p>
+      <div class="stack">
         <div class="table-wrap">
           <table>
             <tbody>
@@ -468,9 +468,10 @@ onBeforeUnmount(() => clearTimeout(searchTimer))
           </ul>
           <p v-if="!selected?.trail.length" class="empty">Nothing yet.</p>
         </div>
-        <div class="actions"><button class="btn btn-outline" type="button" @click="selected = null">Close</button></div>
+        <div class="dialog-actions"><button class="btn btn-outline" type="button" @click="selected = null">Close</button></div>
       </div>
     </div>
+    </AppDialog>
     <CustomerBillingDialog v-if="billingFor" :customer-id="billingFor.id" :name="billingFor.name" @close="billingFor = null" />
   </div>
 </template>

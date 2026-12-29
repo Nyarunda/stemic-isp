@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import Empty from '../components/Empty.vue'
+import AppDialog from '../components/AppDialog.vue'
 import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { api, formatKes, formatTime, parseKes, type Plan, type PlanCustomers, type PlanRouter, type PlanSales, type RouterInventory, type Services } from '../api'
 import { can, session } from '../session'
@@ -292,7 +293,7 @@ onUnmounted(() => { generation++ })
       </div>
     </div>
     <p v-if="notice" class="notice" role="status">{{ notice }}</p>
-    <p v-if="error" class="error-text" role="alert">{{ error }}</p>
+    <p v-if="error && !mode && !assigning" class="error-text" role="alert">{{ error }}</p>
 
     <form class="card" @submit.prevent="saveServices">
       <div class="card-header">
@@ -306,32 +307,30 @@ onUnmounted(() => { generation++ })
       </div>
     </form>
 
-    <form v-if="assigning" class="card" @submit.prevent="saveAssign">
-      <div class="card-header">
-        <h2>Routers for {{ assigning.name }}</h2>
-        <p class="description">Choose where this plan is offered. This is a record only: nothing is sent to a router and no router is changed. A plan with none chosen shows "Not assigned".</p>
-      </div>
-      <div class="card-content form-grid">
+    <AppDialog v-if="assigning" :title="'Routers for ' + assigning.name" :busy="busy" @close="clearForm">
+    <form class="dialog-form" aria-label="Routers for this plan" @submit.prevent="saveAssign">
+      <p v-if="error" class="error-text" role="alert">{{ error }}</p>
+      <p class="hint">Choose where this plan is offered. This is a record only: nothing is sent to a router and no router is changed. A plan with none chosen shows "Not assigned".</p>
+      <div class="span-2 stack">
         <p v-if="!liveRouters.length" class="description">No routers are registered yet.</p>
         <label v-for="router in liveRouters" :key="router.id" class="check">
           <input v-model="chosen" type="checkbox" :value="router.id" :disabled="busy" />
           {{ router.name }}<span class="cell-secondary"> {{ router.site || 'No site' }}</span>
         </label>
         <p v-if="retiredLinks.length" class="description">Kept as history (retired): {{ retiredLinks.map((r) => r.name).join(', ') }}.</p>
-        <div class="actions">
-          <button class="btn" type="submit" :disabled="busy">{{ busy ? 'Saving…' : 'Save' }}</button>
-          <button class="btn btn-outline" type="button" :disabled="busy" @click="assigning = null">Cancel</button>
-        </div>
+      </div>
+      <div class="dialog-actions">
+        <button class="btn" type="submit" :disabled="busy">{{ busy ? 'Saving…' : 'Save' }}</button>
+        <button class="btn btn-outline" type="button" :disabled="busy" @click="clearForm">Cancel</button>
       </div>
     </form>
+    </AppDialog>
 
-    <form v-if="mode" class="card" @submit.prevent="save">
-      <div class="card-header">
-        <h2>{{ mode === 'create' ? 'New ' : 'Edit ' }}{{ form.kind === 'pppoe' ? 'monthly plan' : 'hotspot plan' }}</h2>
-        <p class="description">Price changes affect future invoices only.</p>
-      </div>
-      <div class="card-content form-grid">
-        <div v-if="form.kind === 'hotspot' && mode === 'create'" class="field wide">
+    <AppDialog v-if="mode" wide :title="(mode === 'create' ? 'New ' : 'Edit ') + (form.kind === 'pppoe' ? 'monthly plan' : 'hotspot plan')" :busy="busy" @close="clearForm">
+    <form class="dialog-form" aria-label="Plan" @submit.prevent="save">
+      <p v-if="error" class="error-text" role="alert">{{ error }}</p>
+      <p class="hint">Price changes affect future invoices only.</p>
+        <div v-if="form.kind === 'hotspot' && mode === 'create'" class="field span-2">
           <label>Quick pass length</label>
           <div class="actions">
             <button v-for="template in passTemplates" :key="template.minutes" class="btn btn-outline btn-sm" type="button" @click="applyTemplate(template)">{{ template.label }}</button>
@@ -343,7 +342,7 @@ onUnmounted(() => { generation++ })
         <div v-else class="field"><label for="plan-minutes">Access time (minutes)</label><input id="plan-minutes" v-model.number="form.duration_minutes" class="input" type="number" min="1" max="525600" required /></div>
         <div class="field"><label for="plan-down">Download speed (Mbps)</label><input id="plan-down" v-model="form.down_mbps" class="input" inputmode="decimal" required /></div>
         <div class="field"><label for="plan-up">Upload speed (Mbps)</label><input id="plan-up" v-model="form.up_mbps" class="input" inputmode="decimal" required /></div>
-        <label class="check"><input v-model="form.capped" type="checkbox" /> Fair use limit: slow down after a data cap</label>
+        <label class="check span-2"><input v-model="form.capped" type="checkbox" /> Fair use limit: slow down after a data cap</label>
         <template v-if="form.capped">
           <div class="field"><label for="plan-cap">Data cap (MB)</label><input id="plan-cap" v-model.number="form.data_cap_mb" class="input" type="number" min="1" required /></div>
           <div class="field"><label for="plan-fup-down">Speed after cap, download (Mbps)</label><input id="plan-fup-down" v-model="form.fup_down_mbps" class="input" inputmode="decimal" required /></div>
@@ -351,18 +350,18 @@ onUnmounted(() => { generation++ })
         </template>
         <template v-if="form.kind === 'pppoe'">
           <div class="field"><label for="plan-grace">Grace period after expiry (days)</label><input id="plan-grace" v-model.number="form.grace_days" class="input" type="number" min="0" max="30" required /></div>
-          <label class="check"><input v-model="form.grace_reduced" type="checkbox" /> Reduced speed during grace (otherwise full speed)</label>
+          <label class="check span-2"><input v-model="form.grace_reduced" type="checkbox" /> Reduced speed during grace (otherwise full speed)</label>
           <template v-if="form.grace_reduced">
             <div class="field"><label for="plan-grace-down">Grace speed, download (Mbps)</label><input id="plan-grace-down" v-model="form.grace_down_mbps" class="input" inputmode="decimal" required /></div>
             <div class="field"><label for="plan-grace-up">Grace speed, upload (Mbps)</label><input id="plan-grace-up" v-model="form.grace_up_mbps" class="input" inputmode="decimal" required /></div>
           </template>
         </template>
-        <div class="actions">
-          <button class="btn" type="submit" :disabled="busy">{{ busy ? 'Saving…' : 'Save plan' }}</button>
-          <button class="btn btn-outline" type="button" :disabled="busy" @click="clearForm">Cancel</button>
-        </div>
+      <div class="dialog-actions">
+        <button class="btn" type="submit" :disabled="busy">{{ busy ? 'Saving…' : 'Save plan' }}</button>
+        <button class="btn btn-outline" type="button" :disabled="busy" @click="clearForm">Cancel</button>
       </div>
     </form>
+    </AppDialog>
 
     <div class="card card-flush">
       <div class="card-header">

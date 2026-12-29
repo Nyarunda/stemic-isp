@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import Empty from '../components/Empty.vue'
+import AppDialog from '../components/AppDialog.vue'
 import { onMounted, reactive, ref } from 'vue'
 import { api, ApiError, formatTime, type SecretSummary } from '../api'
 
@@ -7,6 +8,10 @@ const rows = ref<SecretSummary[]>([])
 const error = ref('')
 const notice = ref('')
 const form = reactive({ name: '', value: '' })
+const adding = ref(false)
+function open() { error.value = ''; form.name = ''; form.value = ''; adding.value = true }
+// The value never stays in memory once the window closes.
+function close() { adding.value = false; form.name = ''; form.value = ''; error.value = '' }
 
 async function load() {
   try {
@@ -23,6 +28,7 @@ async function save() {
     notice.value = `Stored ${form.name}. The value is encrypted and cannot be viewed again.`
     form.value = ''
     form.name = ''
+    adding.value = false
     await load()
   } catch (e) {
     error.value = e instanceof ApiError ? e.message : String(e)
@@ -39,17 +45,22 @@ onMounted(load)
         <h1>Credentials</h1>
         <p class="muted">Router and service passwords, stored encrypted. Values are never shown again after saving.</p>
       </div>
+      <button class="btn" type="button" @click="open">Store a credential</button>
     </div>
-    <p v-if="error" class="error-text" role="alert">{{ error }}</p>
+    <p v-if="error && !adding" class="error-text" role="alert">{{ error }}</p>
     <p v-if="notice" class="notice">{{ notice }}</p>
-    <form class="card" @submit.prevent="save">
-      <div class="card-header"><h2>Store a credential</h2><p class="description">Saving an existing name replaces its value.</p></div>
-      <div class="card-content form-grid">
-        <input v-model="form.name" class="input mono" placeholder="name, e.g. router.kitengela" pattern="[a-z0-9][a-z0-9._\-]{0,99}" required />
-        <input v-model="form.value" class="input" type="password" placeholder="Value" autocomplete="off" required />
-        <button class="btn" type="submit">Save</button>
-      </div>
-    </form>
+    <AppDialog v-if="adding" title="Store a credential" @close="close">
+      <form class="dialog-form" aria-label="Store a credential" @submit.prevent="save">
+        <p v-if="error" class="error-text" role="alert">{{ error }}</p>
+        <p class="hint">Saving an existing name replaces its value.</p>
+        <div class="field span-2"><label for="cred-name">Name</label><input id="cred-name" v-model="form.name" class="input mono" placeholder="router.kitengela" pattern="[a-z0-9][a-z0-9._\-]{0,99}" required /></div>
+        <div class="field span-2"><label for="cred-value">Value</label><input id="cred-value" v-model="form.value" class="input" type="password" placeholder="Value" autocomplete="off" required /></div>
+        <div class="dialog-actions">
+          <button class="btn" type="submit">Save</button>
+          <button class="btn btn-outline" type="button" @click="close">Cancel</button>
+        </div>
+      </form>
+    </AppDialog>
     <div class="card card-flush">
       <div class="table-wrap">
         <table>

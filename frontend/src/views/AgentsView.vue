@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import Empty from '../components/Empty.vue'
+import AppDialog from '../components/AppDialog.vue'
 import { computed, onMounted, reactive, ref } from 'vue'
 import { ApiError, api, formatDuration, formatKes, formatTime, newKey, parseKes, type Plan } from '../api'
 import { can, session } from '../session'
@@ -24,6 +25,10 @@ const current = ref<Agent | null>(null)
 const issued = ref<Issued | null>(null)
 const voids = ref<Void[]>([])
 const voidBatch = ref<Batch | null>(null)
+// Which form window is open: add agent, top up the float, or make a voucher batch.
+const dialog = ref<'agent' | 'topup' | 'batch' | null>(null)
+function openDialog(which: 'agent' | 'topup' | 'batch') { error.value = ''; notice.value = ''; dialog.value = which }
+function closeDialogs() { if (busy.value) return; dialog.value = null; voidBatch.value = null; issued.value = null; error.value = '' }
 const busy = ref(false)
 const error = ref('')
 const notice = ref('')
@@ -94,6 +99,7 @@ async function requestVoid() {
   try {
     await api('POST', `/agents/${current.value.id}/batches/${voidBatch.value.id}/voids`, body)
     voidKey = newKey()
+    voidBatch.value = null
     notice.value = 'Void requested. A second person must approve it before any money moves.'
     await load()
   } catch (e) {
@@ -139,6 +145,7 @@ async function createAgent() {
     await api('POST', '/agents', { name: agentForm.name, phone: agentForm.phone, commission_bp: bp })
     agentForm.name = ''
     agentForm.phone = ''
+    dialog.value = null
     notice.value = 'Agent added.'
     await load()
   } catch (e) {
@@ -160,6 +167,7 @@ async function topUp() {
     topKey = newKey()
     topForm.amount = ''
     topForm.reference = ''
+    dialog.value = null
     notice.value = 'Float topped up.'
     await load()
   } catch (e) {
@@ -179,6 +187,7 @@ async function createBatch() {
       expires_in_days: batchForm.expires_in_days, idempotency_key: batchKey,
     })
     batchKey = newKey()
+    dialog.value = null
     notice.value = ''
     // Reloading the agent clears the codes panel, so show the codes after it.
     await load()
@@ -212,19 +221,23 @@ onMounted(load)
         <h1>Agents and vouchers</h1>
         <p class="description">Agents buy voucher batches from a prepaid float and sell them on. A voucher works once. Nothing here changes a router.</p>
       </div>
+      <button v-if="canManage" class="btn" type="button" :disabled="busy" @click="openDialog('agent')">New agent</button>
     </div>
     <p v-if="notice" class="notice" role="status">{{ notice }}</p>
-    <p v-if="error" class="error-text" role="alert">{{ error }}</p>
+    <p v-if="error && !dialog && !voidBatch" class="error-text" role="alert">{{ error }}</p>
 
-    <form v-if="canManage" class="card" @submit.prevent="createAgent">
-      <div class="card-header"><h2>New agent</h2></div>
-      <div class="card-content form-grid">
+    <AppDialog v-if="dialog === 'agent'" title="New agent" :busy="busy" @close="closeDialogs">
+    <form class="dialog-form" aria-label="New agent" @submit.prevent="createAgent">
+      <p v-if="error" class="error-text" role="alert">{{ error }}</p>
         <div class="field"><label for="agent-name">Name</label><input id="agent-name" v-model="agentForm.name" class="input" maxlength="80" required /></div>
         <div class="field"><label for="agent-phone">Phone</label><input id="agent-phone" v-model="agentForm.phone" class="input" inputmode="tel" maxlength="20" /></div>
         <div class="field"><label for="agent-commission">Commission (%)</label><input id="agent-commission" v-model="agentForm.commission_percent" class="input" inputmode="decimal" required /></div>
-        <div class="actions"><button class="btn" type="submit" :disabled="busy">Add agent</button></div>
+      <div class="dialog-actions">
+        <button class="btn" type="submit" :disabled="busy">{{ busy ? 'Saving…' : 'Add agent' }}</button>
+        <button class="btn btn-outline" type="button" :disabled="busy" @click="closeDialogs">Cancel</button>
       </div>
     </form>
+    </AppDialog>
 
     <div class="card">
       <div class="card-header"><h2>Agents</h2></div>
@@ -247,43 +260,61 @@ onMounted(load)
 
     <template v-if="current">
       <div class="card">
-        <div class="card-header"><h2>{{ current.name }}</h2><p class="description">Float {{ formatKes(current.float_minor) }}</p></div>
-        <form v-if="canManage" class="card-content form-grid" @submit.prevent="topUp">
+        <div class="card-header">
+          <div><h2>{{ current.name }}</h2><p class="description">Float {{ formatKes(current.float_minor) }}</p></div>
+          <div v-if="canManage" class="actions">
+            <button class="btn btn-outline" type="button" :disabled="busy" @click="openDialog('topup')">Top up float</button>
+            <button class="btn" type="button" :disabled="busy" @click="openDialog('batch')">New voucher batch</button>
+          </div>
+        </div>
+      </div>
+
+      <AppDialog v-if="dialog === 'topup' && current" :title="'Top up float · ' + current.name" :busy="busy" @close="closeDialogs">
+        <form class="dialog-form" aria-label="Top up float" @submit.prevent="topUp">
+          <p v-if="error" class="error-text" role="alert">{{ error }}</p>
           <div class="field"><label for="top-amount">Top up (KES)</label><input id="top-amount" v-model="topForm.amount" class="input" inputmode="decimal" placeholder="5000" required /></div>
           <div class="field"><label for="top-method">Received by</label>
             <select id="top-method" v-model="topForm.method" class="input"><option value="cash">Cash</option><option value="mpesa">M-Pesa</option><option value="bank">Bank</option></select></div>
           <div class="field"><label for="top-ref">Reference (M-Pesa or bank)</label><input id="top-ref" v-model="topForm.reference" class="input" maxlength="64" /></div>
-          <div class="actions"><button class="btn" type="submit" :disabled="busy">Top up float</button></div>
+          <div class="dialog-actions">
+            <button class="btn" type="submit" :disabled="busy">{{ busy ? 'Saving…' : 'Top up float' }}</button>
+            <button class="btn btn-outline" type="button" :disabled="busy" @click="closeDialogs">Cancel</button>
+          </div>
         </form>
-      </div>
+      </AppDialog>
 
-      <form v-if="canManage" class="card" @submit.prevent="createBatch">
-        <div class="card-header"><h2>New voucher batch</h2><p class="description">Paid from the agent's float at full value. The codes appear once, right after you create the batch.</p></div>
-        <div class="card-content form-grid">
+      <AppDialog v-if="dialog === 'batch' && current" title="New voucher batch" :busy="busy" @close="closeDialogs">
+        <form class="dialog-form" aria-label="New voucher batch" @submit.prevent="createBatch">
+          <p v-if="error" class="error-text" role="alert">{{ error }}</p>
+          <p class="hint">Paid from the agent's float at full value. The codes appear once, right after you create the batch.</p>
           <div class="field"><label for="batch-plan">Pass</label>
             <select id="batch-plan" v-model="batchForm.plan_id" class="input" required>
               <option v-for="plan in hotspotPlans" :key="plan.id" :value="plan.id">{{ plan.name }} ({{ formatKes(plan.price_minor) }})</option>
             </select></div>
           <div class="field"><label for="batch-qty">How many (1 to 500)</label><input id="batch-qty" v-model.number="batchForm.quantity" class="input" type="number" min="1" max="500" required /></div>
           <div class="field"><label for="batch-days">Valid for (days)</label><input id="batch-days" v-model.number="batchForm.expires_in_days" class="input" type="number" min="1" max="730" required /></div>
-          <div class="actions"><button class="btn" type="submit" :disabled="busy || !hotspotPlans.length">Create batch</button></div>
-        </div>
-      </form>
+          <div class="dialog-actions">
+            <button class="btn" type="submit" :disabled="busy || !hotspotPlans.length">{{ busy ? 'Creating…' : 'Create batch' }}</button>
+            <button class="btn btn-outline" type="button" :disabled="busy" @click="closeDialogs">Cancel</button>
+          </div>
+        </form>
+      </AppDialog>
 
-      <div v-if="issued" class="card" role="status">
-        <div class="card-header"><h2>Codes (shown once)</h2><p class="description">Download them now. They cannot be shown again.</p></div>
-        <div class="card-content">
+      <AppDialog v-if="issued" title="Codes (shown once)" @close="issued = null">
+        <div class="stack" role="status">
+          <p class="description">Download them now. They cannot be shown again.</p>
           <div class="actions"><button class="btn" type="button" @click="download">Download CSV</button></div>
           <ul class="codes"><li v-for="code in issued.codes" :key="code">{{ code }}</li></ul>
+          <div class="dialog-actions"><button class="btn btn-outline" type="button" @click="issued = null">Close</button></div>
         </div>
-      </div>
+      </AppDialog>
 
-      <form v-if="canVoid && voidBatch" class="card" data-testid="void-form" @submit.prevent="requestVoid">
-        <div class="card-header">
-          <h2>Void unused vouchers: {{ voidBatch.plan_name }}</h2>
-          <p class="description">Unused vouchers stop working and their full value ({{ formatKes(voidBatch.face_minor) }} each) goes back to the agent's float. Used and expired vouchers are never voided. A second person approves before anything changes.</p>
+      <AppDialog v-if="canVoid && voidBatch" :title="'Void unused vouchers: ' + voidBatch.plan_name" :busy="busy" @close="closeDialogs">
+      <form class="dialog-form" data-testid="void-form" @submit.prevent="requestVoid">
+        <p v-if="error" class="error-text" role="alert">{{ error }}</p>
+        <div class="span-2">
+          <p class="hint">Unused vouchers stop working and their full value ({{ formatKes(voidBatch.face_minor) }} each) goes back to the agent's float. Used and expired vouchers are never voided. A second person approves before anything changes.</p>
         </div>
-        <div class="card-content form-grid">
           <div class="field"><label for="void-mode">Which vouchers</label>
             <select id="void-mode" v-model="voidForm.mode" class="input">
               <option value="all">All unused ({{ voidBatch.issued }})</option>
@@ -301,12 +332,12 @@ onMounted(load)
             </select></div>
           <div class="field"><label for="void-note">Note{{ voidForm.reason_code === 'other' ? ' (required)' : '' }}</label>
             <input id="void-note" v-model="voidForm.reason_note" class="input" maxlength="200" :required="voidForm.reason_code === 'other'" /></div>
-          <div class="actions">
-            <button class="btn" type="submit" :disabled="busy">Request void</button>
-            <button class="btn btn-outline" type="button" @click="voidBatch = null">Close</button>
+          <div class="dialog-actions">
+            <button class="btn" type="submit" :disabled="busy">{{ busy ? 'Working…' : 'Request void' }}</button>
+            <button class="btn btn-outline" type="button" :disabled="busy" @click="closeDialogs">Close</button>
           </div>
-        </div>
       </form>
+      </AppDialog>
 
       <div class="card">
         <div class="card-header"><h2>Batches</h2></div>
