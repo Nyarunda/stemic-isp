@@ -32,7 +32,7 @@ No phone numbers, keys, or passwords belong in this file or in git.
 
 - Put keys, tokens, or the allow-list in git, in chat, or in an audit export.
 - Register production because sandbox worked.
-- Import old vouchers to "use up" Safaricom float. That is a separate accounting decision.
+- Import old vouchers into the new system. Redeeming them would book revenue twice; old codes run out in the old system.
 
 ## Check in the code
 
