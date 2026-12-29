@@ -229,10 +229,10 @@ export function newKey(): string {
 export interface PortalSettings {
   display_name: string; theme: 'clean' | 'dark' | 'sunrise' | 'forest' | 'classic'
   accent_color: string; care_phone: string; notice: string; enabled: boolean
-  advert_image_url?: string; advert_link_url?: string; advert_alt?: string
+  advert_image_url?: string; advert_link_url?: string; advert_alt?: string; pause_when_offline?: boolean
 }
 export interface PassOffer { id: string; name: string; duration_minutes: number; price_minor: number }
-export interface PortalPage extends PortalSettings { plans: PassOffer[] }
+export interface PortalPage extends PortalSettings { plans: PassOffer[]; sales_paused?: boolean }
 export interface HotspotOrder {
   id: string; plan_name: string; duration_minutes: number; gross_minor: number
   status: 'pending' | 'paid'; expires_at: string

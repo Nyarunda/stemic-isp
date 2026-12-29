@@ -180,6 +180,7 @@ onUnmounted(() => { disposed = true; stopPolling() })
         <p class="muted">Choose a pass to get online.</p>
       </header>
       <p v-if="page.notice" class="notice-box">{{ page.notice }}</p>
+      <p v-if="page.sales_paused" class="notice-box" role="status">New purchases are paused because the network is down. Please try again soon. If you already have a voucher code you can still use it below.</p>
       <component :is="page.advert_link_url ? 'a' : 'div'" v-if="page.advert_image_url" class="advert" :href="page.advert_link_url || undefined" target="_blank" rel="noopener noreferrer sponsored">
         <img :src="page.advert_image_url" :alt="page.advert_alt || 'Advert'" loading="lazy" referrerpolicy="no-referrer" />
       </component>
@@ -212,7 +213,7 @@ onUnmounted(() => { disposed = true; stopPolling() })
           <label for="phone">M-Pesa phone number</label>
           <input id="phone" v-model="phone" inputmode="tel" autocomplete="tel" placeholder="0712 345 678" :disabled="!!order || busy" required />
           <p v-if="order" class="muted">To change your phone number, select a pass again. If you already approved payment, check its status first.</p>
-          <button class="pay" type="submit" :disabled="busy || checking || !retryable || orderExpired">
+          <button class="pay" type="submit" :disabled="busy || checking || !retryable || orderExpired || page.sales_paused">
             {{ busy ? 'Please wait…' : `Test pay ${formatKes(order?.gross_minor ?? choice.price_minor)}` }}
           </button>
           <p v-if="stk?.state === 'created' || stk?.state === 'sent'" class="muted" role="status">Waiting for your M-Pesa prompt or confirmation…</p>
