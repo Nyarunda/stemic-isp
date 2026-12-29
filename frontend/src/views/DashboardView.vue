@@ -2,6 +2,10 @@
 import { computed, onMounted, ref } from 'vue'
 import { api, formatKes, formatTime, type AuditRow, type DashboardSummary, type Member } from '../api'
 import { can, canPlatform, session } from '../session'
+
+// A ticket from the attention list opens in a window.
+const ticketView = ref('')
+import TicketDialog from '../components/TicketDialog.vue'
 import PlatformOverviewView from './PlatformOverviewView.vue'
 
 interface Org { id: string; slug: string; display_name: string; status: string; created_at: string; members: number }
@@ -112,7 +116,7 @@ onMounted(async () => {
           <p v-if="summary.tickets.attention.length === 0" class="muted">Nothing is waiting.</p>
           <ul v-else class="attention" role="list">
             <li v-for="t in summary.tickets.attention" :key="t.id">
-              <RouterLink :to="'/tickets/' + t.id" class="ticket-link"><strong>#{{ t.number }}</strong> {{ t.subject }}</RouterLink>
+              <a href="#" class="ticket-link" @click.prevent="ticketView = t.id"><strong>#{{ t.number }}</strong> {{ t.subject }}</a>
               <span class="badges"><span v-if="t.sla_state === 'breached'" class="badge badge-destructive">Late</span><span class="badge" :class="t.priority === 'urgent' ? 'badge-destructive' : t.priority === 'high' ? 'badge-warning' : 'badge-outline'">{{ t.priority }}</span></span>
             </li>
           </ul>
@@ -143,6 +147,7 @@ onMounted(async () => {
         </table>
       </div>
     </div>
+    <TicketDialog v-if="ticketView" :ticket-id="ticketView" @close="ticketView = ''" />
   </div>
 </template>
 

@@ -2,6 +2,10 @@
 import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import { ApiError, api, formatKes, formatTime, type Customer } from '../api'
 import { can, session } from '../session'
+import CustomerBillingDialog from '../components/CustomerBillingDialog.vue'
+
+// Customer billing opens in a window over the receipt.
+const billingFor = ref<{ id: string; name: string } | null>(null)
 
 interface Receipt {
   id: string; environment: string; shortcode: string; trans_id: string; trans_time: string
@@ -414,8 +418,8 @@ onBeforeUnmount(() => clearTimeout(searchTimer))
               <tr v-if="selectedReceipt.verification_reason"><td>Reason given</td><td>{{ selectedReceipt.verification_reason }}</td></tr>
               <tr><td>Matching</td><td><span :class="['badge', allocationBadge(selectedReceipt).tone]">{{ allocationBadge(selectedReceipt).text }}</span>
                 <span v-if="selectedReceipt.hold_reason"> {{ holdText[selectedReceipt.hold_reason] ?? selectedReceipt.hold_reason }}</span></td></tr>
-              <tr v-if="selectedReceipt.customer_id"><td>Customer</td><td><RouterLink :to="`/customers/${selectedReceipt.customer_id}/billing`">Open billing</RouterLink></td></tr>
-              <tr v-if="selectedReceipt.simulated_customer_id"><td>Would have gone to</td><td><RouterLink :to="`/customers/${selectedReceipt.simulated_customer_id}/billing`">This customer (practice run only)</RouterLink></td></tr>
+              <tr v-if="selectedReceipt.customer_id"><td>Customer</td><td><a href="#" @click.prevent="billingFor = { id: selectedReceipt.customer_id ?? '', name: 'Customer' }">Open billing</a></td></tr>
+              <tr v-if="selectedReceipt.simulated_customer_id"><td>Would have gone to</td><td><a href="#" @click.prevent="billingFor = { id: selectedReceipt.simulated_customer_id ?? '', name: 'Customer' }">This customer (practice run only)</a></td></tr>
               <tr v-if="selectedReceipt.allocation_reason"><td>Reason</td><td>{{ selectedReceipt.allocation_reason }}</td></tr>
               <tr><td>Attempts</td><td>{{ selectedReceipt.attempts }}
                 <span v-if="selectedReceipt.last_error">, last problem: {{ errorText[selectedReceipt.last_error] ?? selectedReceipt.last_error }}</span>
@@ -467,6 +471,7 @@ onBeforeUnmount(() => clearTimeout(searchTimer))
         <div class="actions"><button class="btn btn-outline" type="button" @click="selected = null">Close</button></div>
       </div>
     </div>
+    <CustomerBillingDialog v-if="billingFor" :customer-id="billingFor.id" :name="billingFor.name" @close="billingFor = null" />
   </div>
 </template>
 

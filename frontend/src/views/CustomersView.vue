@@ -1,13 +1,13 @@
 <script setup lang="ts">
 import AppDialog from '../components/AppDialog.vue'
 import RowActions, { type Action } from '../components/RowActions.vue'
-import { useRouter } from 'vue-router'
+import CustomerTicketsDialog from '../components/CustomerTicketsDialog.vue'
+import CustomerBillingDialog from '../components/CustomerBillingDialog.vue'
 import { notify } from '../ui'
 import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { api, formatTime, type Customer } from '../api'
 import { can, session } from '../session'
 
-const router = useRouter()
 const rows = ref<Customer[]>([])
 const next = ref<string | null>(null)
 const loading = ref(false)
@@ -116,11 +116,13 @@ function rowActions(row: Customer): Action[] {
   return list
 }
 
+// Tickets, new ticket and billing open in windows over this list.
+const windowFor = ref<{ kind: 'tickets' | 'new-ticket' | 'billing'; row: Customer } | null>(null)
 function rowAction(row: Customer, key: string) {
   if (busy.value) return
-  if (key === 'tickets') void router.push({ path: '/tickets', query: { customer_id: row.id } })
-  else if (key === 'new-ticket') void router.push({ path: '/tickets', query: { customer_id: row.id, create: '1' } })
-  else if (key === 'billing') void router.push(`/customers/${row.id}/billing`)
+  if (key === 'tickets') windowFor.value = { kind: 'tickets', row }
+  else if (key === 'new-ticket') windowFor.value = { kind: 'new-ticket', row }
+  else if (key === 'billing') windowFor.value = { kind: 'billing', row }
   else if (key === 'edit') openForm('edit', row)
   else if (key === 'network-login') { error.value = ''; loginAsk.value = row }
   else if (key in actions) { error.value = ''; pending.value = { row, name: key } }
@@ -267,7 +269,9 @@ onUnmounted(() => { generation++; clearTimeout(timer) })
         <button class="btn btn-outline" type="button" :disabled="loading || busy" @click="load(true)">Load more</button>
       </div>
     </div>
-  </div>
+    <CustomerTicketsDialog v-if="windowFor && windowFor.kind !== 'billing'" :customer-id="windowFor.row.id" :name="windowFor.row.name" :create="windowFor.kind === 'new-ticket'" @close="windowFor = null" />
+  <CustomerBillingDialog v-if="windowFor && windowFor.kind === 'billing'" :customer-id="windowFor.row.id" :name="windowFor.row.name" @close="windowFor = null" />
+</div>
 </template>
 
 <style scoped>

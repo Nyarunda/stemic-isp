@@ -6,6 +6,9 @@ import { api, formatTime, type Member, type RouterInventory } from '../api'
 import { can, session } from '../session'
 import { label, priorities, slaBadge, slaText, statuses, type Ticket, type TicketCategory, type TicketPage, type TicketSummary } from '../tickets'
 import TicketCreate from '../components/TicketCreate.vue'
+// Used as the page, or (embedded) inside a window opened from a customer.
+const props = defineProps<{ customerId?: string; embedded?: boolean; create?: boolean }>()
+const emit = defineEmits<{ open: [id: string] }>()
 const route = useRoute()
 const router = useRouter()
 const rows = ref<Ticket[]>([])
@@ -13,13 +16,13 @@ const categories = ref<TicketCategory[]>([])
 const members = ref<Member[]>([])
 const routers = ref<RouterInventory[]>([])
 const summary = ref<TicketSummary | null>(null)
-const filters = reactive({ search: '', status: '', priority: '', category: '', assignee: '', customer_id: typeof route.query.customer_id === 'string' ? route.query.customer_id : '', router_id: '', source: '', sort: 'updated', overdue: '' })
+const filters = reactive({ search: '', status: '', priority: '', category: '', assignee: '', customer_id: props.customerId ?? (typeof route.query.customer_id === 'string' ? route.query.customer_id : ''), router_id: '', source: '', sort: 'updated', overdue: '' })
 const pageSize = ref(25)
 const offset = ref(0)
 const total = ref(0)
 const loading = ref(false)
 const error = ref('')
-const showCreate = ref(route.query.create === '1' && can('tickets.manage'))
+const showCreate = ref((props.create || (!props.embedded && route.query.create === '1')) && can('tickets.manage'))
 let generation = 0
 let metadataGeneration = 0
 let timer: ReturnType<typeof setTimeout> | undefined
@@ -56,20 +59,20 @@ function schedule() {
 }
 watch(filters, schedule)
 watch(pageSize, schedule)
-watch(() => route.query.customer_id, value => { filters.customer_id = typeof value === 'string' ? value : '' })
-watch(() => route.query.create, value => { if (value === '1' && can('tickets.manage')) showCreate.value = true })
+watch(() => route.query.customer_id, value => { if (props.embedded) return; filters.customer_id = typeof value === 'string' ? value : '' })
+watch(() => route.query.create, value => { if (props.embedded) return; if (value === '1' && can('tickets.manage')) showCreate.value = true })
 function clearFilters() { Object.assign(filters, { search:'', status:'', priority:'', category:'', assignee:'', customer_id:'', router_id:'', source:'', sort:'updated', overdue:'' }); void router.replace('/tickets') }
 function page(delta: number) { clearTimeout(timer); offset.value = Math.max(0, offset.value + delta * pageSize.value); void load() }
 function name(id: string | null) { return id ? members.value.find(m => m.user_id === id)?.display_name ?? id : 'Unassigned' }
-function created(ticket: Ticket) { notify('success','created'); showCreate.value = false; void router.push('/tickets/' + ticket.id) }
-function cancelCreate() { showCreate.value = false; if (route.query.create) void router.replace({ query: { ...route.query, create: undefined } }) }
+function created(ticket: Ticket) { notify('success','created'); showCreate.value = false; if (props.embedded) emit('open', ticket.id); else void router.push('/tickets/' + ticket.id) }
+function cancelCreate() { showCreate.value = false; if (!props.embedded && route.query.create) void router.replace({ query: { ...route.query, create: undefined } }) }
 watch(() => session.me?.active_tenant?.id, () => { generation++; metadataGeneration++; rows.value = []; categories.value = []; members.value = []; routers.value = []; summary.value = null; showCreate.value = false; clearFilters(); refresh() })
 onMounted(refresh)
 onUnmounted(() => { generation++; metadataGeneration++; clearTimeout(timer) })
 </script>
 <template>
-  <div v-if="can('tickets.read')" class="page">
-    <div class="page-head"><div><h1>Support tickets</h1><p class="muted">Track customer issues and support activity.</p></div><div class="actions"><button class="btn btn-outline" type="button" @click="refresh">Refresh</button><button v-if="can('tickets.manage')" class="btn" type="button" @click="showCreate = true">New ticket</button></div></div>
+  <div v-if="can('tickets.read')" :class="embedded ? 'stack' : 'page'">
+    <div v-if="!embedded" class="page-head"><div><h1>Support tickets</h1><p class="muted">Track customer issues and support activity.</p></div><div class="actions"><button class="btn btn-outline" type="button" @click="refresh">Refresh</button><button v-if="can('tickets.manage')" class="btn" type="button" @click="showCreate = true">New ticket</button></div></div>
     <p v-if="error" class="error-text" role="alert">{{ error }}</p>
     <div v-if="summary" class="summary"><button v-for="status in statuses" :key="status" class="card metric" :aria-pressed="filters.status === status" type="button" @click="filters.status = filters.status === status ? '' : status"><span>{{ label(status) }}</span><strong>{{ summary.by_status[status] ?? 0 }}</strong></button><button class="card metric" :aria-pressed="filters.overdue === 'true'" type="button" @click="filters.overdue = filters.overdue === 'true' ? '' : 'true'"><span>late</span><strong>{{ summary.overdue }}</strong></button></div>
     <TicketCreate v-if="showCreate && can('tickets.manage')" :customer-id="filters.customer_id || undefined" :categories="categories" @cancel="cancelCreate" @created="created" />
@@ -89,7 +92,7 @@ onUnmounted(() => { generation++; metadataGeneration++; clearTimeout(timer) })
         <button class="btn btn-outline" type="button" @click="clearFilters">Clear filters</button>
       </div>
       <div class="table-wrap"><table><thead><tr><th>Ticket</th><th>Status</th><th>Priority</th><th>Deadline</th><th>Category</th><th>Assignee</th><th>Updated</th></tr></thead><tbody>
-        <tr v-for="row in rows" :key="row.id"><td><RouterLink :to="'/tickets/' + row.id" class="cell-primary">#{{ row.number }} · {{ row.subject }}</RouterLink><div class="cell-secondary">{{ row.source }}</div></td><td><span class="badge badge-outline">{{ label(row.status) }}</span></td><td><span class="badge" :class="row.priority === 'urgent' ? 'badge-destructive' : row.priority === 'high' ? 'badge-warning' : 'badge-outline'">{{ row.priority }}</span></td><td><span v-if="row.sla_state" class="badge" :class="slaBadge(row.sla_state)">{{ slaText(row.sla_state) }}</span></td><td>{{ categories.find(c => c.id === row.category_id)?.name ?? '—' }}</td><td>{{ name(row.assignee_user_id) }}</td><td>{{ formatTime(row.updated_at) }}</td></tr>
+        <tr v-for="row in rows" :key="row.id"><td><a v-if="embedded" href="#" class="cell-primary" @click.prevent="emit('open', row.id)">#{{ row.number }} · {{ row.subject }}</a><RouterLink v-else :to="'/tickets/' + row.id" class="cell-primary">#{{ row.number }} · {{ row.subject }}</RouterLink><div class="cell-secondary">{{ row.source }}</div></td><td><span class="badge badge-outline">{{ label(row.status) }}</span></td><td><span class="badge" :class="row.priority === 'urgent' ? 'badge-destructive' : row.priority === 'high' ? 'badge-warning' : 'badge-outline'">{{ row.priority }}</span></td><td><span v-if="row.sla_state" class="badge" :class="slaBadge(row.sla_state)">{{ slaText(row.sla_state) }}</span></td><td>{{ categories.find(c => c.id === row.category_id)?.name ?? '—' }}</td><td>{{ name(row.assignee_user_id) }}</td><td>{{ formatTime(row.updated_at) }}</td></tr>
       </tbody></table><p v-if="!rows.length" class="empty" role="status">{{ loading ? 'Loading tickets…' : 'No matching tickets.' }}</p></div>
       <div class="card-content actions"><label for="ts-size">Rows per page</label><select id="ts-size" v-model.number="pageSize" class="input"><option :value="25">25</option><option :value="50">50</option><option :value="100">100</option></select><button class="btn btn-outline" type="button" :disabled="loading || offset === 0" @click="page(-1)">Previous</button><span>{{ total ? offset + 1 : 0 }}–{{ Math.min(offset + rows.length, total) }} of {{ total }}</span><button class="btn btn-outline" type="button" :disabled="loading || offset + pageSize >= total" @click="page(1)">Next</button></div>
     </div>

@@ -6,8 +6,10 @@ import AppDialog from '../components/AppDialog.vue'
 import { can, session } from '../session'
 import { copyText } from '../support'
 import { label, nextStatuses, priorities, slaBadge, slaText, type TicketCategory, type TicketDetail, type TicketStatus, type TicketPriority } from '../tickets'
+// The page, or (embedded) a window opened over a list; the window passes the ticket id.
+const props = defineProps<{ ticketId?: string; embedded?: boolean }>()
 const route = useRoute()
-const id = computed(() => String(route.params.id))
+const id = computed(() => props.ticketId ?? String(route.params.id))
 const detail = ref<TicketDetail | null>(null)
 const categories = ref<TicketCategory[]>([])
 const staff = ref<Member[]>([])
@@ -100,8 +102,8 @@ onMounted(load)
 onUnmounted(() => { mounted = false; generation++ })
 </script>
 <template>
-  <div v-if="can('tickets.read')" class="page">
-    <div class="page-head"><div><RouterLink to="/tickets" class="muted">← Support tickets</RouterLink><h1 v-if="ticket">#{{ ticket.number }} · {{ ticket.subject }}</h1><h1 v-else>Ticket details</h1></div><button class="btn btn-outline" type="button" :disabled="busy || loading" @click="load">Refresh</button></div>
+  <div v-if="can('tickets.read')" :class="embedded ? 'stack' : 'page'">
+    <div class="page-head"><div><RouterLink v-if="!embedded" to="/tickets" class="muted">← Support tickets</RouterLink><h1 v-if="ticket">#{{ ticket.number }} · {{ ticket.subject }}</h1><h1 v-else>Ticket details</h1></div><button class="btn btn-outline" type="button" :disabled="busy || loading" @click="load">Refresh</button></div>
     <p v-if="error" role="alert" class="error-text">{{ error }}</p><p v-if="notice" role="status" class="notice">{{ notice }}</p>
     <p v-if="loading && !ticket" class="empty">Loading ticket…</p>
     <template v-if="ticket">
