@@ -46,6 +46,9 @@ pub struct MemberView {
     pub user_id: Uuid,
     pub email: Option<String>,
     pub phone: Option<String>,
+    pub username: Option<String>,
+    /// True for an account this ISP created with a handed-over sign-in: the ISP may reset its password.
+    pub can_reset_password: bool,
     pub display_name: String,
     pub account_status: String,
     pub mfa_enabled: bool,
@@ -56,7 +59,8 @@ pub struct MemberView {
 }
 
 pub const MEMBER_SELECT: &str =
-    "SELECT u.id AS user_id, u.email, u.phone, u.display_name, u.status AS account_status, u.mfa_enabled, \
+    "SELECT u.id AS user_id, u.email, u.phone, u.username, \
+        coalesce(u.managed_by_tenant = m.tenant_id, false) AS can_reset_password, u.display_name, u.status AS account_status, u.mfa_enabled, \
         m.role_key AS role, m.status AS membership_status, m.created_at AS joined_at \
  FROM isp.memberships m JOIN isp.users u ON u.id = m.user_id";
 

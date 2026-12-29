@@ -57,9 +57,12 @@ export interface Me {
   active_tenant: ActiveTenant | null
 }
 export interface Member {
-  user_id: string; email: string | null; phone: string | null; display_name: string; account_status: string
+  user_id: string; email: string | null; phone: string | null; username: string | null; can_reset_password: boolean
+  display_name: string; account_status: string
   mfa_enabled: boolean; role: string; membership_status: string; joined_at: string
 }
+/** Sign-in details handed over once; the password is present only when the server generated it. */
+export interface DirectCredentials { user_id: string; username: string; temporary_password: string | null; temporary_password_expires_at: string; tenant_id?: string }
 export interface Role { key: string; name: string; description: string; rank: number; requires_mfa: boolean; permissions: string[] }
 export interface AuditRow {
   id: string; occurred_at: string; actor_email: string | null; acting_as_platform: boolean

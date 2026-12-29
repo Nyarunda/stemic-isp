@@ -125,6 +125,19 @@ async fn an_isp_owner_without_email_signs_in_and_hands_out_staff_sign_ins() {
         .unwrap()
         .to_string();
 
+    // The staff list shows the username and that this ISP may reset the password.
+    let members = app.get("/api/users", &owner).await;
+    let row = members
+        .body
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["user_id"] == staff_id.as_str())
+        .unwrap();
+    assert_eq!(row["username"], staff_name.as_str());
+    assert_eq!(row["can_reset_password"], true);
+    assert!(row["email"].is_null());
+
     // Signs in by mobile number too.
     let (status, _, me) = sign_in(&app, &intl_phone, &staff_temp).await;
     assert_eq!(status, StatusCode::OK, "{me:?}");
