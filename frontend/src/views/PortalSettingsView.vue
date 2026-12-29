@@ -12,7 +12,15 @@ const form = reactive<PortalSettings>({
   display_name: '', theme: 'clean', accent_color: '#0f766e', care_phone: '', notice: '', enabled: false,
   advert_image_url: '', advert_link_url: '', advert_alt: '', pause_when_offline: true, devices_per_pass: 1,
 })
-const link = computed(() => `${window.location.origin}/portal/${session.me?.active_tenant?.slug ?? ''}`)
+// The ISP's own address when the platform has handed one out, otherwise the address in use.
+const origin = ref(window.location.origin)
+const link = computed(() => `${origin.value}/portal/${session.me?.active_tenant?.slug ?? ''}`)
+async function loadAddress() {
+  try {
+    const a = await api<{ origin: string | null }>('GET', '/address')
+    if (a.origin) origin.value = a.origin
+  } catch { /* keep the address in use */ }
+}
 const themes = [
   ['clean', 'Clean (light)'], ['dark', 'Dark'], ['sunrise', 'Sunrise'], ['forest', 'Forest'], ['classic', 'Classic blue-grey'],
 ] as const
@@ -20,6 +28,7 @@ const themes = [
 async function load() {
   loading.value = true
   error.value = ''
+  void loadAddress()
   try {
     Object.assign(form, await api<PortalSettings>('GET', '/portal-settings'))
   } catch (e) {

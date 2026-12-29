@@ -287,3 +287,87 @@ async fn each_kind_of_person_signs_in_on_their_own_address() {
         StatusCode::FORBIDDEN
     );
 }
+
+#[tokio::test]
+async fn an_isp_is_told_its_own_address_for_the_links_it_hands_out() {
+    let Some(app) = common::setup().await else {
+        return;
+    };
+    let router = strict(&app);
+    let platform_email = app.create_platform_admin().await;
+    let platform = app.login_with_mfa(&platform_email, None).await.0;
+    let (tenant, owner_email) = app.create_isp(&platform).await;
+    let owner = app.owner_session(&owner_email).await;
+    let label = unique("oxy").replace('_', "-");
+    let host = format!("{label}.stemic.test");
+    let origin = common::ORIGIN;
+
+    // Before the platform hands out an address, the page falls back to the one it is on.
+    let (s, b) = send(
+        &router,
+        Method::GET,
+        "/api/address",
+        "admin.stemic.test",
+        origin,
+        Some(&owner),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{b:?}");
+    assert!(b["origin"].is_null());
+
+    let path = format!("/api/platform/tenants/{tenant}/hosts");
+    let (s, b) = send(
+        &router,
+        Method::POST,
+        &path,
+        "admin.stemic.test",
+        origin,
+        Some(&platform),
+        json!({"label": label, "base_domain": "stemic.test"}),
+    )
+    .await;
+    assert_eq!(s, StatusCode::CREATED, "{b:?}");
+    let (s, b) = send(
+        &router,
+        Method::GET,
+        "/api/address",
+        &host,
+        origin,
+        Some(&owner),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{b:?}");
+    assert_eq!(b["origin"], format!("https://{host}"));
+
+    // An ISP's own domain wins over the Stemic name.
+    let own = format!("www.{label}.example.org");
+    let (s, b) = send(
+        &router,
+        Method::POST,
+        &path,
+        "admin.stemic.test",
+        origin,
+        Some(&platform),
+        json!({"custom_host": own}),
+    )
+    .await;
+    assert_eq!(s, StatusCode::CREATED, "{b:?}");
+    let (_, b) = send(
+        &router,
+        Method::GET,
+        "/api/address",
+        &host,
+        origin,
+        Some(&owner),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(b["origin"], format!("https://{own}"));
+
+    // With addresses switched off (local development) nothing is rewritten.
+    let r = app.get("/api/address", &owner).await;
+    assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
+    assert!(r.body["origin"].is_null());
+}

@@ -26,6 +26,20 @@ pub async fn whoami(State(state): State<AppState>, headers: HeaderMap) -> ApiRes
     }))
 }
 
+/// The address this ISP's customers and staff should use, for the links shown in settings.
+/// `origin` is null when no address has been handed out; the page then uses its own address.
+pub async fn mine(State(state): State<AppState>, ctx: AuthContext) -> ApiResult<Json<Value>> {
+    ctx.require_signed_in()?;
+    let tenant = ctx
+        .tenant
+        .as_ref()
+        .ok_or(ApiError::NoTenantSelected)?
+        .tenant_id;
+    Ok(Json(
+        json!({ "origin": host::public_origin(&state, tenant).await }),
+    ))
+}
+
 /// The configured addresses, for the platform's "choose an address" form.
 pub async fn settings(State(state): State<AppState>, ctx: AuthContext) -> ApiResult<Json<Value>> {
     ctx.require_platform(PlatformPermission::TenantsRead)?;

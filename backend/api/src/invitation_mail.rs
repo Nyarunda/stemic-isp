@@ -133,11 +133,16 @@ fn submit(path: &str, from: &str, body: String) -> bool {
 
 /// True means the local relay accepted the message, not inbox delivery.
 /// The permit stays with the blocking task if the HTTP request is cancelled.
-pub async fn deliver(state: &AppState, email: &str, token: &str) -> bool {
+pub async fn deliver(state: &AppState, email: &str, token: &str, isp_origin: Option<&str>) -> bool {
     let Some(from) = state.config.invitation_mail_from.as_ref() else {
         return false;
     };
-    let Some(body) = message(from, email, &state.config.app_origin, token) else {
+    let Some(body) = message(
+        from,
+        email,
+        isp_origin.unwrap_or(&state.config.app_origin),
+        token,
+    ) else {
         return false;
     };
     // A short burst waits for a submission slot instead of being marked failed.

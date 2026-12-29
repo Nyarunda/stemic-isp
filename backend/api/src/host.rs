@@ -156,6 +156,28 @@ pub fn may_sign_in(surface: &Surface, platform_staff: bool, member_of: &[Uuid]) 
     }
 }
 
+/// The address an ISP's own people and customers should be given: its own domain if it has one,
+/// otherwise its Stemic name. `None` when addresses are not switched on or none has been handed
+/// out, so callers fall back to the main address.
+pub async fn public_origin(state: &AppState, tenant_id: Uuid) -> Option<String> {
+    if !state.config.hosts.enforced() {
+        return None;
+    }
+    let mut tx = crate::db::begin_scoped(&state.pool, &crate::db::Scope::system_worker())
+        .await
+        .ok()?;
+    let host: Option<String> = sqlx::query_scalar(
+        "SELECT host FROM isp.tenant_hosts WHERE tenant_id = $1 \
+         ORDER BY (kind = 'custom') DESC, created_at, host LIMIT 1",
+    )
+    .bind(tenant_id)
+    .fetch_optional(&mut *tx)
+    .await
+    .ok()?;
+    tx.commit().await.ok()?;
+    host.map(|h| format!("https://{h}"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
