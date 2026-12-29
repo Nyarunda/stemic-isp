@@ -102,10 +102,13 @@ pub async fn list(
     Query(query): Query<ListQuery>,
 ) -> ApiResult<Json<Vec<CustomerView>>> {
     let tenant = ctx.require_tenant(Permission::CustomersRead)?;
+    // "no_pass" is active customers whose paid period has ended (or never began).
+    let no_pass = query.status.as_deref() == Some("no_pass");
     let status = match query.status.as_deref() {
         None | Some("") => None,
+        Some("no_pass") => Some("active".to_string()),
         Some(s @ ("active" | "suspended" | "closed")) => Some(s.to_string()),
-        Some(_) => return Err(bad("status must be active, suspended or closed")),
+        Some(_) => return Err(bad("status must be active, suspended, closed or no_pass")),
     };
     let search = query.search.as_deref().map(str::trim).unwrap_or("");
     if search.chars().count() > 64 {
@@ -126,6 +129,11 @@ pub async fn list(
         "SELECT {FIELDS} FROM isp.customers WHERE tenant_id=$1 \
            AND ($2::uuid IS NULL OR id>$2) \
            AND ($3::text IS NULL OR status=$3) \
+           AND (NOT $8::boolean OR NOT EXISTS ( \
+                SELECT 1 FROM isp.subscriptions sub \
+                  JOIN isp.subscription_periods sp ON sp.tenant_id = sub.tenant_id AND sp.subscription_id = sub.id \
+                 WHERE sub.tenant_id = customers.tenant_id AND sub.customer_id = customers.id \
+                   AND sp.starts_at <= now() AND sp.ends_at > now())) \
            AND ($4::text IS NULL OR lower(name) LIKE $4 OR account_number LIKE $5 \
                 OR ($6::text IS NOT NULL AND phone LIKE $6)) \
          ORDER BY id LIMIT $7"
@@ -137,6 +145,7 @@ pub async fn list(
     .bind(number_like)
     .bind(phone_like)
     .bind(query.limit.unwrap_or(50).clamp(1, 200))
+    .bind(no_pass)
     .fetch_all(&mut *tx)
     .await?;
     tx.commit().await?;

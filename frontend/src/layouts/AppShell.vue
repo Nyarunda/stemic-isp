@@ -76,6 +76,7 @@ const groups = computed<{ label: string; items: NavItem[] }[]>(() => [
     items: [
       { to: '/readiness', label: 'Go-live checklist', show: can('tenant.manage') },
       { to: '/customers', label: 'Customers', show: can('customers.read') },
+      { to: '/customers?status=no_pass', label: 'No active pass', show: can('customers.read') },
       { to: '/tickets', label: 'Support tickets', show: can('tickets.read') },
       { to: '/plans', label: 'Plans and services', show: can('plans.read') },
       { to: '/agents', label: 'Agents and vouchers', show: can('vouchers.read') },
@@ -119,10 +120,14 @@ const groups = computed<{ label: string; items: NavItem[] }[]>(() => [
 // one ISP's page): the longest matching address wins, so /sms/campaigns does not also light up /sms.
 const activeTo = computed(() => {
   const path = route.path
+  const withFilter = path === '/customers' && route.query.status === 'no_pass' ? '/customers?status=no_pass' : path
   let best = ''
   for (const group of groups.value) {
     for (const item of group.items) {
-      if (item.show && (path === item.to || path.startsWith(item.to + '/')) && item.to.length > best.length) best = item.to
+      if (!item.show || item.to.length <= best.length) continue
+      // An entry with a filter only lights up for that filter; the others match their address and sub-pages.
+      const hit = item.to.includes('?') ? withFilter === item.to : path === item.to || path.startsWith(item.to + '/')
+      if (hit) best = item.to
     }
   }
   return best

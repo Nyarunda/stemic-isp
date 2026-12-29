@@ -36,10 +36,21 @@ pub async fn summary(State(state): State<AppState>, ctx: AuthContext) -> ApiResu
             .bind(tenant.tenant_id)
             .fetch_one(&mut *tx)
             .await?;
+        // Active customers whose paid period has ended, or who have never had one.
+        let no_pass: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM isp.customers c WHERE c.tenant_id = $1 AND c.status = 'active' \
+               AND NOT EXISTS (SELECT 1 FROM isp.subscriptions sub \
+                     JOIN isp.subscription_periods sp ON sp.tenant_id = sub.tenant_id AND sp.subscription_id = sub.id \
+                    WHERE sub.tenant_id = c.tenant_id AND sub.customer_id = c.id \
+                      AND sp.starts_at <= now() AND sp.ends_at > now())",
+        )
+        .bind(tenant.tenant_id)
+        .fetch_one(&mut *tx)
+        .await?;
         out.insert(
             "customers".into(),
             json!({ "total": total, "active": active, "suspended": suspended,
-                    "closed": closed, "new_7_days": new_week }),
+                    "closed": closed, "new_7_days": new_week, "no_pass": no_pass }),
         );
     }
 
@@ -99,6 +110,15 @@ pub async fn summary(State(state): State<AppState>, ctx: AuthContext) -> ApiResu
         .bind(PAYMENT_DAYS)
         .fetch_all(&mut *tx)
         .await?;
+        // Everything received this calendar month, business time.
+        let month: i64 = sqlx::query_scalar(
+            "SELECT COALESCE(sum(amount_minor), 0)::bigint FROM isp.payments WHERE tenant_id = $1 \
+               AND date_trunc('month', received_at AT TIME ZONE $2) = date_trunc('month', now() AT TIME ZONE $2)",
+        )
+        .bind(tenant.tenant_id)
+        .bind(BUSINESS_TZ)
+        .fetch_one(&mut *tx)
+        .await?;
         let total: i64 = rows.iter().map(|r| r.1).sum();
         let today = rows.last().map_or(0, |r| r.1);
         let days: Vec<Value> = rows
@@ -107,7 +127,7 @@ pub async fn summary(State(state): State<AppState>, ctx: AuthContext) -> ApiResu
             .collect();
         out.insert(
             "payments".into(),
-            json!({ "days": days, "today_minor": today, "total_minor": total, "currency": "KES" }),
+            json!({ "days": days, "today_minor": today, "total_minor": total, "month_minor": month, "currency": "KES" }),
         );
     }
 
