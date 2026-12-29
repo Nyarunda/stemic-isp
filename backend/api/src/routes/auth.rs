@@ -204,6 +204,7 @@ async fn record_login_result(
 pub async fn login(
     State(state): State<AppState>,
     meta: ClientMeta,
+    headers: axum::http::HeaderMap,
     Json(request): Json<LoginRequest>,
 ) -> ApiResult<Response> {
     state.auth_limit.check(meta.ip.as_deref())?;
@@ -294,9 +295,33 @@ pub async fn login(
     record_login_result(&mut tx, &state, user_id, true).await?;
     db::apply_scope(&mut tx, &Scope::user(user_id)).await?;
     let member_of = memberships(&mut tx, user_id).await?;
-    let initial_tenant = match member_of.as_slice() {
-        [only] => Some(only.tenant_id),
-        _ => None,
+    // Each kind of person signs in on their own address only. The refusal is the same as a wrong
+    // password, so it reveals nothing about the account.
+    let surface = crate::host::surface(&state, &headers).await?;
+    let is_platform: bool =
+        sqlx::query_scalar("SELECT is_platform_staff FROM isp.users WHERE id = $1")
+            .bind(user_id)
+            .fetch_one(&mut *tx)
+            .await?;
+    let member_ids: Vec<Uuid> = member_of.iter().map(|m| m.tenant_id).collect();
+    if !crate::host::may_sign_in(&surface, is_platform, &member_ids) {
+        audit::record(
+            &mut tx,
+            &AuditEvent::new("auth.login", Outcome::Denied)
+                .actor(user_id)
+                .ip(ip)
+                .details(json!({ "reason": "wrong_address" })),
+        )
+        .await?;
+        tx.commit().await?;
+        return Err(ApiError::InvalidCredentials);
+    }
+    let initial_tenant = match &surface {
+        crate::host::Surface::Isp { tenant_id, .. } => Some(*tenant_id),
+        _ => match member_of.as_slice() {
+            [only] => Some(only.tenant_id),
+            _ => None,
+        },
     };
 
     let new_token = token::generate();

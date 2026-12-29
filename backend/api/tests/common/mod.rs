@@ -102,6 +102,7 @@ async fn setup_full(
         sms,
         portal_mock_payments: true,
         radius_token_sha256: Some(<[u8; 32]>::from(Sha256::digest(RADIUS_TOKEN.as_bytes()))),
+        hosts: Default::default(),
     };
     let state = AppState::new(app_pool.clone(), config);
     Some(TestApp {

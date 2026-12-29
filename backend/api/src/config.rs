@@ -35,6 +35,8 @@ pub struct Config {
     pub portal_mock_payments: bool,
     /// SHA-256 of the token FreeRADIUS must present. Unset: no RADIUS authorization endpoint.
     pub radius_token_sha256: Option<[u8; 32]>,
+    /// Separate addresses for platform admin, platform support and each ISP. Off unless set.
+    pub hosts: crate::host::HostPlan,
 }
 
 impl fmt::Debug for Config {
@@ -161,6 +163,7 @@ impl Config {
             sms,
             portal_mock_payments,
             radius_token_sha256,
+            hosts: crate::host::HostPlan::from_env().map_err(ConfigError::Invalid)?,
             session_idle: Duration::minutes(optional_number("SESSION_IDLE_MINUTES", 30_i64)?),
             session_absolute: Duration::hours(optional_number("SESSION_ABSOLUTE_HOURS", 12_i64)?),
             max_failed_logins: optional_number("MAX_FAILED_LOGINS", 5)?,
