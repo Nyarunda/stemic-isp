@@ -64,7 +64,7 @@ async function run(dryRun: boolean) {
     <p v-if="error" class="error-text" role="alert">{{ error }}</p>
     <p v-if="done" class="notice" role="status">{{ done }} customers added.</p>
 
-    <div class="card">
+    <div :class="{ card: !props.embedded }">
       <div class="card-content stack">
         <div class="field"><label for="imp-file">CSV file</label><input id="imp-file" class="input" type="file" accept=".csv,text/csv" :disabled="!canManage || busy" @change="pick" /></div>
         <div class="field"><label for="imp-text">Or paste it here</label>
@@ -77,7 +77,7 @@ async function run(dryRun: boolean) {
       </div>
     </div>
 
-    <div v-if="report && report.dry_run" class="card">
+    <div v-if="report && report.dry_run" :class="{ card: !props.embedded }">
       <div class="card-header"><h2>Check result</h2></div>
       <div class="card-content">
         <p>{{ report.rows }} rows checked. <strong>{{ report.problems }}</strong> need fixing.</p>
