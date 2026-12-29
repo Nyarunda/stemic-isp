@@ -1,9 +1,9 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { useRouter } from 'vue-router'
 import { api, formatTime } from '../api'
 import { can, session } from '../session'
 import { notify } from '../ui'
+import TicketDialog from '../components/TicketDialog.vue'
 import RowActions, { type Action } from '../components/RowActions.vue'
 import AppDialog from '../components/AppDialog.vue'
 
@@ -14,7 +14,6 @@ interface Incident {
 }
 interface IncidentPage { items: Incident[]; routers: number; routers_checked: number; checks_active: boolean }
 
-const router = useRouter()
 const data = ref<IncidentPage | null>(null)
 const loading = ref(true)
 const busy = ref(false)
@@ -43,6 +42,8 @@ async function load(quiet = false) {
     if (request === generation) error.value = e instanceof Error ? e.message : String(e)
   } finally { if (request === generation) loading.value = false }
 }
+// A linked ticket opens in a window over this list.
+const ticketView = ref('')
 function actions(i: Incident): Action[] {
   const list: Action[] = []
   if (canManage.value && i.state === 'open' && !i.acknowledged_at) list.push({ key: 'ack', label: 'Acknowledge', icon: 'check', short: 'Ack' })
@@ -52,7 +53,7 @@ function actions(i: Incident): Action[] {
 }
 async function act(i: Incident, key: string) {
   if (busy.value) return
-  if (key === 'view' && i.ticket_id) { void router.push('/tickets/' + i.ticket_id); return }
+  if (key === 'view' && i.ticket_id) { ticketView.value = i.ticket_id; return }
   if (key === 'ticket') { confirm.value = i; return }
   if (key !== 'ack') return
   busy.value = true; error.value = ''
@@ -136,6 +137,7 @@ watch(() => session.me?.active_tenant?.id, () => { data.value = null; void load(
         </div>
       </div>
     </AppDialog>
+    <TicketDialog v-if="ticketView" :ticket-id="ticketView" @close="ticketView = ''" />
   </div>
   <p v-else class="error-text" role="alert">You do not have permission to view network incidents.</p>
 </template>

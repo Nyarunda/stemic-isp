@@ -8,8 +8,10 @@ import {
 } from '../api'
 import { can, session } from '../session'
 
+// The page, or (embedded) a window opened from the customer list; the window passes the customer id.
+const props = defineProps<{ customerRef?: string; embedded?: boolean }>()
 const route = useRoute()
-const customerId = computed(() => String(route.params.id))
+const customerId = computed(() => props.customerRef ?? String(route.params.id))
 const customer = ref<Customer | null>(null)
 const subscription = ref<Subscription | null>(null)
 const wallet = ref<Wallet | null>(null)
@@ -208,7 +210,7 @@ onUnmounted(() => { generation++ })
 
 <template>
   <div class="stack">
-    <div class="page-header">
+    <div v-if="!embedded" class="page-header">
       <div>
         <h1>{{ customer?.name ?? 'Customer' }} billing</h1>
         <p class="description">Account <span class="mono">{{ customer?.account_number ?? '' }}</span>. Money is in the wallet; invoices are paid from it automatically.</p>
