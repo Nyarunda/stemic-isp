@@ -455,6 +455,7 @@ pub async fn list_messages(
                     | "invoice_due"
                     | "invoice_overdue"
                     | "subscription_expiry"
+                    | "campaign"
             )
         })
         || !valid_date(&filter.from)

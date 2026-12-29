@@ -35,6 +35,7 @@ pub enum Kind {
     MpesaAlert,
     TicketEscalation,
     NetworkAlert,
+    Campaign,
 }
 
 impl Kind {
@@ -49,6 +50,7 @@ impl Kind {
             Kind::MpesaAlert => "mpesa_alert",
             Kind::TicketEscalation => "ticket_escalation",
             Kind::NetworkAlert => "network_alert",
+            Kind::Campaign => "campaign",
         }
     }
 
@@ -63,6 +65,7 @@ impl Kind {
             "mpesa_alert" => Kind::MpesaAlert,
             "ticket_escalation" => Kind::TicketEscalation,
             "network_alert" => Kind::NetworkAlert,
+            "campaign" => Kind::Campaign,
             _ => return None,
         })
     }
@@ -72,7 +75,7 @@ impl Kind {
     pub fn is_reminder(self) -> bool {
         matches!(
             self,
-            Kind::InvoiceDue | Kind::InvoiceOverdue | Kind::SubscriptionExpiry
+            Kind::InvoiceDue | Kind::InvoiceOverdue | Kind::SubscriptionExpiry | Kind::Campaign
         )
     }
 }
@@ -110,6 +113,8 @@ impl Row {
                 Kind::InvoiceDue => self.invoice_due_enabled,
                 Kind::InvoiceOverdue => self.invoice_overdue_enabled,
                 Kind::SubscriptionExpiry => self.expiry_enabled,
+                // Sent only when staff create one; the ISP's SMS switch above still gates it.
+                Kind::Campaign => true,
             }
     }
 }

@@ -31,6 +31,7 @@ const router = createRouter({
         { path: 'plans', component: () => import('./views/PlansView.vue') },
         { path: 'mpesa', component: () => import('./views/MpesaReceiptsView.vue') },
         { path: 'sms', component: () => import('./views/SmsSettingsView.vue') },
+        { path: 'sms/campaigns', component: () => import('./views/SmsCampaignsView.vue'), meta: { permission: 'customers.read' } },
         { path: 'agents', component: () => import('./views/AgentsView.vue') },
         { path: 'online', component: () => import('./views/OnlineView.vue') },
         { path: 'network/incidents', component: () => import('./views/NetworkIncidentsView.vue') },
