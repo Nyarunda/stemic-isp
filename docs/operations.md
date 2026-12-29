@@ -110,3 +110,15 @@ Each ISP either sends through its own provider login (the default) or through yo
 ## Importing customers from a CSV
 
 Customers, then Import from CSV. The first row names the columns: `name` and `phone` required; `email`, `site`, `notes` optional (quote a field that holds commas or line breaks). Up to 500 customers or 400 KB per file. "Check the file" lists every row that needs fixing and adds no one; "Add these customers" works only when every row is good, so a file never half-imports. A number already used by a live customer of the ISP, or repeated in the file, is a bad row, so running the same file twice adds nobody. Only the customer count is written to the audit log. Nothing is sent to any router, and no one is texted. Importing existing voucher codes or payment history is not built.
+
+## ISPs that do not use email
+
+Email is optional everywhere. Three ways to give a person access:
+
+1. **Invitation by email** (unchanged): the person chooses their own password from a link.
+2. **A sign-in handed over** (new): a username, optionally a mobile number or email, and a temporary password. The person signs in with the username or the mobile number, must change the password at first sign-in, and sets up two-step sign-in. The temporary password is shown once and expires after 72 hours.
+   - Platform support gives a new ISP, or one awaiting or without an owner, its owner this way: `POST /api/platform/tenants/direct` (new ISP) and `POST /api/platform/tenants/{id}/owner-sign-in`.
+   - An ISP owner or administrator gives staff a sign-in: `POST /api/users/direct` (role no higher than their own).
+3. **Reset by the ISP**: `POST /api/users/{id}/reset-password` issues a new temporary password and ends the person's sessions. It works only for accounts that ISP created with a handed-over sign-in and that belong to no other ISP. Never your own account, never someone ranked above you, never an account that joined by invitation (those people reset their own password). The ISP's own staff do this; Stemic support does not hold their passwords.
+
+Nothing here sends email or SMS. The temporary password is given to the person by whoever created it, so hand it over in person or by a channel you trust. It is never written to logs or audit entries (the audit trail records who did it and the username only).
