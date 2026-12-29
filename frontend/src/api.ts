@@ -264,12 +264,12 @@ export interface BillingReport {
 }
 
 export interface DashboardSummary {
-  customers?: { total: number; active: number; suspended: number; closed: number; new_7_days: number }
+  customers?: { total: number; active: number; suspended: number; closed: number; new_7_days: number; no_pass?: number }
   tickets?: {
     open: number; in_progress: number; pending_customer: number; unassigned: number; high_priority: number; late: number
     attention: { id: string; number: number; subject: string; status: string; priority: string; created_at: string; sla_state: 'ok' | 'breached' }[]
   }
-  payments?: { days: { day: string; amount_minor: number; count: number }[]; today_minor: number; total_minor: number; currency: string }
+  payments?: { days: { day: string; amount_minor: number; count: number }[]; today_minor: number; total_minor: number; month_minor?: number; currency: string }
   routers?: { active: number; retired: number; with_incidents?: number }
 }
 
