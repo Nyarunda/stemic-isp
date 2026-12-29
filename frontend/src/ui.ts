@@ -4,6 +4,7 @@ type Notice = 'saved' | 'created' | 'invited' | 'updated' | 'failed' | 'busy' | 
   | 'codeSent' | 'verified' | 'codeInvalid' | 'verificationExpired' | 'smsUnavailable' | 'requestSent' | 'replySent' | 'keyIssued'
   | 'requestClosed' | 'openLimit' | 'copied' | 'copyFailed' | 'removedFromDevice' | 'accessKeyInvalid'
   | 'signInFailed' | 'originBlocked' | 'unreachable'
+  | 'mfaInvalid' | 'mfaSetupFailed'
   | 'incidentAcknowledged' | 'incidentTicket'
   | 'staffCreated' | 'permissionsSaved' | 'staffSuspended' | 'staffReactivated' | 'passwordReset'
 const messages: Record<Notice, string> = {
@@ -22,6 +23,8 @@ const messages: Record<Notice, string> = {
   signInFailed:'Sign-in failed. Check your details and try again.',
   originBlocked:'This address is not allowed to sign in. Open the app at its configured address.',
   unreachable:'Could not reach the server. Check your connection and try again.',
+  mfaInvalid:'That code is not valid.',
+  mfaSetupFailed:'Could not start two-step setup. Try again.',
   incidentAcknowledged:'Incident acknowledged.', incidentTicket:'Ticket opened for the incident.',
   staffCreated:'Staff member created.', permissionsSaved:'Permissions updated.', staffSuspended:'Staff member suspended.',
   staffReactivated:'Staff member reactivated.', passwordReset:'New temporary password issued.',
