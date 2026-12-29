@@ -4,6 +4,10 @@
 
 mod common;
 
+/// `run_once` works through every queued notice in the database, so these two tests must not
+/// run at the same time or one sends the other's message.
+static ONE_AT_A_TIME: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 use axum::http::{Method, StatusCode};
 use isp_api::sms::SmsConfig;
 use isp_api::sms_notices::run_once;
@@ -30,6 +34,7 @@ fn sender() -> SmsConfig {
 
 #[tokio::test]
 async fn credits_are_used_one_per_text_and_an_empty_isp_stops_sending() {
+    let _one_at_a_time = ONE_AT_A_TIME.lock().await;
     let Some(app) = common::setup_with_sms(sender()).await else {
         return;
     };
@@ -131,6 +136,7 @@ async fn credits_are_used_one_per_text_and_an_empty_isp_stops_sending() {
 
 #[tokio::test]
 async fn an_isp_on_the_platform_provider_sends_with_the_platform_login_and_credits() {
+    let _one_at_a_time = ONE_AT_A_TIME.lock().await;
     let dir = std::env::temp_dir().join(format!("sms-source-{}", Uuid::new_v4()));
     std::fs::create_dir(&dir).unwrap();
     let script = dir.join("send");
