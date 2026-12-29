@@ -19,7 +19,7 @@ const filter = reactive({ state: '', kind: '', from: '', to: '' })
 const canResend = computed(() => can('customers.manage'))
 const kindLabels: Record<string, string> = {
   payment_receipt: 'Payment receipt', hotspot_pass: 'Hotspot pass', test: 'Test',
-  invoice_due: 'Invoice due', invoice_overdue: 'Invoice overdue', subscription_expiry: 'Plan expiry',
+  invoice_due: 'Invoice due', invoice_overdue: 'Invoice overdue', subscription_expiry: 'Plan expiry', campaign: 'Campaign',
 }
 const kindLabel = (k: string) => kindLabels[k] ?? k
 const stateLabel = (s: string) => ({ queued: 'Pending', sent: 'Sent', failed: 'Failed', skipped: 'Not sent' } as Record<string, string>)[s] ?? s

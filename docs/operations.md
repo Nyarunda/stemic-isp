@@ -54,3 +54,7 @@ right", never as proof the system is healthy.
 ## Site down and back texts
 
 When a router has an open "unreachable" incident the support line gets one text, and one more when it recovers. The number is the ISP's ticket escalation number (Support > SLA settings) and the ISP's SMS switch must be on. Texts name the router only. Each incident texts once per state, so repeats do not pile up. Pause of new purchases when every router is down is a separate switch on the portal settings page.
+
+## SMS campaigns
+
+Staff with customer-manage permission can send one message (160 characters) to all customers or to hotspot buyers of the last 90 days, from SMS campaigns in the menu, and save templates. Campaign texts are normal notices: ISP SMS switch, opt-out list, daily cap, 8am-8pm sending window and the provider login all apply, a number is texted once per campaign, and a campaign over 2000 numbers is refused. Campaign text is never written to logs or audit details; the audit entry records only the group and the count.

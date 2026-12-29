@@ -41,8 +41,8 @@ use crate::routes::{
     auth as auth_routes, billing, billing_settings, customers, health, invitations,
     journal as journal_routes, mpesa, mpesa_callbacks, mpesa_receipts as mpesa_receipt_routes,
     phone, plans, platform, platform_staff, platform_support, portal, refunds, reports, reversal,
-    routers, settlement, sms as sms_routes, subscriptions, support_portal, tenant, voucher_voids,
-    vouchers, wireguard,
+    routers, settlement, sms as sms_routes, sms_campaigns, subscriptions, support_portal, tenant,
+    voucher_voids, vouchers, wireguard,
 };
 use crate::state::AppState;
 
@@ -337,6 +337,18 @@ pub fn app(state: AppState) -> Router {
         .route(
             "/mpesa/conflicts/{id}/resolve",
             post(mpesa_receipt_routes::resolve_conflict),
+        )
+        .route(
+            "/sms/templates",
+            get(sms_campaigns::list_templates).post(sms_campaigns::create_template),
+        )
+        .route(
+            "/sms/templates/{id}",
+            axum::routing::delete(sms_campaigns::delete_template),
+        )
+        .route(
+            "/sms/campaigns",
+            get(sms_campaigns::list_campaigns).post(sms_campaigns::create_campaign),
         )
         .route("/sms/provider", put(sms_routes::put_provider))
         .route("/sms/test", post(sms_routes::send_test))

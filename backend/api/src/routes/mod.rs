@@ -29,6 +29,7 @@ pub mod reversal;
 pub mod routers;
 pub mod settlement;
 pub mod sms;
+pub mod sms_campaigns;
 pub mod subscriptions;
 pub mod support_portal;
 pub mod tenant;
