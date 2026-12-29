@@ -13,6 +13,8 @@ const tabs = computed(() =>
     { key: 'members', label: 'Staff', show: canPlatform('platform.members.read') },
     { key: 'transactions', label: 'Transactions', show: canPlatform('platform.transactions.read') },
     { key: 'audit', label: 'Activity', show: canPlatform('platform.audit.read') },
+    { key: 'hosts', label: 'Web addresses', show: canPlatform('platform.tenants.read') },
+    { key: 'sms', label: 'SMS credits', show: canPlatform('platform.tenants.read') },
   ].filter((t) => t.show),
 )
 const tab = ref('')
@@ -21,6 +23,10 @@ const entries = ref<JournalEntry[]>([])
 const audit = ref<AuditRow[]>([])
 const error = ref('')
 const loading = ref(false)
+// Activity log split by outcome.
+const auditView = ref<'all' | 'success' | 'problem'>('all')
+const auditFilters: { key: 'all' | 'success' | 'problem'; label: string }[] = [{ key: 'all', label: 'All' }, { key: 'success', label: 'Succeeded' }, { key: 'problem', label: 'Failed or refused' }]
+const auditShown = computed(() => audit.value.filter((r) => auditView.value === 'all' || (auditView.value === 'success') === (r.outcome === 'success')))
 
 const total = (e: JournalEntry) => e.lines.reduce((sum, l) => sum + l.debit_minor, 0)
 
@@ -32,6 +38,7 @@ async function open(key: string) {
   try {
     if (key === 'members') members.value = await api<Member[]>('GET', `${base}/members`)
     if (key === 'transactions') entries.value = await api<JournalEntry[]>('GET', `${base}/journal/entries?limit=100`)
+    if (key === 'hosts' || key === 'sms') { /* these panels load themselves */ }
     if (key === 'audit') audit.value = await api<AuditRow[]>('GET', `${base}/audit?limit=200`)
   } catch (e) {
     error.value = e instanceof ApiError ? e.message : String(e)
@@ -48,10 +55,10 @@ onMounted(() => {
 <template>
   <div class="stack">
     <p class="muted">Read-only. Each view is recorded in this ISP's activity log under your name.</p>
-    <div class="tabs" role="tablist">
+    <div class="tabs" role="tablist" aria-label="Support view sections">
       <button
-        v-for="t in tabs" :key="t.key" type="button" role="tab" class="btn btn-sm"
-        :class="tab === t.key ? '' : 'btn-outline'" :aria-selected="tab === t.key" @click="open(t.key)"
+        v-for="t in tabs" :key="t.key" type="button" role="tab" class="tab"
+        :class="{ active: tab === t.key }" :aria-selected="tab === t.key" @click="open(t.key)"
       >{{ t.label }}</button>
     </div>
     <p v-if="tabs.length === 0" class="empty">You have no support permissions for ISP data.</p>
@@ -103,11 +110,14 @@ onMounted(() => {
     </div>
 
     <div v-if="tab === 'audit' && !loading" class="card card-flush">
+      <div class="subtabs" role="tablist" aria-label="Activity filter">
+        <button v-for="f in auditFilters" :key="f.key" type="button" role="tab" class="pill" :class="{ active: auditView === f.key }" :aria-selected="auditView === f.key" @click="auditView = f.key">{{ f.label }}</button>
+      </div>
       <div class="table-wrap">
         <table>
           <thead><tr><th>When</th><th>Who</th><th>Action</th><th>Outcome</th></tr></thead>
           <tbody>
-            <tr v-for="row in audit" :key="row.id">
+            <tr v-for="row in auditShown" :key="row.id">
               <td class="muted">{{ formatTime(row.occurred_at) }}</td>
               <td>{{ row.actor_email ?? (row.acting_as_platform ? `Stemic support${row.details.staff ? ` (${String(row.details.staff)})` : ''}` : '—') }}</td>
               <td class="mono">{{ row.action }}</td>
@@ -115,15 +125,22 @@ onMounted(() => {
             </tr>
           </tbody>
         </table>
-        <p v-if="audit.length === 0" class="empty">No activity.</p>
+        <p v-if="auditShown.length === 0" class="empty">No activity.</p>
       </div>
     </div>
-    <TenantHostsCard :tenant-id="tenantId" />
-    <TenantSmsCreditsCard :tenant-id="tenantId" />
+    <TenantHostsCard v-if="tab === 'hosts'" :tenant-id="tenantId" />
+    <TenantSmsCreditsCard v-if="tab === 'sms'" :tenant-id="tenantId" />
   </div>
 </template>
 
 <style scoped>
-.tabs { display: flex; gap: 6px; }
+.tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--border); flex-wrap: wrap; }
+.tab { appearance: none; background: none; border: 0; border-bottom: 2px solid transparent; padding: 8px 12px; margin-bottom: -1px; font: inherit; font-weight: 500; color: var(--muted-foreground); cursor: pointer; }
+.tab:hover { color: var(--foreground); }
+.tab.active { color: var(--foreground); border-bottom-color: var(--foreground); }
+.tab:focus-visible { outline: 2px solid var(--ring); outline-offset: -2px; border-radius: var(--radius-sm); }
+.subtabs { display: flex; gap: 6px; padding: 10px 12px; border-bottom: 1px solid var(--border); }
+.pill { appearance: none; background: none; border: 1px solid var(--border); border-radius: 999px; padding: 3px 10px; font: inherit; font-size: 12px; color: var(--muted-foreground); cursor: pointer; }
+.pill.active { background: var(--foreground); border-color: var(--foreground); color: var(--background); }
 .stack { display: grid; gap: 12px; }
 </style>
