@@ -45,7 +45,24 @@ onMounted(() => { document.addEventListener('pointerdown', outside); window.addE
 onBeforeUnmount(() => { document.removeEventListener('pointerdown', outside); window.removeEventListener('resize', place); window.removeEventListener('scroll', scroll, true) })
 </script>
 <template>
-  <button v-if="actions.length" ref="trigger" class="btn btn-outline btn-sm" type="button" :aria-label="label" aria-haspopup="menu" :aria-expanded="open" :disabled="disabled" @keydown="keydown" @click="open ? close(true) : show()">Actions <span aria-hidden="true">▾</span></button>
+  <button
+    v-if="actions.length"
+    ref="trigger"
+    class="icon-btn"
+    type="button"
+    :aria-label="label"
+    aria-haspopup="menu"
+    :aria-expanded="open"
+    :disabled="disabled"
+    @keydown="keydown"
+    @click="open ? close(true) : show()"
+  >
+    <svg viewBox="0 0 20 20" width="16" height="16" fill="currentColor" aria-hidden="true">
+      <circle cx="4" cy="10" r="1.5" />
+      <circle cx="10" cy="10" r="1.5" />
+      <circle cx="16" cy="10" r="1.5" />
+    </svg>
+  </button>
   <Teleport to="body">
     <div v-if="open" ref="menu" class="row-menu" role="menu" :aria-label="label" :style="position" @keydown="keydown">
       <button v-for="action in actions" :key="action.key" type="button" role="menuitem" tabindex="-1" :class="{ destructive: action.destructive }" @click="choose(action.key)">{{ action.label }}</button>
@@ -53,6 +70,13 @@ onBeforeUnmount(() => { document.removeEventListener('pointerdown', outside); wi
   </Teleport>
 </template>
 <style scoped>
+.icon-btn {
+  display: inline-grid; place-items: center; width: 28px; height: 28px; padding: 0;
+  border: 1px solid transparent; border-radius: var(--radius-md); background: transparent;
+  color: var(--muted-foreground); cursor: pointer;
+}
+.icon-btn:hover, .icon-btn:focus-visible { background: var(--accent); color: var(--foreground); outline: none; }
+.icon-btn:disabled { opacity: 0.5; cursor: not-allowed; }
 .row-menu { position:fixed; z-index:30; display:grid; width:min(200px,calc(100vw - 16px)); max-height:calc(100dvh - 16px); overflow:auto; padding:6px; background:var(--popover); color:var(--foreground); border:1px solid var(--border); border-radius:var(--radius-lg); box-shadow:var(--shadow-md); }
 .row-menu button { background:transparent; border:0; color:inherit; text-align:left; padding:10px; border-radius:var(--radius-sm); font:inherit; cursor:pointer; }
 .row-menu button:hover,.row-menu button:focus-visible { background:var(--accent); outline:2px solid var(--ring); }
