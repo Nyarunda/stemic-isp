@@ -23,10 +23,26 @@ const entries = ref<JournalEntry[]>([])
 const audit = ref<AuditRow[]>([])
 const error = ref('')
 const loading = ref(false)
-// Activity log split by outcome.
-const auditView = ref<'all' | 'success' | 'problem'>('all')
-const auditFilters: { key: 'all' | 'success' | 'problem'; label: string }[] = [{ key: 'all', label: 'All' }, { key: 'success', label: 'Succeeded' }, { key: 'problem', label: 'Failed or refused' }]
-const auditShown = computed(() => audit.value.filter((r) => auditView.value === 'all' || (auditView.value === 'success') === (r.outcome === 'success')))
+// Activity log split into kinds by the start of the action name, plus a Failed filter.
+type AuditKind = 'all' | 'access' | 'money' | 'customers' | 'network' | 'support' | 'failed'
+const kindPrefixes: Record<Exclude<AuditKind, 'all' | 'failed'>, string[]> = {
+  access: ['auth.', 'device.', 'invitations.', 'secrets.'],
+  money: ['payments.', 'invoices.', 'journal.', 'billing.', 'mpesa.', 'accounts.'],
+  customers: ['customers.', 'customer.', 'plans.', 'services.', 'hotspot.', 'portal.'],
+  network: ['routers.', 'network.', 'session.'],
+  support: ['platform.', 'sms.'],
+}
+const auditFilters: { key: AuditKind; label: string }[] = [
+  { key: 'all', label: 'All' }, { key: 'access', label: 'Sign-in and access' }, { key: 'money', label: 'Money' },
+  { key: 'customers', label: 'Customers and plans' }, { key: 'network', label: 'Network' }, { key: 'support', label: 'Support and SMS' }, { key: 'failed', label: 'Failed or refused' },
+]
+const auditView = ref<AuditKind>('all')
+const auditShown = computed(() => audit.value.filter((r) => {
+  const k = auditView.value
+  if (k === 'all') return true
+  if (k === 'failed') return r.outcome !== 'success'
+  return kindPrefixes[k].some((prefix) => r.action.startsWith(prefix))
+}))
 
 const total = (e: JournalEntry) => e.lines.reduce((sum, l) => sum + l.debit_minor, 0)
 
@@ -139,7 +155,7 @@ onMounted(() => {
 .tab:hover { color: var(--foreground); }
 .tab.active { color: var(--foreground); border-bottom-color: var(--foreground); }
 .tab:focus-visible { outline: 2px solid var(--ring); outline-offset: -2px; border-radius: var(--radius-sm); }
-.subtabs { display: flex; gap: 6px; padding: 10px 12px; border-bottom: 1px solid var(--border); }
+.subtabs { display: flex; flex-wrap: wrap; gap: 6px; padding: 10px 12px; border-bottom: 1px solid var(--border); }
 .pill { appearance: none; background: none; border: 1px solid var(--border); border-radius: 999px; padding: 3px 10px; font: inherit; font-size: 12px; color: var(--muted-foreground); cursor: pointer; }
 .pill.active { background: var(--foreground); border-color: var(--foreground); color: var(--background); }
 .stack { display: grid; gap: 12px; }
