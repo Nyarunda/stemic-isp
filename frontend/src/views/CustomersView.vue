@@ -179,7 +179,10 @@ onUnmounted(() => { generation++; clearTimeout(timer) })
         <h1>Customers</h1>
         <p class="description">Customer records for this ISP. The account number is what customers will use when paying by M-Pesa.</p>
       </div>
-      <button v-if="canManage" class="btn" type="button" :disabled="busy" @click="openForm('create')">Add customer</button>
+      <div v-if="canManage" class="dialog-actions">
+        <RouterLink class="btn btn-outline" to="/customers/import">Import from CSV</RouterLink>
+        <button class="btn" type="button" :disabled="busy" @click="openForm('create')">Add customer</button>
+      </div>
     </div>
     <p v-if="error && !mode && !pending" class="error-text" role="alert">{{ error }}</p>
 

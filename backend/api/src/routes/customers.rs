@@ -175,16 +175,16 @@ pub struct Details {
     pub notes: String,
 }
 
-struct Clean {
-    name: String,
-    phone: String,
-    email: Option<String>,
-    site: String,
-    notes: String,
+pub(crate) struct Clean {
+    pub(crate) name: String,
+    pub(crate) phone: String,
+    pub(crate) email: Option<String>,
+    pub(crate) site: String,
+    pub(crate) notes: String,
 }
 
 impl Details {
-    fn clean(&self) -> ApiResult<Clean> {
+    pub(crate) fn clean(&self) -> ApiResult<Clean> {
         let name = self.name.trim();
         if name.is_empty() || name.chars().count() > 120 || name.chars().any(char::is_control) {
             return Err(bad("name must be 1 to 120 characters"));

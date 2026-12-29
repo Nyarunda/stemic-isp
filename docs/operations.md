@@ -66,3 +66,7 @@ Platform staff open an ISP under Platform and use SMS credits to add credits (1 
 ### Who sends the texts
 
 Each ISP either sends through its own provider login (the default) or through yours (they buy texts from you). Set `SMS_PLATFORM_USERNAME` and `SMS_PLATFORM_API_KEY` in the server environment (both or neither; the login is never stored in the database, logged or shown), restart, then choose "Your provider" on the ISP's SMS credits card. Moving an ISP onto your provider turns credit counting on for it unless you say otherwise. The agreed price per text and a note are only a record for you; nothing is charged from them. Buying credits by M-Pesa is still not built.
+
+## Importing customers from a CSV
+
+Customers, then Import from CSV. The first row names the columns: `name` and `phone` required; `email`, `site`, `notes` optional (quote a field that holds commas or line breaks). Up to 500 customers or 400 KB per file. "Check the file" lists every row that needs fixing and adds no one; "Add these customers" works only when every row is good, so a file never half-imports. A number already used by a live customer of the ISP, or repeated in the file, is a bad row, so running the same file twice adds nobody. Only the customer count is written to the audit log. Nothing is sent to any router, and no one is texted. Importing existing voucher codes or payment history is not built.
