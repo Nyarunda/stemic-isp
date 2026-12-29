@@ -5,6 +5,7 @@ type Notice = 'saved' | 'created' | 'invited' | 'updated' | 'failed' | 'busy' | 
   | 'requestClosed' | 'openLimit' | 'copied' | 'copyFailed' | 'removedFromDevice' | 'accessKeyInvalid'
   | 'signInFailed' | 'originBlocked' | 'unreachable'
   | 'mfaInvalid' | 'mfaSetupFailed'
+  | 'badRequest' | 'unauthenticated' | 'forbidden' | 'notFound' | 'conflict' | 'loadFailed'
   | 'incidentAcknowledged' | 'incidentTicket'
   | 'staffCreated' | 'permissionsSaved' | 'staffSuspended' | 'staffReactivated' | 'passwordReset'
 const messages: Record<Notice, string> = {
@@ -25,6 +26,12 @@ const messages: Record<Notice, string> = {
   unreachable:'Could not reach the server. Check your connection and try again.',
   mfaInvalid:'That code is not valid.',
   mfaSetupFailed:'Could not start two-step setup. Try again.',
+  badRequest:'Check the details and try again.',
+  unauthenticated:'Your session ended. Sign in again.',
+  forbidden:'You do not have permission to do that.',
+  notFound:'That record was not found.',
+  conflict:'That conflicts with something already saved. Refresh and try again.',
+  loadFailed:'Could not load this page. Try again.',
   incidentAcknowledged:'Incident acknowledged.', incidentTicket:'Ticket opened for the incident.',
   staffCreated:'Staff member created.', permissionsSaved:'Permissions updated.', staffSuspended:'Staff member suspended.',
   staffReactivated:'Staff member reactivated.', passwordReset:'New temporary password issued.',
@@ -63,4 +70,21 @@ export function notify(kind:Kind, notice:Notice) {
   if(ui.toasts.length>=4)ui.toasts.shift()
   ui.toasts.push({id,kind,text}); tone(kind)
   window.setTimeout(()=>dismiss(id),kind==='error'?9000:4500)
+}
+
+/** Map a failed request to a fixed toast. Never shows the server body. */
+export function notifyApiFailure(method: string, path: string, status: number, code: string) {
+  if (code === 'invitation_delivery_not_configured') return notify('error', 'invitationConfig')
+  if (code === 'bad_origin') return notify('error', 'originBlocked')
+  if (path.startsWith('/auth/mfa/setup')) return notify('error', 'mfaSetupFailed')
+  if (path.startsWith('/auth/mfa/') && status < 500) return notify('error', 'mfaInvalid')
+  if (status === 401) return notify('error', 'unauthenticated')
+  if (status === 403) return notify('error', 'forbidden')
+  if (status === 404) return notify('error', 'notFound')
+  if (status === 409) return notify('error', 'conflict')
+  if (status === 429) return notify('warning', 'rateLimit')
+  if (status === 503) return notify('error', 'busy')
+  if (status >= 500) return notify('error', method === 'GET' ? 'loadFailed' : 'failed')
+  if (status === 400) return notify('error', 'badRequest')
+  notify('error', method === 'GET' ? 'loadFailed' : 'failed')
 }
