@@ -2,6 +2,8 @@
 import { computed, onMounted, ref } from 'vue'
 import { api, ApiError, formatMinor, formatTime, type AuditRow, type JournalEntry, type Member } from '../api'
 import { canPlatform } from '../session'
+import { notify } from '../ui'
+import RowActions, { type Action } from '../components/RowActions.vue'
 import Empty from '../components/Empty.vue'
 import TenantHostsCard from './TenantHostsCard.vue'
 import TenantSmsCreditsCard from './TenantSmsCreditsCard.vue'
@@ -45,6 +47,45 @@ const auditShown = computed(() => audit.value.filter((r) => {
   return kindPrefixes[k].some((prefix) => r.action.startsWith(prefix))
 }))
 
+// Support can deactivate an ISP staff member or change their role; owners stay with the ISP.
+const manageMembers = computed(() => canPlatform('platform.members.manage'))
+const roleChoices = ['admin', 'finance', 'support', 'technician', 'viewer']
+const editing = ref<{ member: Member; kind: 'role' | 'status' } | null>(null)
+const editRole = ref('viewer')
+const saving = ref(false)
+function memberActions(m: Member): Action[] {
+  if (!manageMembers.value || m.role === 'owner') return []
+  return [
+    { key: 'role', label: 'Change role', icon: 'shield', short: 'Role' },
+    m.membership_status === 'active'
+      ? { key: 'off', label: 'Deactivate', destructive: true, icon: 'ban', short: 'Deactivate' }
+      : { key: 'on', label: 'Reactivate', icon: 'play', short: 'Reactivate' },
+  ]
+}
+function memberAction(m: Member, key: string) {
+  error.value = ''
+  if (key === 'role') { editRole.value = roleChoices.includes(m.role) ? m.role : 'viewer'; editing.value = { member: m, kind: 'role' } }
+  else { editing.value = { member: m, kind: 'status' } }
+}
+async function saveMember() {
+  const e = editing.value
+  if (!e || saving.value) return
+  saving.value = true
+  error.value = ''
+  const activating = e.member.membership_status !== 'active'
+  try {
+    await api('PATCH', `/platform/tenants/${tenantId.value}/members/${e.member.user_id}`,
+      e.kind === 'role' ? { role: editRole.value } : { status: activating ? 'active' : 'suspended' })
+    notify('success', e.kind === 'role' ? 'updated' : activating ? 'staffReactivated' : 'staffSuspended')
+    editing.value = null
+    members.value = await api<Member[]>('GET', `/platform/tenants/${tenantId.value}/members`)
+  } catch (err) {
+    error.value = err instanceof ApiError ? err.message : String(err)
+  } finally {
+    saving.value = false
+  }
+}
+
 const total = (e: JournalEntry) => e.lines.reduce((sum, l) => sum + l.debit_minor, 0)
 
 async function open(key: string) {
@@ -71,7 +112,7 @@ onMounted(() => {
 
 <template>
   <div class="stack">
-    <p class="muted">Read-only. Each view is recorded in this ISP's activity log under your name.</p>
+    <p class="muted">{{ manageMembers ? 'Each view and change is recorded in this ISP\'s activity log under your name.' : 'Read-only. Each view is recorded in this ISP\'s activity log under your name.' }}</p>
     <div class="tabs" role="tablist" aria-label="Support view sections">
       <button
         v-for="t in tabs" :key="t.key" type="button" role="tab" class="tab"
@@ -82,17 +123,34 @@ onMounted(() => {
     <p v-if="error" class="error-text" role="alert">{{ error }}</p>
     <Empty v-if="loading" loading text="" />
 
+    <div v-if="tab === 'members' && editing" class="card">
+      <form class="card-content form-grid" @submit.prevent="saveMember">
+        <p v-if="editing.kind === 'role'" class="muted">Change the role of {{ editing.member.display_name }}. They are signed out of this ISP and sign in again with the new role.</p>
+        <p v-else-if="editing.member.membership_status === 'active'" class="muted">Deactivate {{ editing.member.display_name }}? They cannot use this ISP and are signed out. Reactivate them later if needed.</p>
+        <p v-else class="muted">Reactivate {{ editing.member.display_name }}?</p>
+        <div v-if="editing.kind === 'role'" class="field">
+          <label for="member-role">Role</label>
+          <select id="member-role" v-model="editRole" class="input"><option v-for="r in roleChoices" :key="r" :value="r">{{ r }}</option></select>
+        </div>
+        <div class="dialog-actions">
+          <button class="btn" type="submit" :disabled="saving">{{ saving ? 'Saving…' : 'Confirm' }}</button>
+          <button class="btn btn-outline" type="button" :disabled="saving" @click="editing = null">Cancel</button>
+        </div>
+      </form>
+    </div>
+
     <div v-if="tab === 'members' && !loading" class="card card-flush">
       <div class="table-wrap">
         <table>
-          <thead><tr><th>Name</th><th>Role</th><th>Two-step</th><th>Status</th><th>Joined</th></tr></thead>
+          <thead><tr><th>Name</th><th>Role</th><th>Two-step</th><th>Status</th><th>Joined</th><th v-if="manageMembers">Actions</th></tr></thead>
           <tbody>
             <tr v-for="m in members" :key="m.user_id">
-              <td><div class="cell-primary">{{ m.display_name }}</div><div class="cell-secondary">{{ m.email }}<template v-if="m.phone"> · {{ m.phone }}</template></div></td>
+              <td><div class="cell-primary">{{ m.display_name }}</div><div class="cell-secondary">{{ m.email ?? m.username }}<template v-if="m.phone"> · {{ m.phone }}</template></div></td>
               <td>{{ m.role }}</td>
               <td>{{ m.mfa_enabled ? 'On' : 'Off' }}</td>
               <td>{{ m.membership_status }} / {{ m.account_status }}</td>
               <td class="muted">{{ formatTime(m.joined_at) }}</td>
+              <td v-if="manageMembers"><RowActions :actions="memberActions(m)" :label="'Actions for ' + m.display_name" @select="memberAction(m, $event)" /></td>
             </tr>
           </tbody>
         </table>

@@ -331,3 +331,118 @@ async fn resets_never_cross_isps_or_reach_a_higher_role() {
         .await;
     assert_eq!(up.status, StatusCode::FORBIDDEN, "{:?}", up.body);
 }
+
+#[tokio::test]
+async fn support_can_deactivate_or_change_a_staff_role_but_never_an_owner() {
+    use axum::http::Method;
+    let Some(app) = common::setup().await else {
+        return;
+    };
+    let (platform, tenant, owner_username, temporary) = isp_with_direct_owner(&app).await;
+    let owner = first_sign_in(&app, &owner_username, &temporary).await;
+    let staff_name = unique("staff").replace('-', ".");
+    let made = app
+        .post(
+            "/api/users/direct",
+            Some(&owner),
+            json!({ "username": staff_name, "display_name": "Staff", "role": "support" }),
+        )
+        .await;
+    assert_eq!(made.status, StatusCode::CREATED, "{:?}", made.body);
+    let staff_id = made.body["user_id"].as_str().unwrap().to_string();
+    let staff_password = made.body["temporary_password"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let path = format!("/api/platform/tenants/{tenant}/members/{staff_id}");
+
+    let role = app
+        .call(
+            Method::PATCH,
+            &path,
+            Some(&platform),
+            Some(json!({ "role": "viewer" })),
+        )
+        .await;
+    assert_eq!(role.status, StatusCode::OK, "{:?}", role.body);
+    assert_eq!(role.body["role"], "viewer");
+    let off = app
+        .call(
+            Method::PATCH,
+            &path,
+            Some(&platform),
+            Some(json!({ "status": "suspended" })),
+        )
+        .await;
+    assert_eq!(off.status, StatusCode::OK, "{:?}", off.body);
+    assert_eq!(off.body["membership_status"], "suspended");
+    let on = app
+        .call(
+            Method::PATCH,
+            &path,
+            Some(&platform),
+            Some(json!({ "status": "active" })),
+        )
+        .await;
+    assert_eq!(on.status, StatusCode::OK, "{:?}", on.body);
+    // The sign-in is still the staff member's own.
+    assert_eq!(
+        sign_in(&app, &staff_name, &staff_password).await.0,
+        StatusCode::OK
+    );
+
+    // Owners are out of reach, both as a target and as a new role.
+    let owner_id = {
+        let members = app
+            .get(
+                &format!("/api/platform/tenants/{tenant}/members"),
+                &platform,
+            )
+            .await;
+        members.body.as_array().unwrap()[..]
+            .iter()
+            .find(|m| m["role"] == "owner")
+            .unwrap()["user_id"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    let hit_owner = app
+        .call(
+            Method::PATCH,
+            &format!("/api/platform/tenants/{tenant}/members/{owner_id}"),
+            Some(&platform),
+            Some(json!({ "status": "suspended" })),
+        )
+        .await;
+    assert_eq!(
+        hit_owner.status,
+        StatusCode::CONFLICT,
+        "{:?}",
+        hit_owner.body
+    );
+    let promote = app
+        .call(
+            Method::PATCH,
+            &path,
+            Some(&platform),
+            Some(json!({ "role": "owner" })),
+        )
+        .await;
+    assert_eq!(promote.status, StatusCode::CONFLICT, "{:?}", promote.body);
+    // An ISP's own owner cannot use the platform route.
+    let by_owner = app
+        .call(
+            Method::PATCH,
+            &path,
+            Some(&owner),
+            Some(json!({ "status": "suspended" })),
+        )
+        .await;
+    assert_eq!(
+        by_owner.status,
+        StatusCode::FORBIDDEN,
+        "{:?}",
+        by_owner.body
+    );
+}
