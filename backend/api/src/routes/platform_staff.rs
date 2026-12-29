@@ -26,7 +26,7 @@ use crate::routes::validate::validate_display_name;
 use crate::state::AppState;
 
 /// How long a temporary password can be used for the first sign-in.
-const TEMPORARY_PASSWORD_HOURS: i64 = 72;
+pub(crate) const TEMPORARY_PASSWORD_HOURS: i64 = 72;
 
 #[derive(Serialize, sqlx::FromRow)]
 pub struct PermissionView {
@@ -111,7 +111,7 @@ fn parse_permissions(keys: &[String], ctx: &AuthContext) -> ApiResult<Vec<String
 }
 
 /// Uses the supplied temporary password or generates one.
-fn temporary_password(supplied: Option<String>) -> ApiResult<(String, bool)> {
+pub(crate) fn temporary_password(supplied: Option<String>) -> ApiResult<(String, bool)> {
     match supplied.filter(|p| !p.is_empty()) {
         Some(password) => {
             validate_new_password(&password)?;

@@ -38,7 +38,7 @@ use axum::routing::{get, patch, post, put};
 use axum::{middleware as axum_middleware, Extension, Router};
 
 use crate::routes::{
-    auth as auth_routes, billing, billing_settings, customers, health, invitations,
+    auth as auth_routes, billing, billing_settings, customers, direct_members, health, invitations,
     journal as journal_routes, mpesa, mpesa_callbacks, mpesa_receipts as mpesa_receipt_routes,
     phone, plans, platform, platform_staff, platform_support, portal, refunds, reports, reversal,
     routers, settlement, sms as sms_routes, sms_campaigns, subscriptions, support_portal, tenant,
@@ -118,6 +118,14 @@ pub fn app(state: AppState) -> Router {
             axum::routing::delete(routes::hosts::remove),
         )
         .route("/platform/tenants", get(platform::list_tenants))
+        .route(
+            "/platform/tenants/direct",
+            post(direct_members::create_tenant_with_owner),
+        )
+        .route(
+            "/platform/tenants/{id}/owner-sign-in",
+            post(direct_members::give_owner_sign_in),
+        )
         .route("/platform/tenants/{id}", patch(platform::update_tenant))
         .route(
             "/platform/tenants/{id}/contact",
@@ -156,6 +164,11 @@ pub fn app(state: AppState) -> Router {
         .route("/dashboard/summary", get(routes::dashboard::summary))
         .route("/org", get(tenant::org))
         .route("/users", get(tenant::list_users))
+        .route("/users/direct", post(direct_members::create_member))
+        .route(
+            "/users/{user_id}/reset-password",
+            post(direct_members::reset_member_password),
+        )
         .route("/users/{user_id}", patch(tenant::update_user))
         .route("/roles", get(tenant::list_roles))
         .route("/audit", get(tenant::list_audit))
