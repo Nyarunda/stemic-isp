@@ -63,13 +63,13 @@ onBeforeUnmount(() => { document.removeEventListener('pointerdown', outside); wi
   </Teleport>
 </template>
 <style scoped>
-.icon-row { display:inline-flex; gap:4px; }
-.icon-btn { display:inline-flex; flex-direction:column; align-items:center; justify-content:center; gap:2px; min-width:40px; height:38px; padding:2px 6px; background:transparent; color:var(--foreground); border:1px solid var(--border); border-radius:var(--radius-md); cursor:pointer; }
+.icon-row { display:inline-flex; flex-wrap:nowrap; gap:4px; }
+.icon-btn { display:inline-flex; flex-direction:column; align-items:center; justify-content:center; gap:2px; min-width:44px; height:40px; padding:3px 7px; color:var(--primary); background:color-mix(in srgb, var(--primary) 9%, transparent); border:1px solid color-mix(in srgb, var(--primary) 35%, transparent); border-radius:var(--radius-sm); font:inherit; cursor:pointer; }
 .icon-label { font-size:10px; line-height:12px; font-weight:500; white-space:nowrap; }
-.icon-btn:hover:not(:disabled) { background:var(--accent); }
+.icon-btn:hover:not(:disabled) { background:color-mix(in srgb, currentColor 18%, transparent); }
 .icon-btn:focus-visible { outline:2px solid var(--ring); outline-offset:1px; }
 .icon-btn:disabled { opacity:.5; cursor:not-allowed; }
-.icon-btn.destructive { color:var(--destructive); }
+.icon-btn.destructive { color:var(--destructive); background:color-mix(in srgb, var(--destructive) 9%, transparent); border-color:color-mix(in srgb, var(--destructive) 40%, transparent); }
 .row-menu { position:fixed; z-index:30; display:grid; width:min(200px,calc(100vw - 16px)); max-height:calc(100dvh - 16px); overflow:auto; padding:6px; background:var(--popover); color:var(--foreground); border:1px solid var(--border); border-radius:var(--radius-lg); box-shadow:var(--shadow-md); }
 .row-menu button { background:transparent; border:0; color:inherit; text-align:left; padding:10px; border-radius:var(--radius-sm); font:inherit; cursor:pointer; }
 .row-menu button:hover,.row-menu button:focus-visible { background:var(--accent); outline:2px solid var(--ring); }
