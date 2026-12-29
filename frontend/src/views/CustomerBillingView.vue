@@ -20,7 +20,6 @@ const invoices = ref<Invoice[]>([])
 const payments = ref<Payment[]>([])
 const periods = ref<ServicePeriod[]>([])
 const plans = ref<Plan[]>([])
-const sms = ref<{ id: string; kind: string; state: string; created_at: string; sent_at: string | null }[]>([])
 const loading = ref(true)
 const busy = ref(false)
 const error = ref('')
@@ -52,27 +51,19 @@ async function optional<T>(request: Promise<T>): Promise<T | null> {
   }
 }
 
-// Last 7 days of payments for this customer, newest first.
+// Last 7 days of payments from this customer, oldest to newest, by the ISP's own days (Nairobi).
+const nairobiDay = (when: Date) => new Intl.DateTimeFormat('en-CA', { timeZone: 'Africa/Nairobi' }).format(when)
 const days = computed(() => {
   const out: { day: string; amount_minor: number; count: number }[] = []
-  const now = new Date()
   for (let i = 6; i >= 0; i--) {
-    const d = new Date(now)
-    d.setDate(d.getDate() - i)
-    const iso = d.toISOString().slice(0, 10)
-    const dayPayments = payments.value.filter((p) => p.received_at.slice(0, 10) === iso)
-    out.push({
-      day: iso,
-      amount_minor: dayPayments.reduce((s, p) => s + p.amount_minor, 0),
-      count: dayPayments.length,
-    })
+    const iso = nairobiDay(new Date(Date.now() - i * 86_400_000))
+    const dayPayments = payments.value.filter((p) => nairobiDay(new Date(p.received_at)) === iso)
+    out.push({ day: iso, amount_minor: dayPayments.reduce((sum, p) => sum + p.amount_minor, 0), count: dayPayments.length })
   }
   return out
 })
 const maxDay = computed(() => Math.max(1, ...days.value.map((d) => d.amount_minor)))
-const dayLabel = (iso: string) => new Date(iso + 'T00:00:00').toLocaleDateString('en-KE', { weekday: 'short' })
-
-const recentSms = computed(() => sms.value.slice(0, 3))
+const dayLabel = (iso: string) => new Date(iso + 'T12:00:00+03:00').toLocaleDateString('en-KE', { weekday: 'short', timeZone: 'Africa/Nairobi' })
 
 async function load() {
   const current = ++generation
@@ -91,14 +82,6 @@ async function load() {
       api<Plan[]>('GET', '/plans'),
     ])
     const periodList = sub ? await api<ServicePeriod[]>('GET', `/subscriptions/${sub.id}/periods`) : []
-    // Recent SMS for this phone, if any. List endpoint returns no body text.
-    let notices: typeof sms.value = []
-    if (cust.phone && can('customers.read')) {
-      try {
-        const all = await api<{ id: string; kind: string; phone: string; state: string; created_at: string; sent_at: string | null }[]>('GET', '/sms/messages')
-        notices = all.filter((n) => n.phone === cust.phone).slice(0, 10)
-      } catch { /* SMS may be off; ignore */ }
-    }
     if (generation !== current) return
     customer.value = cust
     subscription.value = sub
@@ -108,7 +91,6 @@ async function load() {
     payments.value = paid
     periods.value = periodList
     plans.value = planList
-    sms.value = notices
   } catch (e) {
     if (generation === current) error.value = message(e)
   } finally {
@@ -230,8 +212,6 @@ async function refund(period: ServicePeriod) {
 const kindLabels: Record<string, string> = {
   payment: 'Payment', invoice_settlement: 'Invoice paid', adjustment: 'Adjustment',
   reversal: 'Reversal', refund: 'Refund',
-  payment_receipt: 'Receipt', hotspot_pass: 'Pass', invoice_due: 'Due', invoice_overdue: 'Overdue',
-  subscription_expiry: 'Expiry', campaign: 'Campaign', test: 'Test',
 }
 const label = (kind: string) => kindLabels[kind] ?? kind
 const planName = computed(() => plans.value.find((p) => p.id === subscription.value?.plan_id)?.name ?? 'Plan')
@@ -406,26 +386,6 @@ onUnmounted(() => { generation++ })
             </tbody>
           </table>
           <p v-if="!movements.length" class="empty">No wallet activity yet.</p>
-        </div>
-      </div>
-
-      <div v-if="customer.phone" class="card card-flush">
-        <div class="card-header">
-          <h2>Recent SMS</h2>
-          <p class="description">Last notices sent to {{ customer.phone }}. Message text is not shown.</p>
-        </div>
-        <div class="table-wrap">
-          <table>
-            <thead><tr><th>When</th><th>Kind</th><th>State</th></tr></thead>
-            <tbody>
-              <tr v-for="n in recentSms" :key="n.id">
-                <td>{{ formatTime(n.sent_at ?? n.created_at) }}</td>
-                <td>{{ label(n.kind) }}</td>
-                <td><span class="badge" :class="n.state === 'sent' ? 'badge-success' : n.state === 'failed' ? 'badge-destructive' : 'badge-outline'">{{ n.state }}</span></td>
-              </tr>
-            </tbody>
-          </table>
-          <p v-if="!recentSms.length" class="empty">No SMS for this number yet.</p>
         </div>
       </div>
     </template>
