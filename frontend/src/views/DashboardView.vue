@@ -81,6 +81,16 @@ onMounted(async () => {
         <div class="card-content kpi-value money">{{ formatKes(summary.payments.today_minor) }}</div>
         <div class="card-content muted small">{{ formatKes(summary.payments.total_minor) }} in the last 7 days</div>
       </RouterLink>
+      <RouterLink v-if="summary.payments?.month_minor !== undefined" to="/mpesa" class="card kpi link" aria-label="This month">
+        <div class="card-header"><span class="description">This month</span></div>
+        <div class="card-content kpi-value money">{{ formatKes(summary.payments.month_minor) }}</div>
+        <div class="card-content muted small">Since the 1st (Nairobi time)</div>
+      </RouterLink>
+      <RouterLink v-if="summary.customers?.no_pass !== undefined" to="/customers?status=expired" class="card kpi link" aria-label="No active pass">
+        <div class="card-header"><span class="description">No active pass</span></div>
+        <div class="card-content kpi-value">{{ summary.customers.no_pass.toLocaleString() }}</div>
+        <div class="card-content muted small">Customers who can pay but have nothing live</div>
+      </RouterLink>
       <RouterLink v-if="summary.routers" to="/routers" class="card kpi link" aria-label="Routers">
         <div class="card-header"><span class="description">Routers</span></div>
         <div class="card-content kpi-value">{{ summary.routers.active }}</div>
