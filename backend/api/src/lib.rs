@@ -136,6 +136,10 @@ pub fn app(state: AppState) -> Router {
             get(platform_support::tenant_members),
         )
         .route(
+            "/platform/tenants/{id}/members/{user_id}",
+            patch(platform_support::update_tenant_member),
+        )
+        .route(
             "/platform/tenants/{id}/audit",
             get(platform_support::tenant_audit),
         )

@@ -34,6 +34,7 @@ Each staff member holds only the permissions granted to them:
 | `platform.tenants.read` | ISP list, status, member counts |
 | `platform.tenants.manage` | Create ISPs, owner invitations, owner recovery |
 | `platform.members.read` | An ISP's staff accounts and roles |
+| `platform.members.manage` | Deactivate or change the role of an ISP staff member from the Support view. Owners are never reachable; each change is in the ISP's activity log under the support person's name. Granted to existing holders of `platform.tenants.manage` by migration 0058. |
 | `platform.audit.read` | ISP and platform activity logs |
 | `platform.transactions.read` | An ISP's accounts and journal transactions |
 | `platform.staff.manage` | Add staff, set permissions, reset passwords, suspend |

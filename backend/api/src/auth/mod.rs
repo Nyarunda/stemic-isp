@@ -49,16 +49,18 @@ pub enum PlatformPermission {
     TenantsRead,
     TenantsManage,
     MembersRead,
+    MembersManage,
     AuditRead,
     TransactionsRead,
     StaffManage,
 }
 
 impl PlatformPermission {
-    pub const ALL: [PlatformPermission; 6] = [
+    pub const ALL: [PlatformPermission; 7] = [
         Self::TenantsRead,
         Self::TenantsManage,
         Self::MembersRead,
+        Self::MembersManage,
         Self::AuditRead,
         Self::TransactionsRead,
         Self::StaffManage,
@@ -69,6 +71,7 @@ impl PlatformPermission {
             Self::TenantsRead => "platform.tenants.read",
             Self::TenantsManage => "platform.tenants.manage",
             Self::MembersRead => "platform.members.read",
+            Self::MembersManage => "platform.members.manage",
             Self::AuditRead => "platform.audit.read",
             Self::TransactionsRead => "platform.transactions.read",
             Self::StaffManage => "platform.staff.manage",

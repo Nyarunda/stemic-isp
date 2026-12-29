@@ -184,3 +184,74 @@ pub async fn platform_audit(
     tx.commit().await?;
     Ok(Json(rows))
 }
+
+#[derive(Deserialize)]
+pub struct MemberChange {
+    pub role: Option<String>,
+    pub status: Option<String>,
+}
+
+/// Support deactivates an ISP staff member or changes their role. Owners cannot be touched here.
+pub async fn update_tenant_member(
+    State(state): State<AppState>,
+    meta: ClientMeta,
+    ctx: AuthContext,
+    Path((tenant_id, user_id)): Path<(Uuid, Uuid)>,
+    Json(change): Json<MemberChange>,
+) -> ApiResult<Json<MemberView>> {
+    ctx.require_platform(PlatformPermission::MembersManage)?;
+    if change.role.is_none() && change.status.is_none() {
+        return Err(ApiError::BadRequest("nothing to change".into()));
+    }
+    let mut tx = db::begin_scoped(&state.pool, &ctx.platform_scope()).await?;
+    let before: Option<(String, String)> = sqlx::query_as(
+        "SELECT role_key, status FROM isp.memberships WHERE tenant_id = $1 AND user_id = $2",
+    )
+    .bind(tenant_id)
+    .bind(user_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let (old_role, old_status) = before.ok_or(ApiError::NotFound)?;
+    let result: String = sqlx::query_scalar("SELECT isp.platform_set_member($1, $2, $3, $4)")
+        .bind(tenant_id)
+        .bind(user_id)
+        .bind(change.role.as_deref())
+        .bind(change.status.as_deref())
+        .fetch_one(&mut *tx)
+        .await?;
+    match result.as_str() {
+        "ok" => {}
+        "owner" => {
+            return Err(ApiError::Conflict(
+                "owners are managed by the ISP itself".into(),
+            ))
+        }
+        "not_found" => return Err(ApiError::NotFound),
+        "invalid" => return Err(ApiError::BadRequest("invalid role or status".into())),
+        _ => return Err(ApiError::Forbidden),
+    }
+    audit::record(
+        &mut tx,
+        &AuditEvent::new("platform.member_update", Outcome::Success)
+            .tenant(tenant_id)
+            .actor(ctx.user_id)
+            .platform()
+            .target("user", user_id)
+            .ip(meta.ip.as_deref())
+            .details(json!({
+                "role": { "from": old_role, "to": change.role.as_deref().unwrap_or(&old_role) },
+                "status": { "from": old_status, "to": change.status.as_deref().unwrap_or(&old_status) },
+                "staff": ctx.login_label(),
+            })),
+    )
+    .await?;
+    let member = sqlx::query_as::<_, MemberView>(&format!(
+        "{MEMBER_SELECT} WHERE m.tenant_id = $1 AND m.user_id = $2"
+    ))
+    .bind(tenant_id)
+    .bind(user_id)
+    .fetch_one(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(Json(member))
+}
