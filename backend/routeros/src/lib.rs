@@ -22,6 +22,7 @@
 //!
 //! * [`write`]: the only router changes Stemic may ask for, as typed values. Nothing in this crate sends them yet.
 //!
+//! * [`executor`]: applies a plan of typed changes safely (dry run by default, gates, read-back, stop on doubt).
 //! * [`write_mock`]: an in-memory router for testing writes, with injected failures. Test use only.
 //!
 //! No unsafe code, no C dependencies. Live routers are reached only through
@@ -34,6 +35,7 @@ pub mod codec;
 pub mod command;
 pub mod connection;
 pub mod error;
+pub mod executor;
 pub mod lifecycle;
 pub mod reachability;
 pub mod readonly;

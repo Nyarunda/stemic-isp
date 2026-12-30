@@ -42,6 +42,7 @@ pub struct MockRouter {
     queues: BTreeMap<String, (u64, u64)>,
     wifi: BTreeMap<String, String>,
     faults: VecDeque<Option<Fault>>,
+    reads_fail: bool,
     log: Vec<LogEntry>,
 }
 
@@ -54,6 +55,7 @@ impl MockRouter {
             queues: BTreeMap::new(),
             wifi: BTreeMap::new(),
             faults: VecDeque::new(),
+            reads_fail: false,
             log: Vec::new(),
         }
     }
@@ -90,6 +92,10 @@ impl MockRouter {
         &self.log
     }
 
+    /// Make every read of the router fail, to test callers that must stop when they cannot see.
+    pub fn fail_reads(&mut self, fail: bool) {
+        self.reads_fail = fail;
+    }
     /// The fault for the next command only; commands after it behave normally.
     pub fn fail_next(&mut self, fault: Fault) {
         self.faults.push_back(Some(fault));
@@ -167,6 +173,33 @@ impl MockRouter {
             }
             _ => Err("unknown command".into()),
         }
+    }
+}
+
+impl crate::executor::RouterLink for MockRouter {
+    fn target(&self) -> Target {
+        self.target
+    }
+    fn observe(
+        &mut self,
+        command: &crate::write::WriteCommand,
+    ) -> Result<crate::executor::Observed, crate::executor::LinkError> {
+        use crate::executor::Observed;
+        use crate::write::WriteCommand as W;
+        if self.reads_fail {
+            return Err(crate::executor::LinkError);
+        }
+        Ok(match command {
+            W::DisconnectSession { id } => Observed::Session(self.sessions.contains(id.as_str())),
+            W::SetHotspotUserDisabled { id, .. } => {
+                Observed::UserDisabled(self.users.get(id.as_str()).copied())
+            }
+            W::SetQueueLimit { id, .. } => Observed::Queue(self.queues.get(id.as_str()).copied()),
+            W::SetSsid { id, .. } => Observed::Ssid(self.wifi.get(id.as_str()).cloned()),
+        })
+    }
+    fn send(&mut self, write: &AddressedWrite) -> Result<Outcome, WriteError> {
+        self.apply(write)
     }
 }
 
