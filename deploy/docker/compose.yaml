@@ -1,6 +1,6 @@
 # Production-style setup: database, API and web server (with HTTPS) on one machine.
 # Run from this folder:  docker compose up -d --build   (after .env exists: see README.md)
-# Only ports 80 and 443 are published. The database and the API are not reachable from outside.
+# No ports are published by these containers. HTTPS comes from the proxy in front (see README.md).
 name: stemic
 
 services:
@@ -55,8 +55,8 @@ services:
       ISP_MASTER_KEYS: ${ISP_MASTER_KEYS:?run ./make-env.sh first}
       ISP_ACTIVE_MASTER_KEY: "1"
       RADIUS_AUTH_TOKEN: ${RADIUS_AUTH_TOKEN:?run ./make-env.sh first}
-      # No mail program in the container: invitation links are shown to you to hand over yourself.
-      INVITATION_MANUAL_DELIVERY: "true"
+      # Invitation emails need a mail relay (INVITATION_MAIL_FROM); none is set, so inviting
+      # people by email is off for now. Manual delivery is local-only by design and refused here.
       # Safe defaults. Nothing here switches on live M-Pesa or any router change.
       PORTAL_MOCK_PAYMENTS: "false"
       RUST_LOG: info
@@ -65,30 +65,27 @@ services:
         condition: service_completed_successfully
     networks: [internal]
 
+  # Plain HTTP only, no published ports. The HTTPS proxy in front reaches it by the name "stemic-web"
+  # over the shared proxy network (PROXY_NETWORK in .env, see README.md).
   web:
     build:
       context: ../..
       dockerfile: deploy/docker/Dockerfile.web
     image: stemic-web
+    container_name: stemic-web
     restart: unless-stopped
-    environment:
-      BASE_DOMAIN: ${BASE_DOMAIN}
-      ACME_EMAIL: ${ACME_EMAIL:?run ./make-env.sh first}
-      CLOUDFLARE_API_TOKEN: ${CLOUDFLARE_API_TOKEN:?put your Cloudflare DNS token in .env}
-    ports:
-      - "80:80"
-      - "443:443"
-    volumes:
-      - caddy_data:/data
-      - caddy_config:/config
     depends_on: [api]
-    networks: [internal]
+    networks: [internal, proxy]
 
 networks:
   internal:
     ipam:
       config:
         - subnet: 172.28.0.0/24
+  # The network the existing HTTPS proxy is on. Not created here.
+  proxy:
+    external: true
+    name: ${PROXY_NETWORK:?set PROXY_NETWORK in .env (see README.md)}
 
 volumes:
   pgdata:

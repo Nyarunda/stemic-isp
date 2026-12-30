@@ -11,9 +11,8 @@ umask 077
 cat > .env <<ENV
 BASE_DOMAIN=${BASE_DOMAIN}
 ACME_EMAIL=${ACME_EMAIL}
-# Create a Cloudflare API token with only "Zone > DNS > Edit" for ${BASE_DOMAIN} and paste it here.
-# Never share it in chat or commit this file.
-CLOUDFLARE_API_TOKEN=
+# Docker network of the HTTPS proxy already on this server (docker inspect <proxy container>).
+PROXY_NETWORK=
 POSTGRES_PASSWORD=$(rand 32)
 MIGRATOR_DB_PASSWORD=$(rand 32)
 APP_DB_PASSWORD=$(rand 32)

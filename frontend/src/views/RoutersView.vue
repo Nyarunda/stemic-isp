@@ -11,9 +11,29 @@ import { notify } from '../ui'
 
 const rows = ref<RouterInventory[]>([])
 const find = ref('')
+// Summary cards double as filters. Counts come from the stored health already loaded; no router is contacted.
+type Bucket = 'all' | 'ok' | 'attention' | 'nodata'
+const bucket = ref<Bucket>('all')
+function bucketOf(r: RouterInventory): Bucket | 'retired' {
+  if (r.retired_at) return 'retired'
+  const value = health[r.id]
+  if (value === undefined || value === 'error' || value.status === 'unknown') return 'nodata'
+  return value.status === 'healthy' ? 'ok' : 'attention'
+}
+const counts = computed(() => {
+  const c = { all: 0, ok: 0, attention: 0, nodata: 0 }
+  for (const r of rows.value) {
+    const b = bucketOf(r)
+    if (b === 'retired') continue
+    c.all++
+    c[b]++
+  }
+  return c
+})
 const shownRows = computed(() => {
   const q = find.value.trim().toLowerCase()
-  return q ? rows.value.filter((r) => [r.name, r.site, r.management_ip].some((v) => v?.toLowerCase().includes(q))) : rows.value
+  const byText = q ? rows.value.filter((r) => [r.name, r.site, r.management_ip].some((v) => v?.toLowerCase().includes(q))) : rows.value
+  return bucket.value === 'all' ? byText : byText.filter((r) => bucketOf(r) === bucket.value)
 })
 const next = ref<string | null>(null)
 const busy = ref(false)
@@ -285,6 +305,14 @@ onUnmounted(() => { generation++; clearForm() })
     <RouterHealthDialog v-if="healthTools" :router-id="healthTools.id" :router-name="healthTools.name" @close="healthTools = null" />
     <CopyPlansDialog v-if="copyPlans" :target-id="copyPlans.id" :target-name="copyPlans.name" :routers="rows" @close="copyPlans = null" />
     <HotspotChangesDialog v-if="hotspot" :router-id="hotspot.id" :router-name="hotspot.name" @close="hotspot = null" />
+
+    <div class="grid-4" role="group" aria-label="Filter routers by health">
+      <button v-for="c in ([['all', 'Active routers'], ['ok', 'Healthy'], ['attention', 'Needs attention'], ['nodata', 'No data yet']] as const)" :key="c[0]"
+        class="card kpi kpi-filter" :class="{ 'kpi-on': bucket === c[0] }" type="button" :aria-pressed="bucket === c[0]" @click="bucket = c[0]">
+        <div class="card-header"><span class="description">{{ c[1] }}</span></div>
+        <div class="card-content kpi-value">{{ counts[c[0]] }}</div>
+      </button>
+    </div>
 
     <div class="card card-flush">
       <div class="card-header">
