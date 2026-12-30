@@ -7,6 +7,7 @@ import {
   type ServicePeriod, type Subscription, type Wallet, type WalletMovement,
 } from '../api'
 import AppDialog from '../components/AppDialog.vue'
+import TabBar from '../components/TabBar.vue'
 import { can, session } from '../session'
 
 // The page, or (embedded) a window opened from the customer list; the window passes the customer id.
@@ -22,6 +23,14 @@ const textKind: Record<string, string> = {
   invoice_overdue: 'Invoice overdue', subscription_expiry: 'Expiry reminder', campaign: 'Campaign', mpesa_alert: 'M-Pesa alert', network_alert: 'Network alert',
 }
 const textState: Record<string, string> = { queued: 'Waiting to send', sent: 'Sent', failed: 'Failed', skipped: 'Not sent' }
+// This page also opens in a window over other pages, so its tab is kept here, not in the address.
+const tabs = [
+  { key: 'overview', label: 'Overview' },
+  { key: 'billing', label: 'Invoices and periods' },
+  { key: 'payments', label: 'Payments' },
+  { key: 'followup', label: 'Pay later and texts' },
+]
+const tab = ref('overview')
 // Pay-later promises: a customer who has promised to pay by a date is not suspended for non-payment until then.
 type Promise_ = { id: string; promised_on: string; note: string; state: 'standing' | 'lapsed' | 'cancelled' }
 const promises = ref<Promise_[]>([])
@@ -297,7 +306,8 @@ onUnmounted(() => { generation++ })
     <p v-if="loading && !customer" class="empty">Loading…</p>
 
     <template v-if="customer">
-      <div class="card">
+      <TabBar :tabs="tabs" :model-value="tab" label="Customer billing sections" @update:model-value="(k) => (tab = k)" />
+      <div v-show="tab === 'overview'" class="card">
         <div class="card-header">
           <h2>Wallet</h2>
           <p class="description">Balance {{ formatKes(wallet?.balance_minor ?? 0) }}</p>
@@ -329,7 +339,7 @@ onUnmounted(() => { generation++ })
         </div>
       </div>
 
-      <div v-if="payments.length" class="card">
+      <div v-if="payments.length" v-show="tab === 'overview'" class="card">
         <div class="card-header"><h2>Payments, last 7 days</h2><p class="description">Money received from this customer</p></div>
         <div class="card-content">
           <ul class="bars" role="list" aria-label="Payments received per day">
@@ -342,7 +352,7 @@ onUnmounted(() => { generation++ })
         </div>
       </div>
 
-      <div class="card">
+      <div v-show="tab === 'overview'" class="card">
         <div class="card-header">
           <h2>Subscription</h2>
           <p v-if="subscription" class="description">{{ planName }} · {{ subscription.status }}</p>
@@ -360,7 +370,7 @@ onUnmounted(() => { generation++ })
         </div>
       </div>
 
-      <div class="card card-flush">
+      <div v-show="tab === 'billing'" class="card card-flush">
         <div class="card-header">
           <h2>Invoices</h2>
           <div v-if="canRecord && subscription?.status === 'active'" class="action"><button class="btn btn-outline btn-sm" type="button" :disabled="busy" @click="issueInvoice">Issue invoice now</button></div>
@@ -383,7 +393,7 @@ onUnmounted(() => { generation++ })
         </div>
       </div>
 
-      <div class="card card-flush">
+      <div v-show="tab === 'followup'" class="card card-flush">
         <div class="card-header">
           <h2>Pay later</h2>
           <p class="description">A promise to pay by a date holds off automatic suspension until then. It does not change speed or invoices.</p>
@@ -407,7 +417,7 @@ onUnmounted(() => { generation++ })
         </div>
       </div>
 
-      <div class="card card-flush">
+      <div v-show="tab === 'followup'" class="card card-flush">
         <div class="card-header"><h2>Recent texts</h2><p class="description">The last three messages sent to this number.</p></div>
         <div class="table-wrap">
           <table v-if="texts.length">
@@ -424,7 +434,7 @@ onUnmounted(() => { generation++ })
         </div>
       </div>
 
-      <div class="card card-flush">
+      <div v-show="tab === 'billing'" class="card card-flush">
         <div class="card-header"><h2>Service periods</h2></div>
         <div class="table-wrap">
           <table>
@@ -450,7 +460,7 @@ onUnmounted(() => { generation++ })
         </div>
       </div>
 
-      <div class="card card-flush">
+      <div v-show="tab === 'payments'" class="card card-flush">
         <div class="card-header"><h2>Payments</h2></div>
         <div class="table-wrap">
           <table>
@@ -469,7 +479,7 @@ onUnmounted(() => { generation++ })
         </div>
       </div>
 
-      <div class="card card-flush">
+      <div v-show="tab === 'payments'" class="card card-flush">
         <div class="card-header"><h2>Wallet history</h2></div>
         <div class="table-wrap">
           <table>

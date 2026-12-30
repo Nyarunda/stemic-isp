@@ -1,7 +1,9 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { ApiError, api } from '../api'
 import AppDialog from '../components/AppDialog.vue'
+import TabBar from '../components/TabBar.vue'
+import { useTab } from '../tabs'
 import Empty from '../components/Empty.vue'
 import { can } from '../session'
 import { notify } from '../ui'
@@ -46,7 +48,16 @@ const loading = ref(true)
 const busy = ref(false)
 const error = ref('')
 const canManage = computed(() => can('inventory.manage'))
-const tab = ref<'stock' | 'log' | 'report' | 'items' | 'categories' | 'suppliers'>('stock')
+const { tab, setTab } = useTab(() => ['stock', 'log', 'report', 'items', 'categories', 'suppliers'])
+const tabs = computed(() => [
+  { key: 'stock', label: lowCount.value ? `Stock (${lowCount.value} low)` : 'Stock' },
+  { key: 'log', label: 'Movements' },
+  { key: 'report', label: 'Report' },
+  { key: 'items', label: 'Items' },
+  { key: 'categories', label: 'Categories' },
+  { key: 'suppliers', label: 'Suppliers' },
+])
+watch(tab, (t) => { if (t === 'report' && !report.value) void loadReport() }, { immediate: true })
 const dialog = ref<'' | 'item' | 'category' | 'supplier' | 'move'>('')
 const editing = ref<string | null>(null)
 
@@ -153,11 +164,7 @@ const moneyOpt = (minor: number | null) => (minor === null ? '—' : money(minor
         {{ tab === 'items' ? 'Add item' : tab === 'categories' ? 'Add category' : 'Add supplier' }}
       </button>
     </div>
-    <div class="tabs" role="tablist">
-      <button v-for="t in (['stock', 'log', 'report', 'items', 'categories', 'suppliers'] as const)" :key="t" class="tab" :class="{ active: tab === t }" role="tab" :aria-selected="tab === t" type="button" @click="tab = t; if (t === 'report' && !report) void loadReport()">
-        {{ t === 'stock' ? (lowCount ? `Stock (${lowCount} low)` : 'Stock') : t === 'log' ? 'Movements' : t === 'report' ? 'Report' : t === 'items' ? 'Items' : t === 'categories' ? 'Categories' : 'Suppliers' }}
-      </button>
-    </div>
+    <TabBar :tabs="tabs" :model-value="tab" label="Inventory sections" @update:model-value="setTab" />
 
     <div v-if="tab === 'report'" class="card card-flush">
       <form class="report-bar" aria-label="Report dates" @submit.prevent="loadReport">
@@ -310,11 +317,6 @@ const moneyOpt = (minor: number | null) => (minor === null ? '—' : money(minor
 </template>
 
 <style scoped>
-.tabs { display: flex; gap: 4px; overflow-x: auto; margin-bottom: 8px; border-bottom: 1px solid var(--border); }
-.tab { appearance: none; background: none; border: 0; border-bottom: 2px solid transparent; padding: 8px 12px; margin-bottom: -1px; font: inherit; font-weight: 500; color: var(--muted-foreground); cursor: pointer; white-space: nowrap; }
-.tab:hover { color: var(--foreground); }
-.tab.active { color: var(--foreground); border-bottom-color: var(--foreground); }
-.tab:focus-visible { outline: 2px solid var(--ring); outline-offset: -2px; border-radius: var(--radius-sm); }
 .report-bar { display: flex; flex-wrap: wrap; align-items: end; gap: 12px; padding: 12px 16px; }
 .report-bar label { display: grid; gap: 4px; font-size: 13px; }
 .totals { display: flex; flex-wrap: wrap; gap: 24px; padding: 4px 16px 12px; }
