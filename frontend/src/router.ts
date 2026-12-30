@@ -27,6 +27,7 @@ const router = createRouter({
         { path: 'customers/:id/billing', component: () => import('./views/CustomerBillingView.vue'), meta: { permission: 'customers.read' } },
         { path: 'reports/billing', component: () => import('./views/BillingReportView.vue'), meta: { permission: 'billing.read' } },
         { path: 'reports/renewals', component: () => import('./views/RenewalsView.vue'), meta: { permission: 'billing.read' } },
+        { path: 'reports/usage', component: () => import('./views/UsageView.vue'), meta: { permission: 'billing.read' } },
         { path: 'billing/settings', component: () => import('./views/BillingSettingsView.vue'), meta: { permission: 'billing.read' } },
         { path: 'support-settings', component: () => import('./views/SupportSettingsView.vue'), meta: { permission: 'tickets.read' } },
         { path: 'portal-settings', component: () => import('./views/PortalSettingsView.vue'), meta: { permission: 'tenant.read' } },
