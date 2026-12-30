@@ -278,7 +278,7 @@ export interface BillingReport {
 }
 
 export interface DashboardSummary {
-  customers?: { total: number; active: number; suspended: number; closed: number; new_7_days: number; no_pass: number }
+  customers?: { total: number; active: number; suspended: number; closed: number; new_7_days: number; no_pass: number; renewals_due_5_days: number }
   tickets?: {
     open: number; in_progress: number; pending_customer: number; unassigned: number; high_priority: number; late: number
     attention: { id: string; number: number; subject: string; status: string; priority: string; created_at: string; sla_state: 'ok' | 'breached' }[]

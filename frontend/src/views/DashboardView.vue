@@ -105,6 +105,11 @@ onMounted(async () => {
         <div class="card-content kpi-value">{{ summary.customers.no_pass.toLocaleString() }}</div>
         <div class="card-content muted small">Active customers whose paid period has ended</div>
       </RouterLink>
+      <RouterLink v-if="summary.customers" to="/reports/renewals" class="card kpi link" aria-label="Renewals due in the next 5 days">
+        <div class="card-header"><span class="description">Renewals due</span></div>
+        <div class="card-content kpi-value">{{ summary.customers.renewals_due_5_days.toLocaleString() }}</div>
+        <div class="card-content muted small">Paid period ends in the next 5 days</div>
+      </RouterLink>
       <RouterLink v-if="summary.routers" to="/routers" class="card kpi link" aria-label="Routers">
         <div class="card-header"><span class="description">Routers</span></div>
         <div class="card-content kpi-value">{{ summary.routers.active }}</div>

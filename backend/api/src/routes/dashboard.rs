@@ -47,10 +47,23 @@ pub async fn summary(State(state): State<AppState>, ctx: AuthContext) -> ApiResu
         .bind(tenant.tenant_id)
         .fetch_one(&mut *tx)
         .await?;
+        // Active customers whose latest paid period ends within the next 5 days.
+        let renewals_due: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM isp.customers c \
+               JOIN isp.subscriptions sub ON sub.tenant_id = c.tenant_id AND sub.customer_id = c.id AND sub.status = 'active' \
+              WHERE c.tenant_id = $1 AND c.status = 'active' \
+                AND (SELECT max(sp.ends_at) FROM isp.subscription_periods sp \
+                      WHERE sp.tenant_id = sub.tenant_id AND sp.subscription_id = sub.id) \
+                    BETWEEN now() AND now() + interval '5 days'",
+        )
+        .bind(tenant.tenant_id)
+        .fetch_one(&mut *tx)
+        .await?;
         out.insert(
             "customers".into(),
             json!({ "total": total, "active": active, "suspended": suspended,
-                    "closed": closed, "new_7_days": new_week, "no_pass": no_pass }),
+                    "closed": closed, "new_7_days": new_week, "no_pass": no_pass,
+                    "renewals_due_5_days": renewals_due }),
         );
     }
 

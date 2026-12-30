@@ -35,6 +35,7 @@ pub mod radius_service;
 pub mod readiness;
 pub mod refunds;
 pub mod remote_access;
+pub mod renewals;
 pub mod report_export;
 pub mod reports;
 pub mod reversal;
