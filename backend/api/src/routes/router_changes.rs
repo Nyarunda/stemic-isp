@@ -507,6 +507,47 @@ pub async fn setup_script(
 }
 
 #[derive(Deserialize)]
+pub struct MaintenanceRequest {
+    /// `backup`, `harden_services` or `reboot`.
+    pub kind: String,
+    /// Required for `harden_services`: the private network allowed to reach API-SSL.
+    pub allowed_from: Option<String>,
+}
+
+/// A maintenance script for one router as text to read and paste by hand. Builds text only: no router is
+/// contacted, nothing is stored, no secret is included, and nothing is audited because nothing changes.
+pub async fn maintenance_script(
+    State(state): State<AppState>,
+    ctx: AuthContext,
+    Path(id): Path<Uuid>,
+    Json(request): Json<MaintenanceRequest>,
+) -> ApiResult<Json<Value>> {
+    use isp_routeros::setup_script::{maintenance_script as build, Maintenance};
+    let tenant = ctx.require_tenant(Permission::RoutersRead)?;
+    let kind = match request.kind.as_str() {
+        "backup" => Maintenance::Backup,
+        "harden_services" => Maintenance::HardenServices,
+        "reboot" => Maintenance::Reboot,
+        _ => return Err(bad("kind must be backup, harden_services or reboot")),
+    };
+    let mut tx = db::begin_scoped(&state.pool, &ctx.tenant_scope(tenant)).await?;
+    let found: Option<(Uuid,)> = sqlx::query_as(
+        "SELECT id FROM isp.routers WHERE tenant_id = $1 AND id = $2 AND retired_at IS NULL",
+    )
+    .bind(tenant.tenant_id)
+    .bind(id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    if found.is_none() {
+        return Err(ApiError::NotFound);
+    }
+    let text = build(kind, request.allowed_from.as_deref())
+        .map_err(|_| bad("the network must be a private address range such as 100.96.0.0/16"))?;
+    Ok(Json(json!({ "preview_only": true, "text": text })))
+}
+
+#[derive(Deserialize)]
 pub struct ManagementRequest {
     /// `prepare` (make the router's own tunnel key) or `connect` (after the public key is registered).
     pub stage: String,

@@ -584,6 +584,10 @@ pub fn app(state: AppState) -> Router {
             post(routes::router_changes::management_script),
         )
         .route(
+            "/routers/{id}/maintenance-script",
+            post(routes::router_changes::maintenance_script),
+        )
+        .route(
             "/routers/{id}/hotspot-changes",
             get(routes::router_changes::list).post(routes::router_changes::preview),
         )

@@ -134,6 +134,75 @@ pub fn hotspot_script(wanted: &Wanted) -> Result<String, ScriptError> {
     Ok(s)
 }
 
+/// Which maintenance script to write.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Maintenance {
+    /// Save a backup and an export on the router before any change.
+    Backup,
+    /// Close the services Stemic does not use and limit API-SSL to one network.
+    HardenServices,
+    /// Restart the router. Everyone connected is disconnected for a few minutes.
+    Reboot,
+}
+
+/// A private or shared network such as `100.96.0.0/16`, written back in a fixed form so nothing else can pass through.
+fn private_network(text: &str) -> Result<String, ScriptError> {
+    use std::net::Ipv4Addr;
+    let (ip, prefix) = text.trim().split_once('/').ok_or(ScriptError::BadName)?;
+    let ip: Ipv4Addr = ip.parse().map_err(|_| ScriptError::BadName)?;
+    let prefix: u8 = prefix.parse().map_err(|_| ScriptError::BadName)?;
+    let o = ip.octets();
+    let private = o[0] == 10
+        || (o[0] == 172 && (16..=31).contains(&o[1]))
+        || (o[0] == 192 && o[1] == 168)
+        || (o[0] == 100 && (64..=127).contains(&o[1]));
+    if !private || !(8..=32).contains(&prefix) {
+        return Err(ScriptError::BadName);
+    }
+    crate::hotspot_plan::Cidr::parse(&format!("{ip}/{prefix}"))
+        .map_err(|_| ScriptError::BadName)?;
+    Ok(format!("{ip}/{prefix}"))
+}
+
+/// Text for the ISP to read and paste. Builds text only: connects to nothing, runs nothing, holds no secret.
+/// `allowed_from` is only used by `HardenServices` and is required there.
+pub fn maintenance_script(
+    kind: Maintenance,
+    allowed_from: Option<&str>,
+) -> Result<String, ScriptError> {
+    let mut s = String::from(
+        "# Stemic ISP: router maintenance script (TEXT ONLY, nothing has been applied)\n\
+         # Read every line, then paste it yourself. No password or secret is in this file.\n\
+         # Attribute names are from the RouterOS documentation; test on a spare router first.\n\n",
+    );
+    match kind {
+        Maintenance::Backup => s.push_str(
+            "# Save a backup and a readable export on the router. Download both from Files before you change anything.\n\
+             /system backup save name=before-stemic\n\
+             /export file=before-stemic\n",
+        ),
+        Maintenance::HardenServices => {
+            let network = private_network(allowed_from.ok_or(ScriptError::BadName)?)?;
+            s.push_str(&format!(
+                "# Close the management services Stemic does not use, and let API-SSL answer only {network}.\n\
+                 # Do this from a session that does NOT depend on telnet, ftp, www or plain api, and turn on Safe Mode first\n\
+                 # (Ctrl+X in a terminal) so a mistake undoes itself if you lose the connection.\n\
+                 # Winbox and ssh are left as they are so you cannot lock yourself out; limit them yourself once sure.\n\
+                 /ip service set telnet disabled=yes\n\
+                 /ip service set ftp disabled=yes\n\
+                 /ip service set www disabled=yes\n\
+                 /ip service set api disabled=yes\n\
+                 /ip service set api-ssl disabled=no address={network}\n"
+            ));
+        }
+        Maintenance::Reboot => s.push_str(
+            "# RESTART. Every connected customer is disconnected for a few minutes. Do it outside busy hours, after a backup.\n\
+             /system reboot\n",
+        ),
+    }
+    Ok(s)
+}
+
 /// Which half of bringing a router under Stemic's management.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Stage {
@@ -244,6 +313,44 @@ mod tests {
             .filter(|l| !l.trim().is_empty() && !l.starts_with('#'))
         {
             assert!(l.starts_with('/') || l.starts_with("    "), "{l}");
+        }
+    }
+
+    #[test]
+    fn maintenance_scripts_are_text_only_and_validate_the_network() {
+        let backup = maintenance_script(Maintenance::Backup, None).unwrap();
+        assert!(backup.contains("/system backup save name=before-stemic"));
+        let reboot = maintenance_script(Maintenance::Reboot, None).unwrap();
+        assert!(reboot.contains("/system reboot") && reboot.contains("disconnected"));
+        let hard = maintenance_script(Maintenance::HardenServices, Some("100.96.0.0/16")).unwrap();
+        assert!(hard.contains("/ip service set api-ssl disabled=no address=100.96.0.0/16"));
+        assert!(hard.contains("Safe Mode"));
+        for text in [&backup, &reboot, &hard] {
+            let lower = text.to_lowercase();
+            for word in ["password=", "secret=", "token", "key="] {
+                assert!(!lower.contains(word), "{word}");
+            }
+            for l in text
+                .lines()
+                .filter(|l| !l.trim().is_empty() && !l.starts_with('#'))
+            {
+                assert!(l.starts_with('/'), "{l}");
+            }
+        }
+        // The network is required, must be private, and cannot carry anything else.
+        for bad in [
+            None,
+            Some("8.8.8.0/24"),
+            Some("0.0.0.0/0"),
+            Some("10.0.0.0/7"),
+            Some("10.0.0.1/24"),
+            Some("10.0.0.0/24\n/system reset-configuration"),
+            Some("10.0.0.0/24; /user remove admin"),
+        ] {
+            assert!(
+                maintenance_script(Maintenance::HardenServices, bad).is_err(),
+                "{bad:?}"
+            );
         }
     }
 
