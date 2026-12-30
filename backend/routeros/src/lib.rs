@@ -22,6 +22,8 @@
 //!
 //! * [`write`]: the only router changes Stemic may ask for, as typed values. Nothing in this crate sends them yet.
 //!
+//! * [`write_mock`]: an in-memory router for testing writes, with injected failures. Test use only.
+//!
 //! No unsafe code, no C dependencies. Live routers are reached only through
 //! [`client`]; tests use an in-process mock router.
 
@@ -40,6 +42,7 @@ pub mod rest;
 pub mod tls;
 pub mod transport;
 pub mod write;
+pub mod write_mock;
 
 pub use authentication::Password;
 pub use capabilities::{Capabilities, Version, WifiStack};
