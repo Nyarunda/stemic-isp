@@ -742,3 +742,127 @@ pub async fn record_movement(
     tx.commit().await?;
     Ok((StatusCode::CREATED, Json(row)))
 }
+
+// ---------- report ----------
+
+#[derive(Deserialize)]
+pub struct ReportQuery {
+    /// `YYYY-MM-DD`, Nairobi days, inclusive. Default: the last 30 days.
+    pub from: Option<String>,
+    pub to: Option<String>,
+}
+
+#[derive(Serialize, sqlx::FromRow)]
+pub struct ReportLine {
+    pub item_id: Uuid,
+    pub name: String,
+    pub unit: String,
+    pub category: Option<String>,
+    pub opening: i64,
+    pub bought: i64,
+    pub returned: i64,
+    pub used: i64,
+    pub damaged: i64,
+    pub corrections: i64,
+    pub closing: i64,
+    /// Spent on purchases in the period, in cents.
+    pub spent_minor: i64,
+    /// The newest purchase cost per unit up to the end of the period, when there is one.
+    pub last_cost_minor: Option<i64>,
+    /// Closing quantity at that cost; null when no purchase has a cost.
+    pub value_minor: Option<i64>,
+}
+
+#[derive(Serialize)]
+pub struct Report {
+    pub from: String,
+    pub to: String,
+    pub lines: Vec<ReportLine>,
+    pub spent_minor: i64,
+    pub value_minor: i64,
+    /// Items with stock on hand but no known cost, so their value is not in the total.
+    pub unpriced: i64,
+}
+
+pub async fn report(
+    State(state): State<AppState>,
+    ctx: AuthContext,
+    axum::extract::Query(query): axum::extract::Query<ReportQuery>,
+) -> ApiResult<Json<Report>> {
+    let tenant = ctx.require_tenant(Permission::InventoryRead)?;
+    let format = time::macros::format_description!("[year]-[month]-[day]");
+    let mut tx = db::begin_scoped(&state.pool, &ctx.tenant_scope(tenant)).await?;
+    let today: time::Date =
+        sqlx::query_scalar("SELECT (now() AT TIME ZONE 'Africa/Nairobi')::date")
+            .fetch_one(&mut *tx)
+            .await?;
+    let parse = |value: &Option<String>, fallback: time::Date| -> ApiResult<time::Date> {
+        match value.as_deref().map(str::trim).filter(|v| !v.is_empty()) {
+            None => Ok(fallback),
+            Some(v) => time::Date::parse(v, &format)
+                .map_err(|_| ApiError::BadRequest("pick valid dates".into())),
+        }
+    };
+    let to = parse(&query.to, today)?;
+    let from = parse(&query.from, to - time::Duration::days(29))?;
+    if from > to {
+        return Err(ApiError::BadRequest(
+            "the start date is after the end date".into(),
+        ));
+    }
+    if (to - from).whole_days() > 366 {
+        return Err(ApiError::BadRequest(
+            "pick a range of at most a year".into(),
+        ));
+    }
+    let lines = sqlx::query_as::<_, ReportLine>(
+        "WITH bounds AS (\
+            SELECT ($2::date)::timestamp AT TIME ZONE 'Africa/Nairobi' AS lo, \
+                   (($3::date + 1)::timestamp) AT TIME ZONE 'Africa/Nairobi' AS hi) \
+         SELECT i.id AS item_id, i.name, i.unit, c.name AS category, \
+                coalesce(sum(m.delta) FILTER (WHERE m.created_at < b.lo), 0)::bigint AS opening, \
+                coalesce(sum(m.delta) FILTER (WHERE m.kind = 'purchase' AND m.created_at >= b.lo AND m.created_at < b.hi), 0)::bigint AS bought, \
+                coalesce(sum(m.delta) FILTER (WHERE m.kind = 'return' AND m.created_at >= b.lo AND m.created_at < b.hi), 0)::bigint AS returned, \
+                coalesce(-sum(m.delta) FILTER (WHERE m.kind = 'issue' AND m.created_at >= b.lo AND m.created_at < b.hi), 0)::bigint AS used, \
+                coalesce(-sum(m.delta) FILTER (WHERE m.kind = 'damaged' AND m.created_at >= b.lo AND m.created_at < b.hi), 0)::bigint AS damaged, \
+                coalesce(sum(m.delta) FILTER (WHERE m.kind IN ('count_up', 'count_down') AND m.created_at >= b.lo AND m.created_at < b.hi), 0)::bigint AS corrections, \
+                coalesce(sum(m.delta) FILTER (WHERE m.created_at < b.hi), 0)::bigint AS closing, \
+                coalesce(sum(m.delta * m.unit_cost_minor) FILTER (WHERE m.kind = 'purchase' AND m.created_at >= b.lo AND m.created_at < b.hi), 0)::bigint AS spent_minor, \
+                lc.unit_cost_minor AS last_cost_minor, \
+                CASE WHEN lc.unit_cost_minor IS NULL THEN NULL \
+                     ELSE coalesce(sum(m.delta) FILTER (WHERE m.created_at < b.hi), 0)::bigint * lc.unit_cost_minor END AS value_minor \
+           FROM isp.inventory_items i \
+           CROSS JOIN bounds b \
+           LEFT JOIN isp.inventory_categories c ON c.tenant_id = i.tenant_id AND c.id = i.category_id \
+           LEFT JOIN isp.inventory_movements m ON m.tenant_id = i.tenant_id AND m.item_id = i.id \
+           LEFT JOIN LATERAL (SELECT x.unit_cost_minor FROM isp.inventory_movements x \
+                               WHERE x.tenant_id = i.tenant_id AND x.item_id = i.id AND x.kind = 'purchase' \
+                                 AND x.unit_cost_minor IS NOT NULL AND x.created_at < b.hi \
+                               ORDER BY x.created_at DESC, x.id DESC LIMIT 1) lc ON true \
+          WHERE i.tenant_id = $1 \
+          GROUP BY i.id, i.name, i.unit, i.active, c.name, lc.unit_cost_minor \
+         HAVING count(m.id) > 0 OR i.active \
+          ORDER BY lower(i.name) LIMIT $4",
+    )
+    .bind(tenant.tenant_id)
+    .bind(from)
+    .bind(to)
+    .bind(LIMIT)
+    .fetch_all(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    let spent_minor = lines.iter().map(|l| l.spent_minor).sum();
+    let value_minor = lines.iter().filter_map(|l| l.value_minor).sum();
+    let unpriced = lines
+        .iter()
+        .filter(|l| l.closing > 0 && l.value_minor.is_none())
+        .count() as i64;
+    Ok(Json(Report {
+        from: from.format(&format).unwrap_or_default(),
+        to: to.format(&format).unwrap_or_default(),
+        lines,
+        spent_minor,
+        value_minor,
+        unpriced,
+    }))
+}
