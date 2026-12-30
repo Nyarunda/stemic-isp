@@ -20,6 +20,7 @@ async fn summary_counts_and_hides_sections_by_permission() {
     assert_eq!(empty.status, StatusCode::OK, "{:?}", empty.body);
     assert_eq!(empty.body["customers"]["total"], 0);
     assert_eq!(empty.body["customers"]["no_pass"], 0);
+    assert_eq!(empty.body["customers"]["renewals_due_5_days"], 0);
     assert_eq!(empty.body["payments"]["month_minor"], 0);
     assert_eq!(empty.body["payments"]["expenses_month_minor"], 0);
     assert_eq!(empty.body["tickets"]["open"], 0);
