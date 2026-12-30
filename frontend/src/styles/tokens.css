@@ -104,6 +104,9 @@ a { color: inherit; }
 .card-content { padding: 0 14px; }
 .card-flush { padding-bottom: 0; overflow: hidden; }
 .kpi { background: linear-gradient(to top, color-mix(in srgb, var(--primary) 5%, var(--card)), var(--card)); }
+.kpi-filter { text-align: left; cursor: pointer; font: inherit; color: inherit; }
+.kpi-filter:hover { border-color: var(--primary); }
+.kpi-on { border-color: var(--primary); box-shadow: 0 0 0 1px var(--primary); }
 .kpi-value { font-size: 30px; line-height: 30px; font-weight: 500; letter-spacing: -0.75px; font-variant-numeric: tabular-nums; }
 
 /* Buttons */
