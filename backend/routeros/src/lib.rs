@@ -24,6 +24,7 @@
 //!
 //! * [`executor`]: applies a plan of typed changes safely (dry run by default, gates, read-back, stop on doubt).
 //! * [`features`]: disconnect, suspend or resume a customer, change a plan's speed, rename Wi-Fi, built on the executor.
+//! * [`hotspot_plan`]: pure plans for repairing the hotspot or moving it to a new range, with range checks and a preview token. Sends nothing.
 //! * [`write_mock`]: an in-memory router for testing writes, with injected failures. Test use only.
 //!
 //! No unsafe code, no C dependencies. Live routers are reached only through
@@ -38,6 +39,7 @@ pub mod connection;
 pub mod error;
 pub mod executor;
 pub mod features;
+pub mod hotspot_plan;
 pub mod lifecycle;
 pub mod reachability;
 pub mod readonly;
