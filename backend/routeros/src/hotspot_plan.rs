@@ -172,9 +172,12 @@ pub struct Snapshot {
 }
 
 impl Snapshot {
-    /// A fingerprint of everything that matters to a plan; any change to the router changes it.
+    /// A fingerprint of everything that matters to a plan; any change to the router's setup changes it. Guests
+    /// coming and going do not: the count of live sessions is shown to the owner but is not part of the setup.
     pub fn hash(&self) -> [u8; 32] {
-        Sha256::digest(format!("{self:?}").as_bytes()).into()
+        let mut setup = self.clone();
+        setup.live_sessions = 0;
+        Sha256::digest(format!("{setup:?}").as_bytes()).into()
     }
 }
 
@@ -511,6 +514,16 @@ mod tests {
             nat_rules: vec![(Some(NAT_TAG.into()), w.network)],
             live_sessions: 12,
         }
+    }
+
+    #[test]
+    fn guests_coming_and_going_do_not_change_the_snapshot_hash() {
+        let a = healthy();
+        let mut b = healthy();
+        b.live_sessions = 99;
+        assert_eq!(a.hash(), b.hash());
+        b.pools.clear();
+        assert_ne!(a.hash(), b.hash());
     }
 
     #[test]
