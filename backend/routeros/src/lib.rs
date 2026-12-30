@@ -43,6 +43,7 @@ pub mod hotspot_ops;
 pub mod hotspot_plan;
 pub mod hotspot_run;
 pub mod lifecycle;
+pub mod login_page;
 pub mod reachability;
 pub mod readonly;
 pub mod response;

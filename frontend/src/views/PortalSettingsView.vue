@@ -64,7 +64,7 @@ type Trial = { enabled: boolean; minutes: number; up_kbps: number; down_kbps: nu
 const trial = reactive<Trial>({ enabled: false, minutes: 10, up_kbps: 512, down_kbps: 512, daily_cap: 200 })
 const trialBusy = ref(false)
 const trialError = ref('')
-const tabList = [{ key: 'page', label: 'Portal page' }, { key: 'trial', label: 'Free trial' }, { key: 'remember', label: 'Remembered devices' }]
+const tabList = [{ key: 'page', label: 'Portal page' }, { key: 'trial', label: 'Free trial' }, { key: 'remember', label: 'Remembered devices' }, { key: 'router', label: 'Router login page' }]
 const { tab, setTab } = useTab(() => tabList.map((t) => t.key))
 async function loadTrial() {
   try { Object.assign(trial, await api<Trial>('GET', '/hotspot-trial')) } catch { /* shown as off */ }
@@ -116,7 +116,40 @@ async function forgetAll() {
     rememberBusy.value = false
   }
 }
-onMounted(() => { void load(); if (can('tenant.manage')) { void loadTrial(); void loadRemember() } })
+// Router login page: built from the settings above for the owner to look at and download. Nothing is sent to a router.
+type LoginPage = { filename: string; html: string; trial_enabled: boolean; remember_enabled: boolean; has_pay_link: boolean }
+const loginPage = ref<LoginPage | null>(null)
+const loginBusy = ref(false)
+const loginError = ref('')
+async function loadLoginPage() {
+  if (loginBusy.value) return
+  loginBusy.value = true
+  loginError.value = ''
+  try {
+    loginPage.value = await api<LoginPage>('GET', '/hotspot-login-page')
+  } catch {
+    loginPage.value = null
+    loginError.value = 'The login page could not be made. Check the name, colour, notice and phone number on the Portal page tab; a notice or name cannot contain the $ sign.'
+  } finally {
+    loginBusy.value = false
+  }
+}
+// The router fills its own $(...) words in. For the preview only, they get harmless stand-ins.
+const previewHtml = computed(() => (loginPage.value?.html ?? '')
+  .replace(/\$\(if error\)[\s\S]*?\$\(endif\)/g, '')
+  .replace(/\$\(link-login-only\)|\$\(link-orig\)/g, '#')
+  .replace(/\$\(mac\)/g, 'AA:BB:CC:00:11:22'))
+function downloadLoginPage() {
+  if (!loginPage.value) return
+  const url = URL.createObjectURL(new Blob([loginPage.value.html], { type: 'text/html' }))
+  const link = document.createElement('a')
+  link.href = url
+  link.download = loginPage.value.filename
+  link.click()
+  URL.revokeObjectURL(url)
+}
+watch(tab, (value) => { if (value === 'router' && can('tenant.manage')) void loadLoginPage() })
+onMounted(() => { void load(); if (can('tenant.manage')) { void loadTrial(); void loadRemember(); if (tab.value === 'router') void loadLoginPage() } })
 watch(() => session.me?.active_tenant?.id, () => { notice.value = ''; void load() })
 </script>
 
@@ -158,6 +191,21 @@ watch(() => session.me?.active_tenant?.id, () => { notice.value = ''; void load(
         </div>
       </div>
     </form>
+    <div v-if="tab === 'router'" class="card">
+      <div class="card-content form-grid">
+        <p class="cell-secondary span-2">This is the login page your guests see on the router, made from your Portal page settings. Stemic does not put it on the router for you yet: download the file and upload it to the router yourself (Files, then the hotspot folder, replacing <span class="mono">login.html</span>). Keep a copy of the old file first.</p>
+        <p v-if="loginBusy" class="empty span-2">Making the page…</p>
+        <p v-if="loginError" class="error-text span-2" role="alert">{{ loginError }}</p>
+        <template v-if="loginPage">
+          <p class="muted span-2">Free trial button: {{ loginPage.trial_enabled ? 'included' : 'not included (off)' }}. Reconnect button: {{ loginPage.remember_enabled ? 'included' : 'not included (off)' }}. Buy-a-pass link: {{ loginPage.has_pay_link ? 'included' : 'not included until your ISP has a web address' }}.</p>
+          <iframe class="login-preview span-2" title="Login page preview" sandbox="" :srcdoc="previewHtml"></iframe>
+          <div class="actions">
+            <button class="btn" type="button" @click="downloadLoginPage">Download {{ loginPage.filename }}</button>
+            <button class="btn btn-outline" type="button" :disabled="loginBusy" @click="loadLoginPage">Refresh preview</button>
+          </div>
+        </template>
+      </div>
+    </div>
     <p v-if="loading && tab === 'page'" class="empty">Loading…</p>
     <form v-else-if="tab === 'page'" class="card" @submit.prevent="save">
       <div class="card-content form-grid">
@@ -190,4 +238,5 @@ watch(() => session.me?.active_tenant?.id, () => { notice.value = ''; void load(
 <style scoped>
 .actions { display: flex; gap: 8px; align-items: center; }
 .stack { display: flex; flex-direction: column; gap: 10px; }
+.login-preview { width: 100%; height: 480px; border: 1px solid var(--border, #d0d5db); border-radius: 8px; background: #fff; }
 </style>

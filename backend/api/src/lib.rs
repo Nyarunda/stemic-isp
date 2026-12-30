@@ -558,6 +558,7 @@ pub fn app(state: AppState) -> Router {
             "/hotspot-remember/forget-all",
             post(routes::hotspot_remember::forget_all),
         )
+        .route("/hotspot-login-page", get(routes::hotspot_login_page::get))
         .route(
             "/hotspot-trial",
             get(routes::hotspot_trial::get).put(routes::hotspot_trial::put),

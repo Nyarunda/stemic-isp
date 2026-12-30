@@ -39,7 +39,7 @@ pub struct RememberView {
     pub remembered: i64,
 }
 
-async fn settings(
+pub(crate) async fn settings(
     conn: &mut PgConnection,
     tenant_id: Uuid,
 ) -> Result<RememberSettings, sqlx::Error> {
