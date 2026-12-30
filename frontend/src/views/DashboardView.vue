@@ -15,6 +15,10 @@ const members = ref<Member[]>([])
 const audit = ref<AuditRow[]>([])
 const error = ref('')
 const summary = ref<DashboardSummary>({})
+// Monthly bills that are due or due soon (a reminder only says "usually due on day N"; it moves no money).
+type Bill = { id: string; label: string; supplier: string; amount_minor: number | null; day_of_month: number; active: boolean; status: 'paid' | 'due' | 'soon' | 'later' }
+const bills = ref<Bill[]>([])
+const billsDue = computed(() => bills.value.filter((b) => b.active && (b.status === 'due' || b.status === 'soon')))
 
 // One dashboard address: platform staff with no ISP chosen see the platform summary here.
 const platformMode = computed(() => !session.me?.active_tenant && canPlatform('platform.tenants.read'))
@@ -35,6 +39,7 @@ onMounted(async () => {
     summary.value = summaryData
     if (can('users.read')) members.value = await api<Member[]>('GET', '/users')
     if (can('audit.read')) audit.value = await api<AuditRow[]>('GET', '/audit?limit=8')
+    if (can('journal.read')) bills.value = await api<Bill[]>('GET', '/expenses/reminders').catch(() => [])
   } catch (e) {
     error.value = e instanceof Error ? e.message : String(e)
   }
@@ -118,6 +123,18 @@ onMounted(async () => {
               <span class="bar-label">{{ dayLabel(d.day) }}</span>
             </li>
           </ul>
+        </div>
+      </div>
+      <div v-if="billsDue.length" class="card">
+        <div class="card-header"><h2>Bills to pay</h2><p class="description">Monthly bills that are due or due soon</p></div>
+        <div class="card-content">
+          <ul class="attention" role="list">
+            <li v-for="b in billsDue" :key="b.id">
+              <span><strong>{{ b.label }}</strong>{{ b.supplier ? ' · ' + b.supplier : '' }}<span v-if="b.amount_minor !== null" class="muted"> · {{ formatKes(b.amount_minor) }}</span></span>
+              <span class="badge" :class="b.status === 'due' ? 'badge-destructive' : 'badge-warning'">{{ b.status === 'due' ? 'Due' : 'Due soon' }} · day {{ b.day_of_month }}</span>
+            </li>
+          </ul>
+          <RouterLink to="/expenses" class="muted">Open expenses</RouterLink>
         </div>
       </div>
       <div v-if="summary.tickets" class="card">
