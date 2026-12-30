@@ -1,5 +1,6 @@
 import { createRouter, createWebHistory } from 'vue-router'
 import { can, canPlatform, loadSession, nextStep, session } from './session'
+import { onSessionEnded } from './api'
 
 const router = createRouter({
   history: createWebHistory(),
@@ -73,6 +74,16 @@ router.beforeEach(async (to) => {
   if (typeof to.meta.permission === 'string' && !can(to.meta.permission)) return '/dashboard'
   if (typeof to.meta.platform === 'string' && !canPlatform(to.meta.platform)) return '/dashboard'
   return true
+})
+
+// The session ended while a page was open: go to sign-in and come back to this page afterwards.
+let leaving = false
+onSessionEnded(() => {
+  if (!session.me || leaving) return
+  leaving = true
+  session.me = null
+  const next = router.currentRoute.value.fullPath
+  void router.replace({ path: '/login', query: { next } }).finally(() => { leaving = false })
 })
 
 export default router

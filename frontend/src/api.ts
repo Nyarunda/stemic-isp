@@ -10,6 +10,11 @@ export class ApiError extends Error {
   }
 }
 
+// When a signed-in person's session has ended, the app sends them to the sign-in page instead of leaving
+// every page showing a raw "authentication required" error. Set once by the router.
+let sessionEnded: (() => void) | null = null
+export function onSessionEnded(handler: () => void) { sessionEnded = handler }
+
 export async function api<T>(method: string, path: string, body?: unknown): Promise<T> {
   let response: Response
   try {
@@ -29,6 +34,8 @@ export async function api<T>(method: string, path: string, body?: unknown): Prom
     const error = payload as { error?: string; message?: string } | null
     const code = error?.error ?? 'error'
     notifyApiFailure(method, path, response.status, code)
+    // A 401 from anywhere but the sign-in steps themselves means the session ended.
+    if (response.status === 401 && !path.startsWith('/auth/')) sessionEnded?.()
     const text = response.status === 503
       ? 'The server is busy. Try again in a moment.'
       : error?.message ?? response.statusText
