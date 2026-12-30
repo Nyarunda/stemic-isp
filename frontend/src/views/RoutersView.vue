@@ -80,6 +80,24 @@ function healthView(row: RouterInventory): { text: string; tone: string; note: s
   return { ...label, note: notes.join(' ') }
 }
 
+// Live checks that mirror the server's rules; the server still decides.
+const fpDigits = computed(() => connection.tls_fingerprint.replace(/[: ]/g, ''))
+const fpCount = computed(() => (/^[0-9a-fA-F]*$/.test(fpDigits.value) ? fpDigits.value.length : 0))
+const fpOk = computed(() => /^[0-9a-fA-F]{64}$/.test(fpDigits.value))
+const ipOk = computed(() => {
+  const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(connection.management_ip.trim())
+  if (!m) return false
+  const [a, b, c, d] = m.slice(1).map(Number) as [number, number, number, number]
+  if ([a, b, c, d].some((n) => n > 255)) return false
+  return a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || (a === 100 && b >= 64 && b <= 127)
+})
+const formOk = computed(() => {
+  if (!mode.value) return false
+  const identity = mode.value === 'credentials' || metadata.name.trim().length > 0
+  if (mode.value === 'edit') return identity
+  return identity && ipOk.value && fpOk.value && connection.api_port >= 1 && connection.api_port <= 65535
+    && connection.username.trim().length > 0 && connection.password.length > 0
+})
 function clearForm() {
   mode.value = null
   selected.value = null
@@ -219,22 +237,31 @@ onUnmounted(() => { generation++; clearForm() })
 
     <AppDialog v-if="mode" wide :title="mode === 'register' ? 'Register router' : mode === 'edit' ? 'Edit inventory' : 'Replace connection and credentials'" :busy="busy" @close="clearForm">
     <form class="dialog-form" aria-label="Router" @submit.prevent="save">
-      <p v-if="error" class="error-text" role="alert">{{ error }}</p>
-      <p class="hint">Use a dedicated, least-privilege API user and a certificate fingerprint obtained through a trusted channel. Never use an internet-facing management endpoint.</p>
-        <template v-if="mode !== 'credentials'">
-          <div class="field"><label for="router-name">Router name</label><input id="router-name" v-model="metadata.name" class="input" maxlength="100" required /></div>
-          <div class="field"><label for="router-site">Site / location</label><input id="router-site" v-model="metadata.site" class="input" maxlength="100" /></div>
-        </template>
-        <template v-if="mode !== 'edit'">
-          <div class="field"><label for="router-ip">Private management IPv4</label><input id="router-ip" v-model="connection.management_ip" class="input" placeholder="10.20.0.2" required /></div>
-          <div class="field"><label for="router-port">API-SSL port</label><input id="router-port" v-model.number="connection.api_port" class="input" type="number" min="1" max="65535" required /></div>
-          <div class="field"><label for="router-pin">Certificate SHA-256 fingerprint</label><input id="router-pin" v-model="connection.tls_fingerprint" class="input mono" maxlength="128" required /></div>
-          <div class="field"><label for="router-user">API username</label><input id="router-user" v-model="connection.username" class="input" maxlength="128" autocomplete="off" required /></div>
-          <div class="field"><label for="router-password">API password (write-only)</label><input id="router-password" v-model="connection.password" class="input" type="password" maxlength="1024" autocomplete="new-password" required /></div>
-          <p class="description">Credential changes require two-step sign-in. Changing the endpoint or certificate requires entering fresh credentials.</p>
-        </template>
-      <div class="dialog-actions">
-        <button class="btn" type="submit" :disabled="busy">{{ busy ? 'Saving…' : 'Save' }}</button>
+      <p v-if="error" class="error-text span-2" role="alert">{{ error }}</p>
+      <p class="callout span-2">Use a dedicated, least-privilege API user and a certificate fingerprint obtained through a trusted channel. Never use an internet-facing management endpoint.</p>
+      <template v-if="mode !== 'credentials'">
+        <h3 class="section span-2">Identity</h3>
+        <div class="field"><label for="router-name">Router name</label><input id="router-name" v-model="metadata.name" class="input" maxlength="100" required /></div>
+        <div class="field"><label for="router-site">Site / location</label><input id="router-site" v-model="metadata.site" class="input" maxlength="100" /></div>
+      </template>
+      <template v-if="mode !== 'edit'">
+        <h3 class="section span-2">Endpoint</h3>
+        <div class="field"><label for="router-ip">Private management IPv4</label><input id="router-ip" v-model="connection.management_ip" class="input mono" placeholder="10.20.0.2" required />
+          <p class="hint">Reachable only from the Stemic server. Private ranges (10.x, 172.16 to 31.x, 192.168.x) or shared 100.64 to 100.127.</p>
+          <p v-if="connection.management_ip && !ipOk" class="hint bad">Not a private or shared IPv4 address.</p></div>
+        <div class="field"><label for="router-port">API-SSL port</label><input id="router-port" v-model.number="connection.api_port" class="input" type="number" min="1" max="65535" required /></div>
+        <div class="field span-2"><label for="router-pin">Certificate SHA-256 fingerprint</label><input id="router-pin" v-model="connection.tls_fingerprint" class="input mono" maxlength="128" required />
+          <p class="hint">64 hex characters; colons or spaces are fine and are removed when saved. Get it from the router itself, not from the network.</p>
+          <p v-if="connection.tls_fingerprint" class="hint" :class="fpOk ? 'good' : 'bad'">{{ fpOk ? 'Looks valid (64 hex characters).' : 'Not valid yet: ' + fpCount + ' of 64 hex characters.' }}</p></div>
+        <h3 class="section span-2">Credentials</h3>
+        <div class="field"><label for="router-user">API username</label><input id="router-user" v-model="connection.username" class="input" maxlength="128" autocomplete="off" required />
+          <p class="hint">A dedicated API user with only the rights Stemic needs.</p></div>
+        <div class="field"><label for="router-password">API password (write-only)</label><input id="router-password" v-model="connection.password" class="input" type="password" maxlength="1024" autocomplete="new-password" required />
+          <p class="hint">Stored encrypted and never shown again.</p></div>
+        <p class="callout span-2">Credential changes require two-step sign-in. Changing the endpoint or certificate requires entering fresh credentials.</p>
+      </template>
+      <div class="dialog-actions span-2">
+        <button class="btn" type="submit" :disabled="busy || !formOk">{{ busy ? 'Saving…' : mode === 'register' ? 'Register' : 'Save' }}</button>
         <button class="btn btn-outline" type="button" :disabled="busy" @click="clearForm">Cancel</button>
       </div>
     </form>
@@ -306,4 +333,8 @@ onUnmounted(() => { generation++; clearForm() })
 <style scoped>
 .actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .stack { display: flex; flex-direction: column; gap: 10px; }
+.section { grid-column: 1 / -1; margin: 6px 0 0; font-size: .8rem; font-weight: 600; text-transform: uppercase; letter-spacing: .04em; opacity: .7; }
+.callout { padding: 8px 10px; border-left: 3px solid var(--warning, #b7791f); background: rgba(183, 121, 31, .08); border-radius: 4px; font-size: .9rem; }
+.hint.good { color: #2f7d4f; }
+.hint.bad { color: #b3261e; }
 </style>
