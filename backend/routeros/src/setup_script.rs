@@ -134,6 +134,61 @@ pub fn hotspot_script(wanted: &Wanted) -> Result<String, ScriptError> {
     Ok(s)
 }
 
+/// Which half of bringing a router under Stemic's management.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Stage {
+    /// Create the router's own tunnel key and show its public half. The private key never leaves the router.
+    Prepare,
+    /// After the public key is registered in Stemic: tunnel address, the server as a peer, and a read-only API login.
+    Connect,
+}
+
+/// The management-access script. Holds no secret: the router makes its own tunnel key, the server's public key and
+/// address are left for you to fill in (the line fails if they are not), and the API password is typed on the router.
+pub fn management_script(
+    stage: Stage,
+    tunnel_ip: Option<std::net::Ipv4Addr>,
+    api_port: u16,
+) -> Result<String, ScriptError> {
+    let mut s = String::from(
+        "# Stemic ISP: management access script (TEXT ONLY, nothing has been applied)\n\
+         # Read every line, then paste it yourself, after a backup:  /system backup save name=before-stemic\n\
+         # No password or private key is in this file. Attribute names are from the RouterOS documentation;\n\
+         # test on a spare router first.\n\n",
+    );
+    match stage {
+        Stage::Prepare => s.push_str(
+            "# Step 1 of 2. Make this router's own tunnel key and print the PUBLIC key.\n\
+             # Register that public key on the router page in Stemic. Never share the private key.\n\
+             /interface wireguard add name=stemic-wg listen-port=13231 mtu=1420\n\
+             :put [/interface wireguard get stemic-wg public-key]\n",
+        ),
+        Stage::Connect => {
+            let ip = tunnel_ip.ok_or(ScriptError::BadName)?;
+            let o = ip.octets();
+            if o[0] != 100 || o[1] != 96 {
+                return Err(ScriptError::BadName);
+            }
+            s.push_str(&format!(
+                "# Step 2 of 2. Run Step 1 first and register the public key in Stemic, which gave this router {ip}.\n\
+                 # Replace REPLACE_SERVER_PUBLIC_KEY and REPLACE_SERVER_ADDRESS with the values for your Stemic server,\n\
+                 # then paste. Until you replace them the peer line fails, which is deliberate.\n\
+                 /ip address add address={ip}/32 interface=stemic-wg comment=stemic\n\
+                 /interface wireguard peers add interface=stemic-wg public-key=REPLACE_SERVER_PUBLIC_KEY endpoint-address=REPLACE_SERVER_ADDRESS endpoint-port=51820 allowed-address=100.96.0.1/32 persistent-keepalive=25s comment=stemic\n\
+                 # A read-only login for Stemic (no write, no reboot, no password changes). Run the next line, then\n\
+                 # set its password yourself when RouterOS asks, and save the same login in Stemic under Credentials.\n\
+                 /user group add name=stemic-read policy=read,api,test,!local,!telnet,!ssh,!ftp,!reboot,!write,!policy,!winbox,!password,!web,!sniff,!sensitive,!romon\n\
+                 /user add name=stemic-api group=stemic-read\n\
+                 # Let only the tunnel reach API-SSL, and accept it above any drop rule you already have.\n\
+                 /ip service set api-ssl disabled=no port={api_port} address=100.96.0.1/32\n\
+                 /ip firewall filter add chain=input src-address=100.96.0.1 protocol=tcp dst-port={api_port} action=accept place-before=0 comment=stemic\n\
+                 # Check: /interface wireguard peers print   (a recent handshake means the tunnel is up)\n"
+            ));
+        }
+    }
+    Ok(s)
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
@@ -190,6 +245,39 @@ mod tests {
         {
             assert!(l.starts_with('/') || l.starts_with("    "), "{l}");
         }
+    }
+
+    #[test]
+    fn management_script_holds_no_secret_and_checks_the_tunnel_address() {
+        let one = management_script(Stage::Prepare, None, 8729).unwrap();
+        assert!(
+            one.contains("/interface wireguard add name=stemic-wg")
+                && one.contains("get stemic-wg public-key")
+        );
+        let two =
+            management_script(Stage::Connect, Some("100.96.0.7".parse().unwrap()), 8729).unwrap();
+        assert!(two.contains("/ip address add address=100.96.0.7/32 interface=stemic-wg"));
+        assert!(
+            two.contains("REPLACE_SERVER_PUBLIC_KEY")
+                && two.contains("!write")
+                && two.contains("dst-port=8729")
+        );
+        for text in [&one, &two] {
+            let lower = text.to_lowercase();
+            for word in ["password=", "secret=", "token", "private-key"] {
+                assert!(!lower.contains(word), "{word}");
+            }
+            for l in text
+                .lines()
+                .filter(|l| !l.trim().is_empty() && !l.starts_with('#'))
+            {
+                assert!(l.starts_with('/') || l.starts_with(":put "), "{l}");
+            }
+        }
+        assert!(management_script(Stage::Connect, None, 8729).is_err());
+        assert!(
+            management_script(Stage::Connect, Some("10.0.0.5".parse().unwrap()), 8729).is_err()
+        );
     }
 
     #[test]
