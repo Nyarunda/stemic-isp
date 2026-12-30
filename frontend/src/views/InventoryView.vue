@@ -13,6 +13,14 @@ type Item = {
   id: string; name: string; sku: string; unit: string; category_id: string | null; category: string | null
   supplier_id: string | null; supplier: string | null; reorder_level: number; notes: string; active: boolean
 }
+type Stock = { item_id: string; name: string; sku: string; unit: string; category: string | null; reorder_level: number; active: boolean; quantity: number; low: boolean }
+type Movement = { id: string; item_id: string; item: string; unit: string; kind: string; delta: number; unit_cost_minor: number | null; supplier: string | null; reference: string; note: string; by: string | null; created_at: string }
+const kindLabel: Record<string, string> = { purchase: 'Bought', return: 'Returned', issue: 'Used', damaged: 'Damaged', count_up: 'Count correction (more)', count_down: 'Count correction (less)' }
+const stock = ref<Stock[]>([])
+const log = ref<Movement[]>([])
+const move = reactive({ item_id: '', kind: 'purchase', quantity: 1, unit_cost: '', supplier_id: '', reference: '', note: '' })
+const money = (minor: number) => `KES ${(minor / 100).toLocaleString('en-KE', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
+const lowCount = computed(() => stock.value.filter((r) => r.low).length)
 const items = ref<Item[]>([])
 const categories = ref<Category[]>([])
 const suppliers = ref<Supplier[]>([])
@@ -20,8 +28,8 @@ const loading = ref(true)
 const busy = ref(false)
 const error = ref('')
 const canManage = computed(() => can('inventory.manage'))
-const tab = ref<'items' | 'categories' | 'suppliers'>('items')
-const dialog = ref<'' | 'item' | 'category' | 'supplier'>('')
+const tab = ref<'stock' | 'log' | 'items' | 'categories' | 'suppliers'>('stock')
+const dialog = ref<'' | 'item' | 'category' | 'supplier' | 'move'>('')
 const editing = ref<string | null>(null)
 
 const itemForm = reactive({ name: '', sku: '', unit: 'pcs', category_id: '', supplier_id: '', reorder_level: 0, notes: '', active: true })
@@ -33,7 +41,9 @@ const activeSuppliers = computed(() => suppliers.value.filter((s) => s.active))
 async function load() {
   loading.value = true
   try {
-    ;[items.value, categories.value, suppliers.value] = await Promise.all([
+    ;[stock.value, log.value, items.value, categories.value, suppliers.value] = await Promise.all([
+      api<Stock[]>('GET', '/inventory/stock'),
+      api<Movement[]>('GET', '/inventory/movements'),
       api<Item[]>('GET', '/inventory/items'),
       api<Category[]>('GET', '/inventory/categories'),
       api<Supplier[]>('GET', '/inventory/suppliers'),
@@ -42,6 +52,32 @@ async function load() {
     if (!(e instanceof ApiError)) notify('error', 'failed')
   } finally {
     loading.value = false
+  }
+}
+function openMove(itemId = '') {
+  error.value = ''
+  editing.value = null
+  Object.assign(move, { item_id: itemId, kind: 'purchase', quantity: 1, unit_cost: '', supplier_id: '', reference: '', note: '' })
+  dialog.value = 'move'
+}
+async function saveMove() {
+  if (busy.value) return
+  busy.value = true
+  error.value = ''
+  try {
+    const cost = move.kind === 'purchase' && move.unit_cost !== '' ? Math.round(Number(move.unit_cost) * 100) : null
+    if (cost !== null && !Number.isFinite(cost)) throw new ApiError(400, 'bad_cost', 'Enter the cost as a number')
+    await api('POST', '/inventory/movements', {
+      item_id: move.item_id, kind: move.kind, quantity: Number(move.quantity), reference: move.reference, note: move.note,
+      unit_cost_minor: cost, supplier_id: move.kind === 'purchase' && move.supplier_id ? move.supplier_id : null,
+    })
+    dialog.value = ''
+    notify('success', 'created')
+    await load()
+  } catch (e) {
+    error.value = e instanceof ApiError ? e.message : 'Could not record that'
+  } finally {
+    busy.value = false
   }
 }
 function open(kind: 'item' | 'category' | 'supplier', row?: Item | Category | Supplier) {
@@ -93,19 +129,43 @@ onMounted(load)
         <h1>Inventory</h1>
         <p class="muted">What you keep in stock, where it comes from and how it is grouped. Items are switched off, never deleted, so history keeps its names.</p>
       </div>
-      <button v-if="canManage" class="btn" type="button" @click="open(tab === 'items' ? 'item' : tab === 'categories' ? 'category' : 'supplier')">
+      <button v-if="canManage && (tab === 'stock' || tab === 'log')" class="btn" type="button" @click="openMove()">Record stock</button>
+      <button v-else-if="canManage" class="btn" type="button" @click="open(tab === 'items' ? 'item' : tab === 'categories' ? 'category' : 'supplier')">
         {{ tab === 'items' ? 'Add item' : tab === 'categories' ? 'Add category' : 'Add supplier' }}
       </button>
     </div>
     <div class="tabs" role="tablist">
-      <button v-for="t in (['items', 'categories', 'suppliers'] as const)" :key="t" class="tab" :class="{ active: tab === t }" role="tab" :aria-selected="tab === t" type="button" @click="tab = t">
-        {{ t === 'items' ? 'Items' : t === 'categories' ? 'Categories' : 'Suppliers' }}
+      <button v-for="t in (['stock', 'log', 'items', 'categories', 'suppliers'] as const)" :key="t" class="tab" :class="{ active: tab === t }" role="tab" :aria-selected="tab === t" type="button" @click="tab = t">
+        {{ t === 'stock' ? (lowCount ? `Stock (${lowCount} low)` : 'Stock') : t === 'log' ? 'Movements' : t === 'items' ? 'Items' : t === 'categories' ? 'Categories' : 'Suppliers' }}
       </button>
     </div>
 
     <div class="card card-flush">
       <div class="table-wrap">
-        <table v-if="tab === 'items' && items.length">
+        <table v-if="tab === 'stock' && stock.length">
+          <thead><tr><th>Item</th><th>Category</th><th>On hand</th><th>Reorder at</th><th>Status</th><th v-if="canManage"></th></tr></thead>
+          <tbody>
+            <tr v-for="r in stock" :key="r.item_id" :class="{ off: !r.active }">
+              <td>{{ r.name }}<span v-if="r.sku" class="mono muted"> · {{ r.sku }}</span></td><td>{{ r.category ?? '—' }}</td>
+              <td><strong>{{ r.quantity }}</strong> {{ r.unit }}</td><td>{{ r.reorder_level }}</td>
+              <td><span class="badge" :class="!r.active ? 'badge-outline' : r.low ? 'badge-warning' : 'badge-success'">{{ !r.active ? 'Off' : r.low ? 'Low' : 'OK' }}</span></td>
+              <td v-if="canManage"><button v-if="r.active" class="btn btn-ghost btn-sm" type="button" @click="openMove(r.item_id)">Record</button></td>
+            </tr>
+          </tbody>
+        </table>
+        <table v-else-if="tab === 'log' && log.length">
+          <thead><tr><th>When</th><th>Item</th><th>What</th><th>Change</th><th>Cost each</th><th>Supplier</th><th>Reference</th><th>By</th></tr></thead>
+          <tbody>
+            <tr v-for="r in log" :key="r.id">
+              <td>{{ new Date(r.created_at).toLocaleString('en-KE', { timeZone: 'Africa/Nairobi', dateStyle: 'medium', timeStyle: 'short' }) }}</td>
+              <td>{{ r.item }}</td><td>{{ kindLabel[r.kind] ?? r.kind }}</td>
+              <td :class="r.delta > 0 ? 'in' : 'out'">{{ r.delta > 0 ? '+' : '' }}{{ r.delta }} {{ r.unit }}</td>
+              <td>{{ r.unit_cost_minor === null ? '—' : money(r.unit_cost_minor) }}</td><td>{{ r.supplier ?? '—' }}</td>
+              <td>{{ r.reference || r.note || '—' }}</td><td>{{ r.by ?? '—' }}</td>
+            </tr>
+          </tbody>
+        </table>
+        <table v-else-if="tab === 'items' && items.length">
           <thead><tr><th>Item</th><th>Code</th><th>Category</th><th>Supplier</th><th>Unit</th><th>Reorder at</th><th>Status</th><th v-if="canManage"></th></tr></thead>
           <tbody>
             <tr v-for="r in items" :key="r.id">
@@ -136,9 +196,29 @@ onMounted(load)
             </tr>
           </tbody>
         </table>
-        <Empty v-else :loading="loading" :text="tab === 'items' ? 'No items yet.' : tab === 'categories' ? 'No categories yet.' : 'No suppliers yet.'" />
+        <Empty v-else :loading="loading" :text="tab === 'stock' ? 'Add items first, then record stock.' : tab === 'log' ? 'No stock movements yet.' : tab === 'items' ? 'No items yet.' : tab === 'categories' ? 'No categories yet.' : 'No suppliers yet.'" />
       </div>
     </div>
+
+    <AppDialog v-if="dialog === 'move'" title="Record stock" :busy="busy" wide @close="dialog = ''">
+      <form class="dialog-form" aria-label="Record stock" @submit.prevent="saveMove">
+        <div class="field"><label for="m-item">Item</label>
+          <select id="m-item" v-model="move.item_id" class="input" required><option value="" disabled>Choose an item</option><option v-for="s in stock.filter((x) => x.active)" :key="s.item_id" :value="s.item_id">{{ s.name }} ({{ s.quantity }} {{ s.unit }})</option></select></div>
+        <div class="field"><label for="m-kind">What happened</label>
+          <select id="m-kind" v-model="move.kind" class="input"><option v-for="(label, key) in kindLabel" :key="key" :value="key">{{ label }}</option></select></div>
+        <div class="field"><label for="m-qty">Quantity</label><input id="m-qty" v-model="move.quantity" class="input" type="number" min="1" max="1000000" required /></div>
+        <div class="field"><label for="m-ref">Reference (optional)</label><input id="m-ref" v-model="move.reference" class="input" maxlength="60" placeholder="Invoice, job or customer" /></div>
+        <template v-if="move.kind === 'purchase'">
+          <div class="field"><label for="m-cost">Cost each, KES (optional)</label><input id="m-cost" v-model="move.unit_cost" class="input" inputmode="decimal" /></div>
+          <div class="field"><label for="m-sup">Supplier (optional)</label>
+            <select id="m-sup" v-model="move.supplier_id" class="input"><option value="">None</option><option v-for="s in activeSuppliers" :key="s.id" :value="s.id">{{ s.name }}</option></select></div>
+        </template>
+        <div class="field span-2"><label for="m-note">Note (optional)</label><input id="m-note" v-model="move.note" class="input" maxlength="200" /></div>
+        <p class="hint span-2">Records cannot be edited. To fix a mistake, record a count correction.</p>
+        <p v-if="error" class="error-text span-2" role="alert">{{ error }}</p>
+        <div class="dialog-actions span-2"><button class="btn btn-outline" type="button" :disabled="busy" @click="dialog = ''">Cancel</button><button class="btn" type="submit" :disabled="busy || !move.item_id">Record</button></div>
+      </form>
+    </AppDialog>
 
     <AppDialog v-if="dialog === 'item'" :title="editing ? 'Edit item' : 'Add item'" :busy="busy" wide @close="dialog = ''">
       <form class="dialog-form" aria-label="Item" @submit.prevent="save">
@@ -186,5 +266,8 @@ onMounted(load)
 .tab:hover { color: var(--foreground); }
 .tab.active { color: var(--foreground); border-bottom-color: var(--foreground); }
 .tab:focus-visible { outline: 2px solid var(--ring); outline-offset: -2px; border-radius: var(--radius-sm); }
+.in { color: var(--success, #15803d); }
+.out { color: var(--destructive, #b91c1c); }
+.off { opacity: .6; }
 .check { display: flex; align-items: center; gap: 8px; }
 </style>

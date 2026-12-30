@@ -225,6 +225,11 @@ pub fn app(state: AppState) -> Router {
             "/inventory/items/{id}",
             axum::routing::put(routes::inventory::save_item),
         )
+        .route("/inventory/stock", get(routes::inventory::stock))
+        .route(
+            "/inventory/movements",
+            get(routes::inventory::movements).post(routes::inventory::record_movement),
+        )
         .route("/promises", get(routes::promises::list))
         .route("/promises/{id}/cancel", post(routes::promises::cancel))
         .route(
