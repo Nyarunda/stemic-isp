@@ -12,7 +12,7 @@
 //!
 //! Nothing here connects to a router; a [`RouterLink`] does that, and only the mock exists today.
 
-use crate::write::{AddressedWrite, Target, WriteCommand, WriteError};
+use crate::write::{AddressedWrite, Name, ObjectId, Target, WriteCommand, WriteError};
 use crate::write_mock::Outcome;
 
 /// The most changes one run may hold.
@@ -44,8 +44,20 @@ pub fn desired(command: &WriteCommand) -> Observed {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LinkError;
 
+/// A read that finds router objects by name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Lookup {
+    HotspotUser(Name),
+    /// Live hotspot sessions of one user.
+    SessionsOf(Name),
+    Queue(Name),
+    WifiInterface(Name),
+}
+
 /// How the executor talks to a router.
 pub trait RouterLink {
+    /// Find objects by name. Read only.
+    fn resolve(&mut self, what: &Lookup) -> Result<Vec<ObjectId>, LinkError>;
     fn target(&self) -> Target;
     /// Read the current state of whatever this change touches.
     fn observe(&mut self, command: &WriteCommand) -> Result<Observed, LinkError>;

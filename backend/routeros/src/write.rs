@@ -16,6 +16,8 @@ use crate::error::CommandError;
 pub enum WriteError {
     #[error("not a router object id")]
     BadId,
+    #[error("not a valid router object name")]
+    BadName,
     #[error("rate must be between 64 kbit/s and 1 Gbit/s")]
     BadRate,
     #[error("the Wi-Fi name must be 1 to 32 plain characters")]
@@ -43,6 +45,28 @@ impl ObjectId {
             Ok(Self(value.to_string()))
         } else {
             Err(WriteError::BadId)
+        }
+    }
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+/// A name the router knows an object by (a hotspot user, a queue, a Wi-Fi interface): 1 to 64 of letters, digits
+/// and `. _ - @ :`. Used only to look an object up; never sent as a command word.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Name(String);
+
+impl Name {
+    pub fn parse(value: &str) -> Result<Self, WriteError> {
+        let ok = (1..=64).contains(&value.len())
+            && value.bytes().all(|b| {
+                b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-' | b'@' | b':')
+            });
+        if ok {
+            Ok(Self(value.to_string()))
+        } else {
+            Err(WriteError::BadName)
         }
     }
     pub fn as_str(&self) -> &str {
