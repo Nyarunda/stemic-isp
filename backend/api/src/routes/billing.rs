@@ -591,92 +591,30 @@ pub async fn adjust_wallet(
             };
         }
 
-        require_open_customer(&mut tx, tenant.tenant_id, customer_id).await?;
-        let accounts = account_ids(&mut tx, tenant.tenant_id, &["2100", "4900"]).await?;
-        let wallets = account(&accounts, "2100")?;
-        let adjustments = account(&accounts, "4900")?;
-        let size = request.amount_minor.abs();
-        let (debit, credit) = if request.amount_minor > 0 {
-            (adjustments, wallets)
-        } else {
-            (wallets, adjustments)
-        };
-        let adjustment_id = Uuid::new_v4();
-        let journal_key = format!("adjustment:{adjustment_id}");
-        journal::post(
+        let adjustment = match post_adjustment(
             &mut tx,
             tenant.tenant_id,
-            Some(ctx.user_id),
-            &NewEntry {
-                idempotency_key: journal_key.clone(),
-                currency: "KES".into(),
-                memo: "Wallet adjustment".into(),
-                lines: vec![
-                    NewLine {
-                        account_id: debit,
-                        debit_minor: size,
-                        credit_minor: 0,
-                    },
-                    NewLine {
-                        account_id: credit,
-                        debit_minor: 0,
-                        credit_minor: size,
-                    },
-                ],
-            },
-            None,
+            ctx.user_id,
+            customer_id,
+            request.amount_minor,
+            &reason,
+            &key,
         )
-        .await?;
-        let entry_id: Uuid = sqlx::query_scalar(
-            "SELECT id FROM isp.journal_entries WHERE tenant_id = $1 AND idempotency_key = $2",
-        )
-        .bind(tenant.tenant_id)
-        .bind(&journal_key)
-        .fetch_one(&mut *tx)
-        .await?;
-
-        // The database applies the finance limit: above it, only an owner may
-        // adjust.
-        let inserted = sqlx::query_as::<_, AdjustmentView>(&format!(
-            "INSERT INTO isp.wallet_adjustments (tenant_id, id, customer_id, amount_minor, \
-                 reason, created_by, idempotency_key, request_fingerprint, journal_entry_id) \
-             VALUES ($1, $2, $3, $4, $5, $6, $7, decode(repeat('00', 32), 'hex'), $8) \
-             RETURNING {ADJUSTMENT_FIELDS}"
-        ))
-        .bind(tenant.tenant_id)
-        .bind(adjustment_id)
-        .bind(customer_id)
-        .bind(request.amount_minor)
-        .bind(&reason)
-        .bind(ctx.user_id)
-        .bind(&key)
-        .bind(entry_id)
-        .fetch_one(&mut *tx)
-        .await;
-        let adjustment = match inserted {
+        .await
+        {
             Ok(adjustment) => adjustment,
-            Err(error) if is_unique_violation(&error) && attempt == 0 => {
+            Err(AdjustFail::DuplicateKey) if attempt == 0 => {
                 drop(tx);
                 continue;
             }
-            Err(error) => return Err(adjustment_error(error)),
+            Err(AdjustFail::DuplicateKey) => {
+                return Err(ApiError::Conflict(
+                    "that idempotency key was already used".into(),
+                ))
+            }
+            Err(AdjustFail::Api(error)) => return Err(error),
         };
-        sqlx::query(
-            "INSERT INTO isp.wallet_movements (tenant_id, customer_id, kind, amount_minor, \
-                 balance_after_minor, wallet_revision, adjustment_id) \
-             VALUES ($1, $2, 'adjustment', $3, 0, 1, $4)",
-        )
-        .bind(tenant.tenant_id)
-        .bind(customer_id)
-        .bind(request.amount_minor)
-        .bind(adjustment_id)
-        .execute(&mut *tx)
-        .await
-        .map_err(adjustment_error)?;
-        if request.amount_minor > 0 {
-            settlement::settle_customer(&mut tx, tenant.tenant_id, customer_id, Some(ctx.user_id))
-                .await?;
-        }
+        let adjustment_id = adjustment.id;
         audit::record(
             &mut tx,
             &AuditEvent::new("wallet.adjust", Outcome::Success)
@@ -696,6 +634,118 @@ pub async fn adjust_wallet(
     Err(ApiError::Conflict(
         "that idempotency key is being used by another request".into(),
     ))
+}
+
+/// Why a wallet adjustment could not be posted. A duplicate key is the one case a caller may retry.
+pub(crate) enum AdjustFail {
+    DuplicateKey,
+    Api(ApiError),
+}
+impl From<ApiError> for AdjustFail {
+    fn from(error: ApiError) -> Self {
+        AdjustFail::Api(error)
+    }
+}
+impl From<sqlx::Error> for AdjustFail {
+    fn from(error: sqlx::Error) -> Self {
+        AdjustFail::Api(ApiError::from(error))
+    }
+}
+
+/// Posts one wallet adjustment inside the caller's transaction: the journal entry, the adjustment row (where the
+/// database applies the finance limit), the wallet movement and, for a credit, settlement of what the customer owes.
+/// The single path for adjustments, used by staff adjustments and by outage compensation.
+pub(crate) async fn post_adjustment(
+    tx: &mut PgConnection,
+    tenant_id: Uuid,
+    user_id: Uuid,
+    customer_id: Uuid,
+    amount_minor: i64,
+    reason: &str,
+    key: &str,
+) -> Result<AdjustmentView, AdjustFail> {
+    require_open_customer(tx, tenant_id, customer_id).await?;
+    let accounts = account_ids(tx, tenant_id, &["2100", "4900"]).await?;
+    let wallets = account(&accounts, "2100")?;
+    let adjustments = account(&accounts, "4900")?;
+    let size = amount_minor.abs();
+    let (debit, credit) = if amount_minor > 0 {
+        (adjustments, wallets)
+    } else {
+        (wallets, adjustments)
+    };
+    let adjustment_id = Uuid::new_v4();
+    let journal_key = format!("adjustment:{adjustment_id}");
+    journal::post(
+        tx,
+        tenant_id,
+        Some(user_id),
+        &NewEntry {
+            idempotency_key: journal_key.clone(),
+            currency: "KES".into(),
+            memo: "Wallet adjustment".into(),
+            lines: vec![
+                NewLine {
+                    account_id: debit,
+                    debit_minor: size,
+                    credit_minor: 0,
+                },
+                NewLine {
+                    account_id: credit,
+                    debit_minor: 0,
+                    credit_minor: size,
+                },
+            ],
+        },
+        None,
+    )
+    .await?;
+    let entry_id: Uuid = sqlx::query_scalar(
+        "SELECT id FROM isp.journal_entries WHERE tenant_id = $1 AND idempotency_key = $2",
+    )
+    .bind(tenant_id)
+    .bind(&journal_key)
+    .fetch_one(&mut *tx)
+    .await?;
+
+    // The database applies the finance limit: above it, only an owner may adjust.
+    let inserted = sqlx::query_as::<_, AdjustmentView>(&format!(
+        "INSERT INTO isp.wallet_adjustments (tenant_id, id, customer_id, amount_minor, \
+             reason, created_by, idempotency_key, request_fingerprint, journal_entry_id) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, decode(repeat('00', 32), 'hex'), $8) \
+         RETURNING {ADJUSTMENT_FIELDS}"
+    ))
+    .bind(tenant_id)
+    .bind(adjustment_id)
+    .bind(customer_id)
+    .bind(amount_minor)
+    .bind(reason)
+    .bind(user_id)
+    .bind(key)
+    .bind(entry_id)
+    .fetch_one(&mut *tx)
+    .await;
+    let adjustment = match inserted {
+        Ok(adjustment) => adjustment,
+        Err(error) if is_unique_violation(&error) => return Err(AdjustFail::DuplicateKey),
+        Err(error) => return Err(AdjustFail::Api(adjustment_error(error))),
+    };
+    sqlx::query(
+        "INSERT INTO isp.wallet_movements (tenant_id, customer_id, kind, amount_minor, \
+             balance_after_minor, wallet_revision, adjustment_id) \
+         VALUES ($1, $2, 'adjustment', $3, 0, 1, $4)",
+    )
+    .bind(tenant_id)
+    .bind(customer_id)
+    .bind(amount_minor)
+    .bind(adjustment_id)
+    .execute(&mut *tx)
+    .await
+    .map_err(|e| AdjustFail::Api(adjustment_error(e)))?;
+    if amount_minor > 0 {
+        settlement::settle_customer(tx, tenant_id, customer_id, Some(user_id)).await?;
+    }
+    Ok(adjustment)
 }
 
 /// A debit the wallet cannot cover and an adjustment above the finance limit

@@ -1,6 +1,7 @@
 pub mod auth;
 pub mod billing;
 pub mod billing_settings;
+pub mod compensations;
 pub mod customer_import;
 pub mod customers;
 pub mod dashboard;
