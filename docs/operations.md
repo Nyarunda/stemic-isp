@@ -122,3 +122,7 @@ Email is optional everywhere. Three ways to give a person access:
 3. **Reset by the ISP**: `POST /api/users/{id}/reset-password` issues a new temporary password and ends the person's sessions. It works only for accounts that ISP created with a handed-over sign-in and that belong to no other ISP. Never your own account, never someone ranked above you, never an account that joined by invitation (those people reset their own password). The ISP's own staff do this; Stemic support does not hold their passwords.
 
 Nothing here sends email or SMS. The temporary password is given to the person by whoever created it, so hand it over in person or by a channel you trust. It is never written to logs or audit entries (the audit trail records who did it and the username only).
+
+## Router write switches
+
+Nothing in Stemic writes to a router yet. When write features arrive they must pass two switches, both off by default: the server-wide `ROUTER_WRITES_ENABLED` (exactly `true` turns it on; any other value except unset or `false` refuses to start) and the router's own switch (Routers, Writes; owner with MFA only). A retired router is never allowed. Turning either off stops all writes at once. The audit records only which router and the new state.
