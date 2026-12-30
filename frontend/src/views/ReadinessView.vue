@@ -43,6 +43,14 @@ async function load() {
 onMounted(load)
 onBeforeUnmount(() => generation++)
 watch(() => session.me?.active_tenant?.id, () => { data.value = null; void load() })
+import TabBar from '../components/TabBar.vue'
+import { useTab } from '../tabs'
+const slug = (name: string) => name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '')
+const tabList = computed(() => groups.value.map((g) => {
+  const todo = g.items.filter((i) => i.status === 'attention').length
+  return { key: slug(g.name), label: todo ? `${g.name} (${todo})` : g.name }
+}))
+const { tab, setTab } = useTab(() => tabList.value.map((t) => t.key))
 </script>
 
 <template>
@@ -57,7 +65,8 @@ watch(() => session.me?.active_tenant?.id, () => { data.value = null; void load(
     <p v-if="error" class="error-text" role="alert">{{ error }}</p>
     <p v-if="data" class="notice" role="status">{{ data.summary }} <template v-if="data.attention">{{ data.attention }} to fix.</template></p>
     <p v-if="data" class="muted">{{ data.note }}</p>
-    <div v-for="group in groups" :key="group.name" class="card">
+    <TabBar v-if="tabList.length > 1" :tabs="tabList" :model-value="tab" label="Checklist sections" @update:model-value="setTab" />
+    <div v-for="group in groups.filter((g) => slug(g.name) === tab || tabList.length < 2)" :key="group.name" class="card">
       <h2>{{ group.name }}</h2>
       <div class="table-wrap">
         <table>
