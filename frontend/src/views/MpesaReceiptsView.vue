@@ -4,6 +4,8 @@ import { ApiError, api, formatKes, formatTime, type Customer } from '../api'
 import { can, session } from '../session'
 import CustomerBillingDialog from '../components/CustomerBillingDialog.vue'
 import AppDialog from '../components/AppDialog.vue'
+import TabBar from '../components/TabBar.vue'
+import { useTab } from '../tabs'
 
 // Customer billing opens in a window over the receipt.
 const billingFor = ref<{ id: string; name: string } | null>(null)
@@ -105,6 +107,12 @@ const busy = ref(false)
 const error = ref('')
 const notice = ref('')
 
+const tabs = [
+  { key: 'receipts', label: 'Receipts' },
+  { key: 'reconciliation', label: 'Reconciliation' },
+  { key: 'stk', label: 'Hotspot prompts (sandbox)' },
+]
+const { tab, setTab } = useTab(() => tabs.map((t) => t.key))
 const canVerify = computed(() => can('payments.verify'))
 const canRecord = computed(() => can('payments.record'))
 const me = computed(() => session.me?.user_id ?? '')
@@ -283,8 +291,9 @@ onBeforeUnmount(() => clearTimeout(searchTimer))
     </div>
     <p v-if="notice" class="notice" role="status">{{ notice }}</p>
     <p v-if="error && !selectedReceipt" class="error-text" role="alert">{{ error }}</p>
+    <TabBar :tabs="tabs" :model-value="tab" label="M-Pesa sections" @update:model-value="setTab" />
 
-    <div class="card">
+    <div v-show="tab === 'stk'" class="card">
       <div class="card-header">
         <h2>Hotspot STK requests (sandbox)</h2>
         <p class="description">Latest 100 requests. Test confirmations do not credit wallets, create financial entries or activate internet access.</p>
@@ -308,7 +317,7 @@ onBeforeUnmount(() => clearTimeout(searchTimer))
       </div>
     </div>
 
-    <div v-if="summary" class="card">
+    <div v-if="summary" v-show="tab === 'reconciliation'" class="card">
       <div class="card-header"><h2>Reconciliation, last 30 days</h2></div>
       <div class="card-content">
         <p v-for="code in summary.exceptions" :key="code" class="error-text" role="alert">{{ exceptionText[code] ?? code }}</p>
@@ -327,7 +336,7 @@ onBeforeUnmount(() => clearTimeout(searchTimer))
       </div>
     </div>
 
-    <div v-if="conflicts.some((c) => c.state === 'open')" class="card">
+    <div v-if="conflicts.some((c) => c.state === 'open')" v-show="tab === 'receipts'" class="card">
       <div class="card-header"><h2>Conflicting receipts</h2><p class="description">The same M-Pesa receipt number arrived again with different details. The first copy stands; nothing was overwritten.</p></div>
       <div class="table-wrap">
         <table>
@@ -345,7 +354,7 @@ onBeforeUnmount(() => clearTimeout(searchTimer))
       </div>
     </div>
 
-    <div class="card">
+    <div v-show="tab === 'receipts'" class="card">
       <div class="card-header"><h2>Receipts</h2></div>
       <div class="card-content form-grid">
         <div class="field"><label for="rc-state">Show</label>

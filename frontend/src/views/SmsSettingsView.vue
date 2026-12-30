@@ -1,7 +1,9 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from 'vue'
 import { ApiError, api } from '../api'
+import TabBar from '../components/TabBar.vue'
 import { can } from '../session'
+import { useTab } from '../tabs'
 
 interface Settings {
   enabled: boolean; brand: string; sender_id: string | null; receipts_enabled: boolean; passes_enabled: boolean; daily_cap: number
@@ -44,6 +46,12 @@ const busy = ref(false)
 const error = ref('')
 const notice = ref('')
 const canManage = computed(() => can('tenant.manage'))
+const tabs = computed(() => [
+  { key: 'messages', label: 'Messages' },
+  { key: 'settings', label: 'Settings' },
+  ...(canManage.value ? [{ key: 'provider', label: 'Provider' }, { key: 'blocked', label: 'Do not message' }] : []),
+])
+const { tab, setTab } = useTab(() => tabs.value.map((t) => t.key))
 const form = reactive({
   enabled: false, brand: '', sender_id: '', receipts_enabled: true, passes_enabled: true, daily_cap: 200,
   invoice_due_enabled: false, invoice_overdue_enabled: false, expiry_enabled: false,
@@ -117,8 +125,9 @@ onMounted(load)
     <p v-if="notice" class="notice" role="status">{{ notice }}</p>
     <p v-if="error" class="error-text" role="alert">{{ error }}</p>
     <p v-if="overview && !overview.platform_enabled" class="notice">SMS is switched off on this platform, so nothing will be sent yet.</p>
+    <TabBar :tabs="tabs" :model-value="tab" label="SMS sections" @update:model-value="setTab" />
 
-    <div v-if="overview" class="card">
+    <div v-if="overview" v-show="tab === 'messages'" class="card">
       <div class="card-header"><h2>Activity</h2></div>
       <div class="card-content form-grid">
         <p>Sent today: <strong>{{ overview.sent_today }}</strong></p>
@@ -130,7 +139,7 @@ onMounted(load)
       </div>
     </div>
 
-    <form class="card" @submit.prevent="save">
+    <form v-show="tab === 'settings'" class="card" @submit.prevent="save">
       <div class="card-header"><h2>Settings</h2></div>
       <div class="card-content form-grid">
         <label class="check"><input v-model="form.enabled" type="checkbox" :disabled="!canManage" /> Send SMS notices</label>
@@ -143,7 +152,7 @@ onMounted(load)
       </div>
     </form>
 
-    <form class="card" @submit.prevent="save">
+    <form v-show="tab === 'settings'" class="card" @submit.prevent="save">
       <div class="card-header">
         <h2>Reminders</h2>
         <p class="description">Sent between 8am and 8pm, once per invoice or expiry date, and not sent if the customer has paid or renewed by then. They use up to 80% of the daily limit.</p>
@@ -159,7 +168,7 @@ onMounted(load)
       </div>
     </form>
 
-    <form v-if="canManage" class="card" @submit.prevent="saveProvider">
+    <form v-if="canManage" v-show="tab === 'provider'" class="card" @submit.prevent="saveProvider">
       <div class="card-header">
         <h2>Your SMS provider</h2>
         <p class="description">Africa's Talking username and API key. {{ overview?.provider_configured ? 'A login is saved.' : 'None saved yet.' }} Saved logins are never shown; enter new ones to replace.</p>
@@ -171,7 +180,7 @@ onMounted(load)
       </div>
     </form>
 
-    <form v-if="canManage" class="card" @submit.prevent="sendTest">
+    <form v-if="canManage" v-show="tab === 'provider'" class="card" @submit.prevent="sendTest">
       <div class="card-header"><h2>Send a test message</h2></div>
       <div class="card-content form-grid">
         <div class="field"><label for="sms-test">Phone number</label><input id="sms-test" v-model="testPhone" class="input" inputmode="tel" placeholder="0712 345 678" required /></div>
@@ -179,7 +188,7 @@ onMounted(load)
       </div>
     </form>
 
-    <div v-if="overview" class="card">
+    <div v-if="overview" v-show="tab === 'messages'" class="card">
       <div class="card-header"><h2>Messages</h2><p class="description">Last 90 days, newest first. Message text is never shown here.</p></div>
       <div class="card-content">
         <form class="filters" @submit.prevent="loadMessages">
@@ -215,7 +224,7 @@ onMounted(load)
       </div>
     </div>
 
-    <div v-if="canManage" class="card">
+    <div v-if="canManage" v-show="tab === 'blocked'" class="card">
       <div class="card-header"><h2>Do not message a number</h2><p class="description">For customers who asked not to get notices.</p></div>
       <div class="card-content form-grid">
         <div class="field"><label for="sms-opt">Phone number</label><input id="sms-opt" v-model="optPhone" class="input" inputmode="tel" /></div>

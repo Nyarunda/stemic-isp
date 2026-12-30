@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import TabBar from '../components/TabBar.vue'
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { api, formatKes, type BillingReport, type HotspotPlanSales, type MpesaReport, type VoucherReport } from '../api'
@@ -84,9 +85,7 @@ watch(environment, () => { void load() })
     </form>
     <p v-if="error" class="error-text" role="alert">{{ error }}</p>
     <div class="bar">
-      <div class="tabs" role="tablist" aria-label="Reports">
-        <button v-for="t in tabs" :key="t.key" class="tab" :class="{ active: tab === t.key }" role="tab" type="button" :aria-selected="tab === t.key" @click="setTab(t.key)">{{ t.label }}</button>
-      </div>
+      <TabBar :tabs="tabs" :model-value="tab" label="Reports" @update:model-value="(k) => setTab(k as Tab)" />
       <div class="bar-actions">
         <select v-if="tab === 'mpesa'" v-model="environment" class="input" aria-label="M-Pesa environment"><option value="production">Production</option><option value="sandbox">Sandbox</option></select>
         <a class="btn btn-outline btn-sm" :href="exportHref" download>Download CSV</a>
@@ -189,9 +188,4 @@ watch(environment, () => { void load() })
 .stack { display: flex; flex-direction: column; gap: 10px; }
 .bar { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; border-bottom: 1px solid var(--border); }
 .bar-actions { display: flex; gap: 8px; align-items: center; padding-bottom: 4px; }
-.tabs { display: flex; gap: 4px; overflow-x: auto; overflow-y: hidden; scrollbar-width: none; }
-.tab { appearance: none; background: none; border: 0; border-bottom: 2px solid transparent; padding: 8px 12px; margin-bottom: -1px; font: inherit; font-weight: 500; color: var(--muted-foreground); cursor: pointer; white-space: nowrap; }
-.tab:hover { color: var(--foreground); }
-.tab.active { color: var(--foreground); border-bottom-color: var(--foreground); }
-.tab:focus-visible { outline: 2px solid var(--ring); outline-offset: -2px; border-radius: var(--radius-sm); }
 </style>
