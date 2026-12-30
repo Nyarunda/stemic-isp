@@ -142,7 +142,23 @@ pub enum WriteCommand {
         stack: WifiStack,
         ssid: Ssid,
     },
+    /// Hide or show one Wi-Fi network's name.
+    SetHideSsid {
+        id: ObjectId,
+        stack: WifiStack,
+        hidden: bool,
+    },
+    /// Point one hotspot user profile at an address pool.
+    SetProfilePool { id: ObjectId, pool: Name },
+    /// Anti-hotspotting: set the TTL of packets leaving towards customers to 1, so a second router that re-shares
+    /// the connection cannot forward them. One fixed rule, tagged so Stemic can find it again.
+    AddAntiHotspotRule { lan_list: Name },
+    /// Remove one anti-hotspotting rule that Stemic added.
+    RemoveAntiHotspotRule { id: ObjectId },
 }
+
+/// The tag on every rule Stemic adds, so it never touches a rule it did not make.
+pub const ANTI_HOTSPOT_TAG: &str = "stemic-anti-hotspot";
 
 impl WriteCommand {
     /// A fixed name for logs and the audit trail. Never contains a field value.
@@ -152,6 +168,10 @@ impl WriteCommand {
             Self::SetHotspotUserDisabled { .. } => "set_hotspot_user_disabled",
             Self::SetQueueLimit { .. } => "set_queue_limit",
             Self::SetSsid { .. } => "set_ssid",
+            Self::SetHideSsid { .. } => "set_hide_ssid",
+            Self::SetProfilePool { .. } => "set_profile_pool",
+            Self::AddAntiHotspotRule { .. } => "add_anti_hotspot_rule",
+            Self::RemoveAntiHotspotRule { .. } => "remove_anti_hotspot_rule",
         }
     }
 
@@ -179,6 +199,31 @@ impl WriteCommand {
                     .attr("configuration.ssid", &ssid.0)?,
                 WifiStack::None => return Err(WriteError::NoWifi),
             },
+            Self::SetHideSsid { id, stack, hidden } => {
+                let value = if *hidden { "yes" } else { "no" };
+                match stack {
+                    WifiStack::Legacy => Command::new("/interface/wireless/set")?
+                        .attr(".id", id.as_str())?
+                        .attr("hide-ssid", value)?,
+                    WifiStack::WifiWave2 | WifiStack::Wifi => Command::new("/interface/wifi/set")?
+                        .attr(".id", id.as_str())?
+                        .attr("configuration.hide-ssid", value)?,
+                    WifiStack::None => return Err(WriteError::NoWifi),
+                }
+            }
+            Self::SetProfilePool { id, pool } => Command::new("/ip/hotspot/user/profile/set")?
+                .attr(".id", id.as_str())?
+                .attr("address-pool", pool.as_str())?,
+            Self::AddAntiHotspotRule { lan_list } => Command::new("/ip/firewall/mangle/add")?
+                .attr("chain", "postrouting")?
+                .attr("action", "change-ttl")?
+                .attr("new-ttl", "set:1")?
+                .attr("passthrough", "yes")?
+                .attr("out-interface-list", lan_list.as_str())?
+                .attr("comment", ANTI_HOTSPOT_TAG)?,
+            Self::RemoveAntiHotspotRule { id } => {
+                Command::new("/ip/firewall/mangle/remove")?.attr(".id", id.as_str())?
+            }
         };
         Ok(command)
     }
@@ -297,6 +342,74 @@ mod tests {
             id: id("*3"),
             stack: WifiStack::None,
             ssid: Ssid::parse("x").unwrap(),
+        };
+        assert_eq!(none.render().err(), Some(WriteError::NoWifi));
+    }
+
+    #[test]
+    fn pool_hide_and_anti_hotspot_commands_render_fixed_words() {
+        let n = |v: &str| Name::parse(v).unwrap();
+        let cases = [
+            (
+                WriteCommand::SetProfilePool {
+                    id: id("*1"),
+                    pool: n("hs-pool-12"),
+                },
+                vec![
+                    "/ip/hotspot/user/profile/set",
+                    "=.id=*1",
+                    "=address-pool=hs-pool-12",
+                ],
+            ),
+            (
+                WriteCommand::SetHideSsid {
+                    id: id("*2"),
+                    stack: WifiStack::Legacy,
+                    hidden: true,
+                },
+                vec!["/interface/wireless/set", "=.id=*2", "=hide-ssid=yes"],
+            ),
+            (
+                WriteCommand::SetHideSsid {
+                    id: id("*2"),
+                    stack: WifiStack::Wifi,
+                    hidden: false,
+                },
+                vec![
+                    "/interface/wifi/set",
+                    "=.id=*2",
+                    "=configuration.hide-ssid=no",
+                ],
+            ),
+            (
+                WriteCommand::AddAntiHotspotRule { lan_list: n("LAN") },
+                vec![
+                    "/ip/firewall/mangle/add",
+                    "=chain=postrouting",
+                    "=action=change-ttl",
+                    "=new-ttl=set:1",
+                    "=passthrough=yes",
+                    "=out-interface-list=LAN",
+                    "=comment=stemic-anti-hotspot",
+                ],
+            ),
+            (
+                WriteCommand::RemoveAntiHotspotRule { id: id("*3") },
+                vec!["/ip/firewall/mangle/remove", "=.id=*3"],
+            ),
+        ];
+        for (command, expected) in cases {
+            assert_eq!(
+                words(&command.render().unwrap()),
+                expected,
+                "{}",
+                command.kind()
+            );
+        }
+        let none = WriteCommand::SetHideSsid {
+            id: id("*2"),
+            stack: WifiStack::None,
+            hidden: true,
         };
         assert_eq!(none.render().err(), Some(WriteError::NoWifi));
     }

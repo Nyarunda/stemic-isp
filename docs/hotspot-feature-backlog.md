@@ -65,3 +65,22 @@ These apply to items 1 to 3, 6, 11 and 12 and any other change on a live router:
 
 Copying another product's design or branding, and any router or production
 change. Prioritization is the owner's decision.
+
+
+## Update 2026-12-30: router blocks lifted for design and mock work
+
+The owner lifted the block on router features for design and mock-only building (the independent security review still
+comes before any real router is touched). Where each item stands now; see `docs/router-controls-build-plan.md`.
+
+| # | Feature | Now |
+|---|---|---|
+| 1 | Anti-hotspotting | Typed change and feature built on the mock (one tagged TTL rule, added or removed; never touches rules Stemic did not add). |
+| 2 | Trial or free session | Not a router write in Stemic's design: hotspot login goes through RADIUS, so a trial is a short pass that the authorize answer grants once per device. Needs abuse limits and a device rule. Next. |
+| 3 | Remembered devices | Also RADIUS-side (MAC login in authorize, router set to log in by MAC). Needs the device-identifier privacy design first. Next after trials. |
+| 4 | Captive portal branding on the router login page | Router write; not started. |
+| 6 | Duplicate plans to another router | Needs the plan-to-router link (exists) plus typed profile and queue creation; not started. |
+| 10 | Health tools | Read-only health exists; screen to follow in step 6. |
+| 11 | Edit SSID | Rename and hide/show built on the mock. Password change deliberately not built until secrets handling for router Wi-Fi is designed. |
+| 12 | Repair hotspot | Not started; keeps the preview-first rule above. |
+| new | Sync address pool to hotspot user profiles | Built on the mock: reads the hotspot server's pool and points every profile at it, skipping those already right. |
+| new | Change hotspot IP | Not started; preview-first like repair. |

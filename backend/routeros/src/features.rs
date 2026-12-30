@@ -152,6 +152,74 @@ pub fn rename_wifi(
     )
 }
 
+/// Hide or show one Wi-Fi network's name.
+pub fn set_wifi_hidden(
+    mode: Mode,
+    link: &mut dyn RouterLink,
+    guard: &mut dyn Guard,
+    target: Target,
+    interface: &Name,
+    stack: WifiStack,
+    hidden: bool,
+) -> Result<Report, FeatureError> {
+    let id = one(
+        link,
+        Lookup::WifiInterface(interface.clone()),
+        "Wi-Fi interface",
+    )?;
+    go(
+        mode,
+        link,
+        guard,
+        target,
+        vec![WriteCommand::SetHideSsid { id, stack, hidden }],
+    )
+}
+
+/// Point every hotspot user profile at the address pool the hotspot server uses. Profiles already right are skipped.
+pub fn sync_address_pool(
+    mode: Mode,
+    link: &mut dyn RouterLink,
+    guard: &mut dyn Guard,
+    target: Target,
+    server: &Name,
+) -> Result<Report, FeatureError> {
+    let pool = link
+        .hotspot_pool(server)?
+        .ok_or(FeatureError::NotFound("hotspot server"))?;
+    let profiles = link.resolve(&Lookup::HotspotProfiles)?;
+    let commands = profiles
+        .into_iter()
+        .map(|id| WriteCommand::SetProfilePool {
+            id,
+            pool: pool.clone(),
+        })
+        .collect();
+    go(mode, link, guard, target, commands)
+}
+
+/// Turn anti-hotspotting on (add the one tagged rule) or off (remove the rules Stemic added, and only those).
+pub fn set_anti_hotspotting(
+    mode: Mode,
+    link: &mut dyn RouterLink,
+    guard: &mut dyn Guard,
+    target: Target,
+    customer_list: &Name,
+    enabled: bool,
+) -> Result<Report, FeatureError> {
+    let commands = if enabled {
+        vec![WriteCommand::AddAntiHotspotRule {
+            lan_list: customer_list.clone(),
+        }]
+    } else {
+        link.resolve(&Lookup::AntiHotspotRules)?
+            .into_iter()
+            .map(|id| WriteCommand::RemoveAntiHotspotRule { id })
+            .collect()
+    };
+    go(mode, link, guard, target, commands)
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
@@ -385,6 +453,91 @@ mod tests {
         .unwrap();
         assert_eq!(dry.count(Status::WouldChange), 3);
         assert!(r.log().is_empty());
+    }
+
+    #[test]
+    fn hide_wifi_name_and_sync_pool_and_anti_hotspotting() {
+        let mut r = router();
+        r.add_profile("*A1", "old-pool");
+        r.add_profile("*A2", "hs-pool-12");
+        r.add_hotspot_server("hotspot1", "hs-pool-12");
+        let dry = sync_address_pool(
+            Mode::DryRun,
+            &mut r,
+            &mut Open(true),
+            target(),
+            &name("hotspot1"),
+        )
+        .unwrap();
+        assert_eq!(
+            (
+                dry.count(Status::WouldChange),
+                dry.count(Status::AlreadyDone)
+            ),
+            (1, 1)
+        );
+        assert_eq!(r.profile_pool("*A1"), Some("old-pool"));
+        sync_address_pool(
+            Mode::Apply,
+            &mut r,
+            &mut Open(true),
+            target(),
+            &name("hotspot1"),
+        )
+        .unwrap();
+        assert_eq!(r.profile_pool("*A1"), Some("hs-pool-12"));
+        let err = sync_address_pool(
+            Mode::Apply,
+            &mut r,
+            &mut Open(true),
+            target(),
+            &name("nope"),
+        )
+        .err();
+        assert_eq!(err, Some(FeatureError::NotFound("hotspot server")));
+
+        set_wifi_hidden(
+            Mode::Apply,
+            &mut r,
+            &mut Open(true),
+            target(),
+            &name("wlan1"),
+            WifiStack::Legacy,
+            true,
+        )
+        .unwrap();
+        assert_eq!(r.ssid_hidden("*F1"), Some(true));
+        assert_eq!(r.ssid("*F1"), Some("Old"), "hiding does not rename");
+        set_wifi_hidden(
+            Mode::Apply,
+            &mut r,
+            &mut Open(true),
+            target(),
+            &name("wlan1"),
+            WifiStack::Wifi,
+            false,
+        )
+        .unwrap();
+        assert_eq!(r.ssid_hidden("*F1"), Some(false));
+
+        let lan = name("LAN");
+        set_anti_hotspotting(Mode::Apply, &mut r, &mut Open(true), target(), &lan, true).unwrap();
+        assert_eq!(r.anti_hotspot_rules(), 1);
+        let again =
+            set_anti_hotspotting(Mode::Apply, &mut r, &mut Open(true), target(), &lan, true)
+                .unwrap();
+        assert_eq!(again.count(Status::AlreadyDone), 1);
+        assert_eq!(r.anti_hotspot_rules(), 1, "never a second rule");
+        set_anti_hotspotting(Mode::Apply, &mut r, &mut Open(true), target(), &lan, false).unwrap();
+        assert_eq!(r.anti_hotspot_rules(), 0);
+        let nothing =
+            set_anti_hotspotting(Mode::Apply, &mut r, &mut Open(true), target(), &lan, false)
+                .unwrap();
+        assert!(nothing.steps.is_empty());
+        let off = set_anti_hotspotting(Mode::Apply, &mut r, &mut Open(false), target(), &lan, true)
+            .unwrap();
+        assert_eq!(off.halt, Some(Halt::WritesOff));
+        assert_eq!(r.anti_hotspot_rules(), 0);
     }
 
     #[test]
