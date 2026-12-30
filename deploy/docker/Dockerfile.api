@@ -1,0 +1,17 @@
+# The API and the migration tool in one image. Build context is the repository root.
+FROM rust:1.97-bookworm AS build
+WORKDIR /src
+COPY Cargo.toml Cargo.lock rust-toolchain.toml clippy.toml deny.toml ./
+COPY backend ./backend
+COPY migrations ./migrations
+RUN cargo build --release --locked --bin isp-api --bin isp-migrate
+
+FROM debian:bookworm-slim
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends ca-certificates \
+ && rm -rf /var/lib/apt/lists/* \
+ && useradd --system --uid 10001 --no-create-home --shell /usr/sbin/nologin stemic
+COPY --from=build /src/target/release/isp-api /src/target/release/isp-migrate /usr/local/bin/
+USER stemic
+EXPOSE 8787
+CMD ["isp-api"]
