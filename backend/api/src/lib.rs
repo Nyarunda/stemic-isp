@@ -12,6 +12,7 @@ pub mod daraja;
 pub mod db;
 pub mod error;
 pub mod host;
+pub mod hotspot_reader;
 pub mod invitation_mail;
 pub mod journal;
 pub mod middleware;
@@ -565,6 +566,22 @@ pub fn app(state: AppState) -> Router {
         .route(
             "/routers/{id}/writes",
             get(routes::router_writes::get).put(routes::router_writes::set),
+        )
+        .route(
+            "/routers/{id}/hotspot-changes",
+            get(routes::router_changes::list).post(routes::router_changes::preview),
+        )
+        .route(
+            "/routers/{id}/hotspot-changes/{run}",
+            get(routes::router_changes::detail),
+        )
+        .route(
+            "/routers/{id}/hotspot-changes/{run}/approve",
+            post(routes::router_changes::approve),
+        )
+        .route(
+            "/routers/{id}/hotspot-changes/{run}/cancel",
+            post(routes::router_changes::cancel),
         )
         .route(
             "/routers/{id}/wireguard",

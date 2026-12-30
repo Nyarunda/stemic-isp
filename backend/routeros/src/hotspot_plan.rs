@@ -172,9 +172,12 @@ pub struct Snapshot {
 }
 
 impl Snapshot {
-    /// A fingerprint of everything that matters to a plan; any change to the router changes it.
+    /// A fingerprint of everything that matters to a plan; any change to the router's setup changes it. Guests
+    /// coming and going do not: the count of live sessions is shown to the owner but is not part of the setup.
     pub fn hash(&self) -> [u8; 32] {
-        Sha256::digest(format!("{self:?}").as_bytes()).into()
+        let mut setup = self.clone();
+        setup.live_sessions = 0;
+        Sha256::digest(format!("{setup:?}").as_bytes()).into()
     }
 }
 
@@ -514,6 +517,16 @@ mod tests {
     }
 
     #[test]
+    fn guests_coming_and_going_do_not_change_the_snapshot_hash() {
+        let a = healthy();
+        let mut b = healthy();
+        b.live_sessions = 99;
+        assert_eq!(a.hash(), b.hash());
+        b.pools.clear();
+        assert_ne!(a.hash(), b.hash());
+    }
+
+    #[test]
     fn a_healthy_hotspot_needs_no_repair() {
         let plan = plan_repair(&healthy(), &wanted(), &mgmt());
         assert!(plan.is_empty());
@@ -740,9 +753,14 @@ mod tests {
             check_preview(&preview, &broken, &plan, 5),
             Err(TokenError::RevisionChanged)
         );
-        // The router changed (one more guest online) since the preview.
+        // One more guest online is not a change to the router's setup.
+        let mut busier = broken.clone();
+        busier.live_sessions += 1;
+        let busier_plan = plan_repair(&busier, &wanted(), &mgmt());
+        assert_eq!(check_preview(&preview, &busier, &busier_plan, 4), Ok(()));
+        // The router's setup changed since the preview.
         let mut moved = broken.clone();
-        moved.live_sessions += 1;
+        moved.pools.clear();
         let moved_plan = plan_repair(&moved, &wanted(), &mgmt());
         assert_eq!(
             check_preview(&preview, &moved, &moved_plan, 4),

@@ -24,6 +24,8 @@ pub struct AppState {
     pub sms: Arc<crate::sms::Sms>,
     pub router_mock: Option<crate::router_manager::MockTarget>,
     pub router_read_slots: Arc<tokio::sync::Semaphore>,
+    /// Reads a router's hotspot setup. Not connected to any real router.
+    pub hotspot_reader: Arc<dyn crate::hotspot_reader::HotspotReader>,
 }
 
 impl AppState {
@@ -43,6 +45,7 @@ impl AppState {
             sms,
             router_mock: None,
             router_read_slots: Arc::new(tokio::sync::Semaphore::new(8)),
+            hotspot_reader: Arc::new(crate::hotspot_reader::NotConnected),
         }
     }
 }
