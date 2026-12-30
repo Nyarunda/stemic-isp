@@ -55,8 +55,8 @@ services:
       ISP_MASTER_KEYS: ${ISP_MASTER_KEYS:?run ./make-env.sh first}
       ISP_ACTIVE_MASTER_KEY: "1"
       RADIUS_AUTH_TOKEN: ${RADIUS_AUTH_TOKEN:?run ./make-env.sh first}
-      # No mail program in the container: invitation links are shown to you to hand over yourself.
-      INVITATION_MANUAL_DELIVERY: "true"
+      # Invitation emails need a mail relay (INVITATION_MAIL_FROM); none is set, so inviting
+      # people by email is off for now. Manual delivery is local-only by design and refused here.
       # Safe defaults. Nothing here switches on live M-Pesa or any router change.
       PORTAL_MOCK_PAYMENTS: "false"
       RUST_LOG: info

@@ -53,8 +53,8 @@ Names only; see `.env.example` and the docs for each: SMS (`SMS_ENABLED`), `PUBL
 add the name under `api: environment:` in `compose.yaml` and run `docker compose up -d`.
 
 ## Notes
-- Invitation links are shown on screen for you to pass on yourself (`INVITATION_MANUAL_DELIVERY`),
-  because the container has no mail program.
+- Inviting people by email is off until a mail relay is set up (`INVITATION_MAIL_FROM`). The first
+  platform administrator is created from the command line, so you can still sign in.
 - `TRUSTED_PROXIES` is the private network Caddy sits on, so client addresses in logs and rate limits are real.
 - The web image builds Caddy with the Cloudflare DNS module (`xcaddy`), needed only for the wildcard
   certificate. It downloads that module at build time.
