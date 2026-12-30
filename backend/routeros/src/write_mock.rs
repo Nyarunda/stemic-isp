@@ -34,6 +34,25 @@ pub struct LogEntry {
     pub outcome: Outcome,
 }
 
+/// A generic router object (pool, address, DHCP, hotspot server, NAT rule) for the hotspot changes.
+#[derive(Debug, Clone)]
+struct MockObj {
+    id: String,
+    base: String,
+    attrs: BTreeMap<String, String>,
+}
+
+/// Attributes that identify an object of each kind, so adding the same thing twice is refused as a router would.
+fn identity_of(base: &str) -> &'static [&'static str] {
+    match base {
+        "/ip/pool" | "/ip/dhcp-server" | "/ip/hotspot" => &["name"],
+        "/ip/address" => &["address", "interface"],
+        "/ip/dhcp-server/network" => &["address"],
+        "/ip/firewall/nat" => &["comment", "src-address"],
+        _ => &[],
+    }
+}
+
 #[derive(Debug)]
 pub struct MockRouter {
     target: Target,
@@ -46,6 +65,7 @@ pub struct MockRouter {
     servers: BTreeMap<String, String>,
     anti_hotspot: BTreeMap<String, String>,
     next_id: u32,
+    objs: Vec<MockObj>,
     faults: VecDeque<Option<Fault>>,
     reads_fail: bool,
     names: BTreeMap<String, String>,
@@ -65,6 +85,7 @@ impl MockRouter {
             servers: BTreeMap::new(),
             anti_hotspot: BTreeMap::new(),
             next_id: 0x100,
+            objs: Vec::new(),
             faults: VecDeque::new(),
             reads_fail: false,
             names: BTreeMap::new(),
@@ -102,6 +123,31 @@ impl MockRouter {
     }
     pub fn anti_hotspot_rules(&self) -> usize {
         self.anti_hotspot.len()
+    }
+    /// Put a generic object on the router, as if it was already there. `base` is the path without `/add`,
+    /// for example `/ip/pool`. Returns its id.
+    pub fn seed(&mut self, base: &str, attrs: &[(&str, &str)]) -> String {
+        let id = format!("*{:X}", self.next_id);
+        self.next_id += 1;
+        self.objs.push(MockObj {
+            id: id.clone(),
+            base: base.into(),
+            attrs: attrs
+                .iter()
+                .map(|(k, v)| ((*k).into(), (*v).into()))
+                .collect(),
+        });
+        id
+    }
+    /// The attribute of a generic object, for assertions.
+    pub fn attr(&self, base: &str, id: &str, name: &str) -> Option<String> {
+        self.objs
+            .iter()
+            .find(|o| o.base == base && o.id == id)
+            .and_then(|o| o.attrs.get(name).cloned())
+    }
+    pub fn count(&self, base: &str) -> usize {
+        self.objs.iter().filter(|o| o.base == base).count()
     }
     /// Give an object a router-side name: the user of a session, or the name of a user, queue or Wi-Fi interface.
     pub fn name(&mut self, id: &str, name: &str) {
@@ -173,6 +219,67 @@ impl MockRouter {
             .filter_map(|w| w.strip_prefix('=')?.split_once('='))
             .collect();
         let missing = || "no such item".to_string();
+        if words[0] == "/ip/hotspot/user/profile/add" {
+            let name = attrs.get("name").ok_or("missing name")?;
+            if self.names.values().any(|n| n == name)
+                && self
+                    .profiles
+                    .keys()
+                    .any(|k| self.names.get(k) == Some(&(*name).to_string()))
+            {
+                return Err("already have such entry".into());
+            }
+            let id = format!("*{:X}", self.next_id);
+            self.next_id += 1;
+            self.profiles.insert(
+                id.clone(),
+                attrs.get("address-pool").unwrap_or(&"").to_string(),
+            );
+            self.names.insert(id, (*name).to_string());
+            return Ok(());
+        }
+        if let Some(base) = words[0]
+            .strip_suffix("/add")
+            .filter(|b| !identity_of(b).is_empty())
+        {
+            let new: BTreeMap<String, String> = attrs
+                .iter()
+                .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
+                .collect();
+            let keys = identity_of(base);
+            if self
+                .objs
+                .iter()
+                .any(|o| o.base == base && keys.iter().all(|k| o.attrs.get(*k) == new.get(*k)))
+            {
+                return Err("already have such entry".into());
+            }
+            let id = format!("*{:X}", self.next_id);
+            self.next_id += 1;
+            self.objs.push(MockObj {
+                id,
+                base: base.into(),
+                attrs: new,
+            });
+            return Ok(());
+        }
+        if let Some(base) = words[0]
+            .strip_suffix("/set")
+            .filter(|b| !identity_of(b).is_empty())
+        {
+            let id = attrs.get(".id").copied().ok_or("missing .id")?;
+            let obj = self
+                .objs
+                .iter_mut()
+                .find(|o| o.base == base && o.id == id)
+                .ok_or_else(missing)?;
+            for (k, v) in &attrs {
+                if *k != ".id" {
+                    obj.attrs.insert((*k).to_string(), (*v).to_string());
+                }
+            }
+            return Ok(());
+        }
         if words[0] == "/ip/firewall/mangle/add" {
             let ok = attrs.get("action") == Some(&"change-ttl")
                 && attrs.get("new-ttl") == Some(&"set:1")
@@ -241,6 +348,16 @@ impl MockRouter {
     }
 }
 
+impl MockRouter {
+    fn find(&self, base: &str, attr: &str, value: &str) -> Vec<crate::write::ObjectId> {
+        self.objs
+            .iter()
+            .filter(|o| o.base == base && o.attrs.get(attr).map(String::as_str) == Some(value))
+            .filter_map(|o| crate::write::ObjectId::parse(&o.id).ok())
+            .collect()
+    }
+}
+
 impl crate::executor::RouterLink for MockRouter {
     fn resolve(
         &mut self,
@@ -265,6 +382,28 @@ impl crate::executor::RouterLink for MockRouter {
                     .filter_map(|i| crate::write::ObjectId::parse(i).ok())
                     .collect())
             }
+            Lookup::ProfileNamed(n) => {
+                return Ok(self
+                    .profiles
+                    .keys()
+                    .filter(|k| self.names.get(*k).map(String::as_str) == Some(n.as_str()))
+                    .filter_map(|i| crate::write::ObjectId::parse(i).ok())
+                    .collect())
+            }
+            Lookup::PoolNamed(n) => return Ok(self.find("/ip/pool", "name", n.as_str())),
+            Lookup::AddressOn(n) => return Ok(self.find("/ip/address", "interface", n.as_str())),
+            Lookup::DhcpNetwork(c) => {
+                return Ok(self.find("/ip/dhcp-server/network", "address", &c.to_string()))
+            }
+            Lookup::DhcpServerOn(n) => {
+                return Ok(self.find("/ip/dhcp-server", "interface", n.as_str()))
+            }
+            Lookup::HotspotServerNamed(n) => {
+                return Ok(self.find("/ip/hotspot", "name", n.as_str()))
+            }
+            Lookup::HotspotNat => {
+                return Ok(self.find("/ip/firewall/nat", "comment", crate::hotspot_plan::NAT_TAG))
+            }
             _ => {}
         }
         let (ids, name): (Vec<&String>, &str) = match what {
@@ -272,7 +411,7 @@ impl crate::executor::RouterLink for MockRouter {
             Lookup::SessionsOf(n) => (self.sessions.iter().collect(), n.as_str()),
             Lookup::Queue(n) => (self.queues.keys().collect(), n.as_str()),
             Lookup::WifiInterface(n) => (self.wifi.keys().collect(), n.as_str()),
-            Lookup::HotspotProfiles | Lookup::AntiHotspotRules => return Ok(Vec::new()),
+            _ => return Ok(Vec::new()),
         };
         Ok(ids
             .into_iter()
@@ -316,6 +455,50 @@ impl crate::executor::RouterLink for MockRouter {
                     .contains_key(id.as_str())
                     .then(|| self.hidden.get(id.as_str()).copied().unwrap_or(false)),
             ),
+            W::Hotspot(op) => {
+                let spec = op.spec();
+                match &spec.id {
+                    None => {
+                        let base = spec.path.strip_suffix("/add").unwrap_or(spec.path);
+                        let value =
+                            |k: &str| spec.attrs.iter().find(|a| a.0 == k).map(|a| a.1.clone());
+                        if base == "/ip/hotspot/user/profile" {
+                            let name = value("name");
+                            Observed::Exists(
+                                self.profiles
+                                    .keys()
+                                    .any(|k| self.names.get(k) == name.as_ref()),
+                            )
+                        } else {
+                            Observed::Exists(self.objs.iter().any(|o| {
+                                o.base == base
+                                    && spec
+                                        .identity
+                                        .iter()
+                                        .all(|k| o.attrs.get(*k) == value(k).as_ref())
+                            }))
+                        }
+                    }
+                    Some(id) => {
+                        let base = spec.path.strip_suffix("/set").unwrap_or(spec.path);
+                        Observed::Fields(
+                            self.objs
+                                .iter()
+                                .find(|o| o.base == base && o.id == id.as_str())
+                                .map(|o| {
+                                    let have: Vec<(&str, String)> = spec
+                                        .attrs
+                                        .iter()
+                                        .map(|(k, _)| {
+                                            (*k, o.attrs.get(*k).cloned().unwrap_or_default())
+                                        })
+                                        .collect();
+                                    crate::hotspot_ops::canonical(&have)
+                                }),
+                        )
+                    }
+                }
+            }
             W::SetProfilePool { id, .. } => {
                 Observed::ProfilePool(self.profiles.get(id.as_str()).cloned())
             }

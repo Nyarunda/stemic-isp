@@ -39,6 +39,7 @@ pub mod connection;
 pub mod error;
 pub mod executor;
 pub mod features;
+pub mod hotspot_ops;
 pub mod hotspot_plan;
 pub mod lifecycle;
 pub mod reachability;

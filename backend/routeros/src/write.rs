@@ -155,6 +155,8 @@ pub enum WriteCommand {
     AddAntiHotspotRule { lan_list: Name },
     /// Remove one anti-hotspotting rule that Stemic added.
     RemoveAntiHotspotRule { id: ObjectId },
+    /// Build or repair a piece of the hotspot.
+    Hotspot(crate::hotspot_ops::HotspotOp),
 }
 
 /// The tag on every rule Stemic adds, so it never touches a rule it did not make.
@@ -172,6 +174,7 @@ impl WriteCommand {
             Self::SetProfilePool { .. } => "set_profile_pool",
             Self::AddAntiHotspotRule { .. } => "add_anti_hotspot_rule",
             Self::RemoveAntiHotspotRule { .. } => "remove_anti_hotspot_rule",
+            Self::Hotspot(op) => op.kind(),
         }
     }
 
@@ -224,6 +227,7 @@ impl WriteCommand {
             Self::RemoveAntiHotspotRule { id } => {
                 Command::new("/ip/firewall/mangle/remove")?.attr(".id", id.as_str())?
             }
+            Self::Hotspot(op) => op.render()?,
         };
         Ok(command)
     }

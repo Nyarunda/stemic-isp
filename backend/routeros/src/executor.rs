@@ -29,6 +29,10 @@ pub enum Observed {
     ProfilePool(Option<String>),
     /// Whether a rule Stemic added for anti-hotspotting exists.
     AntiHotspot(bool),
+    /// Whether an object a hotspot add made exists.
+    Exists(bool),
+    /// The attributes of an object a hotspot change touches, in canonical form; None when the object is missing.
+    Fields(Option<String>),
 }
 
 /// The state a change is meant to leave behind.
@@ -45,6 +49,14 @@ pub fn desired(command: &WriteCommand) -> Observed {
         WriteCommand::SetHideSsid { hidden, .. } => Observed::Hidden(Some(*hidden)),
         WriteCommand::SetProfilePool { pool, .. } => {
             Observed::ProfilePool(Some(pool.as_str().to_string()))
+        }
+        WriteCommand::Hotspot(op) => {
+            let spec = op.spec();
+            if spec.id.is_none() {
+                Observed::Exists(true)
+            } else {
+                Observed::Fields(Some(crate::hotspot_ops::canonical(&spec.attrs)))
+            }
         }
         WriteCommand::AddAntiHotspotRule { .. } => Observed::AntiHotspot(true),
         WriteCommand::RemoveAntiHotspotRule { .. } => Observed::AntiHotspot(false),
@@ -66,6 +78,15 @@ pub enum Lookup {
     HotspotProfiles,
     /// Every anti-hotspotting rule Stemic added.
     AntiHotspotRules,
+    ProfileNamed(Name),
+    PoolNamed(Name),
+    /// The address on this interface.
+    AddressOn(Name),
+    DhcpNetwork(crate::hotspot_plan::Cidr),
+    DhcpServerOn(Name),
+    HotspotServerNamed(Name),
+    /// The NAT rule Stemic tagged for the hotspot.
+    HotspotNat,
 }
 
 /// How the executor talks to a router.
