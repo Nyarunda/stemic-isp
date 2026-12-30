@@ -1,9 +1,12 @@
 # Open decisions for the owner (one list)
 
-Status: collected from the design documents on 2026-12-30. Each line has a recommended answer; reply "all recommended"
-and the documents are updated to say so. Items marked **blocks go-live** stop a real launch; the rest can wait.
+Status: collected from the design documents on 2026-12-30. **Recorded 2026-12-30 (owner, in chat): "do all above" =
+the recommended answer is accepted for every question in this list that has one (items 6 to 27).** Items 1 to 5 are
+actions only the owner can take outside the code and stay open. Accepting an answer does not start any work that was
+blocked: router writes stay off (items 2, 7 to 9) until the independent review and written authorisation, and no
+deletion job is built from the retention draft (item 6) until its periods are written into a design and reviewed.
 
-## Needed to go live (blocks go-live)
+## Needed to go live (blocks go-live). Items 1 to 5: owner action, still open; item 6: answer recorded
 | # | Decision or material | Where it comes from | Recommended |
 |---|---|---|---|
 | 1 | Safaricom production materials and written approval to activate M-Pesa. Sandbox only until then. | `mpesa-readiness-audit.md` | Provide when ready |
