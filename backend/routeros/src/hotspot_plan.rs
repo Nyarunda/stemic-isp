@@ -753,9 +753,14 @@ mod tests {
             check_preview(&preview, &broken, &plan, 5),
             Err(TokenError::RevisionChanged)
         );
-        // The router changed (one more guest online) since the preview.
+        // One more guest online is not a change to the router's setup.
+        let mut busier = broken.clone();
+        busier.live_sessions += 1;
+        let busier_plan = plan_repair(&busier, &wanted(), &mgmt());
+        assert_eq!(check_preview(&preview, &busier, &busier_plan, 4), Ok(()));
+        // The router's setup changed since the preview.
         let mut moved = broken.clone();
-        moved.live_sessions += 1;
+        moved.pools.clear();
         let moved_plan = plan_repair(&moved, &wanted(), &mgmt());
         assert_eq!(
             check_preview(&preview, &moved, &moved_plan, 4),
