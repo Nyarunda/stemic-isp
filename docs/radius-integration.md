@@ -56,3 +56,12 @@ against a RADIUS server or a router. Live work waits for the owner's own test.
 3. Redeem a one-minute voucher, log in, confirm Session-Timeout (about 30 seconds) and cut-off.
 4. Reconnect: only the remaining time. Another phone: refused. Stop the API: new logins refused, no new access.
 5. Check the 24-hour rule and a reboot of the router.
+
+## Free trial (schema 68)
+The owner turns the trial on under Hotspot portal, Free trial (off by default): length 2 to 30 minutes, speeds, and a
+limit on new trials per 24 hours. The router's login page must offer a button that sends the user name and password
+`trial`; the authorize answer then grants one short session at the trial speed. Each device gets one trial, ever (the
+same keyed pseudonym passes use, never an address); a reconnect inside the trial gets only what is left; after it,
+nothing. The daily limit stops only new trials. The audit records that a trial started and the settings, never a
+device or address. Known weakness: a phone that randomises its address for each network can look like a new device, so
+the daily limit is the real cap. Setting up the login page button is a router-side step and is not done by Stemic.

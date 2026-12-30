@@ -130,6 +130,12 @@ pub async fn authorize(
             return Ok(refuse());
         }
     }
+    // The hotspot login page's free-trial button sends the user name and password `trial`.
+    if ask.username.eq_ignore_ascii_case(radius::TRIAL_LOGIN)
+        && ask.password.eq_ignore_ascii_case(radius::TRIAL_LOGIN)
+    {
+        return crate::routes::hotspot_trial::grant(&state, tx, tenant_id, &mac).await;
+    }
     // A seven-digit user name is a monthly customer's account number.
     if ask.username.len() == 7 && ask.username.bytes().all(|b| b.is_ascii_digit()) {
         return crate::routes::radius_service::pppoe(

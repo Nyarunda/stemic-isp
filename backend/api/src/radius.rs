@@ -153,6 +153,63 @@ pub fn decide_devices(
     }
 }
 
+/// The user name and password a hotspot login page sends for the free trial.
+pub const TRIAL_LOGIN: &str = "trial";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TrialVerdict {
+    Start {
+        end_at: OffsetDateTime,
+        timeout_seconds: i64,
+    },
+    Resume {
+        timeout_seconds: i64,
+    },
+    Reject(TrialReason),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TrialReason {
+    Off,
+    /// This device already had its trial and it has run out.
+    UsedUp,
+    /// The ISP's limit of new trials in 24 hours is reached.
+    DailyLimit,
+}
+
+/// Decides one trial login. `own_end` is the end of this device's trial if it ever had one; a device gets one trial,
+/// ever, and a reconnect inside it only gets what is left.
+pub fn decide_trial(
+    now: OffsetDateTime,
+    enabled: bool,
+    minutes: i64,
+    own_end: Option<OffsetDateTime>,
+    started_last_24h: i64,
+    daily_cap: i64,
+) -> TrialVerdict {
+    if !enabled {
+        return TrialVerdict::Reject(TrialReason::Off);
+    }
+    if let Some(end) = own_end {
+        let left = (end - now).whole_seconds() - SAFETY_SECONDS;
+        return if left <= 0 {
+            TrialVerdict::Reject(TrialReason::UsedUp)
+        } else {
+            TrialVerdict::Resume {
+                timeout_seconds: left,
+            }
+        };
+    }
+    if started_last_24h >= daily_cap {
+        return TrialVerdict::Reject(TrialReason::DailyLimit);
+    }
+    let total = minutes * 60;
+    TrialVerdict::Start {
+        end_at: now + Duration::seconds(total),
+        timeout_seconds: total - SAFETY_SECONDS,
+    }
+}
+
 /// What a monthly customer's plan allows right now.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Plan {
@@ -266,6 +323,52 @@ mod tests {
     use super::*;
 
     const T0: OffsetDateTime = OffsetDateTime::UNIX_EPOCH;
+
+    #[test]
+    fn a_trial_is_once_per_device_cut_by_the_margin_and_capped_per_day() {
+        let now = T0 + Duration::hours(5);
+        let start = decide_trial(now, true, 10, None, 0, 200);
+        assert_eq!(
+            start,
+            TrialVerdict::Start {
+                end_at: now + Duration::minutes(10),
+                timeout_seconds: 570
+            }
+        );
+        // Off beats everything else.
+        assert_eq!(
+            decide_trial(now, false, 10, None, 0, 200),
+            TrialVerdict::Reject(TrialReason::Off)
+        );
+        // The same device inside its trial gets only what is left; after it, nothing, ever.
+        let end = now + Duration::minutes(10);
+        let later = now + Duration::minutes(4);
+        assert_eq!(
+            decide_trial(later, true, 10, Some(end), 999, 1),
+            TrialVerdict::Resume {
+                timeout_seconds: 6 * 60 - 30
+            }
+        );
+        for t in [end - Duration::seconds(30), end, end + Duration::days(30)] {
+            assert_eq!(
+                decide_trial(t, true, 10, Some(end), 0, 200),
+                TrialVerdict::Reject(TrialReason::UsedUp)
+            );
+        }
+        // The daily limit stops new trials only; a cap of 0 stops them all.
+        assert_eq!(
+            decide_trial(now, true, 10, None, 200, 200),
+            TrialVerdict::Reject(TrialReason::DailyLimit)
+        );
+        assert_eq!(
+            decide_trial(now, true, 10, None, 0, 0),
+            TrialVerdict::Reject(TrialReason::DailyLimit)
+        );
+        assert!(matches!(
+            decide_trial(now, true, 10, None, 199, 200),
+            TrialVerdict::Start { .. }
+        ));
+    }
 
     fn grant(device: u8, end_at: OffsetDateTime) -> Grant {
         Grant {

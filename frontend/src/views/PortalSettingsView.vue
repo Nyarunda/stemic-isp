@@ -2,6 +2,9 @@
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { api, type PortalSettings } from '../api'
 import { can, session } from '../session'
+import { notify } from '../ui'
+import TabBar from '../components/TabBar.vue'
+import { useTab } from '../tabs'
 
 const loading = ref(true)
 const busy = ref(false)
@@ -56,7 +59,30 @@ async function save() {
   }
 }
 
-onMounted(load)
+// Free trial: one short session per device, granted when the hotspot login page sends the user name and password "trial".
+type Trial = { enabled: boolean; minutes: number; up_kbps: number; down_kbps: number; daily_cap: number }
+const trial = reactive<Trial>({ enabled: false, minutes: 10, up_kbps: 512, down_kbps: 512, daily_cap: 200 })
+const trialBusy = ref(false)
+const trialError = ref('')
+const tabList = [{ key: 'page', label: 'Portal page' }, { key: 'trial', label: 'Free trial' }]
+const { tab, setTab } = useTab(() => tabList.map((t) => t.key))
+async function loadTrial() {
+  try { Object.assign(trial, await api<Trial>('GET', '/hotspot-trial')) } catch { /* shown as off */ }
+}
+async function saveTrial() {
+  if (trialBusy.value) return
+  trialBusy.value = true
+  trialError.value = ''
+  try {
+    Object.assign(trial, await api<Trial>('PUT', '/hotspot-trial', { ...trial }))
+    notify('success', 'saved')
+  } catch (e) {
+    trialError.value = e instanceof Error ? e.message : 'Could not save the trial settings'
+  } finally {
+    trialBusy.value = false
+  }
+}
+onMounted(() => { void load(); if (can('tenant.manage')) void loadTrial() })
 watch(() => session.me?.active_tenant?.id, () => { notice.value = ''; void load() })
 </script>
 
@@ -70,8 +96,22 @@ watch(() => session.me?.active_tenant?.id, () => { notice.value = ''; void load(
     </div>
     <p v-if="notice" class="notice" role="status">{{ notice }}</p>
     <p v-if="error" class="error-text" role="alert">{{ error }}</p>
-    <p v-if="loading" class="empty">Loading…</p>
-    <form v-else class="card" @submit.prevent="save">
+    <TabBar :tabs="tabList" :model-value="tab" label="Portal sections" @update:model-value="setTab" />
+    <form v-if="tab === 'trial'" class="card" @submit.prevent="saveTrial">
+      <div class="card-content form-grid">
+        <p class="cell-secondary span-2">A guest gets one free trial per device, ever, at the speed and length below. It starts when your hotspot login page sends the user name and password <span class="mono">trial</span>. Trials need the voucher key, which is created for you when you turn trials on.</p>
+        <div class="field span-2"><label><input v-model="trial.enabled" type="checkbox" :disabled="!canEdit" /> Free trial is on</label></div>
+        <div class="field"><label for="t-min">Length (2 to 30 minutes)</label><input id="t-min" v-model.number="trial.minutes" class="input" type="number" min="2" max="30" :disabled="!canEdit" /></div>
+        <div class="field"><label for="t-cap">New trials per day (0 to 5000)</label><input id="t-cap" v-model.number="trial.daily_cap" class="input" type="number" min="0" max="5000" :disabled="!canEdit" />
+          <p class="muted">Stops one person with many changing addresses from draining free time. At 0 nobody gets a new trial.</p></div>
+        <div class="field"><label for="t-up">Upload speed (kbps, 64 to 10000)</label><input id="t-up" v-model.number="trial.up_kbps" class="input" type="number" min="64" max="10000" :disabled="!canEdit" /></div>
+        <div class="field"><label for="t-down">Download speed (kbps, 64 to 10000)</label><input id="t-down" v-model.number="trial.down_kbps" class="input" type="number" min="64" max="10000" :disabled="!canEdit" /></div>
+        <p v-if="trialError" class="error-text span-2" role="alert">{{ trialError }}</p>
+        <div v-if="canEdit" class="actions"><button class="btn" type="submit" :disabled="trialBusy">{{ trialBusy ? 'Saving…' : 'Save' }}</button></div>
+      </div>
+    </form>
+    <p v-if="loading && tab === 'page'" class="empty">Loading…</p>
+    <form v-else-if="tab === 'page'" class="card" @submit.prevent="save">
       <div class="card-content form-grid">
         <div class="field"><label for="s-name">Name shown to customers</label><input id="s-name" v-model="form.display_name" class="input" maxlength="60" :disabled="!canEdit" required /></div>
         <div class="field">

@@ -549,6 +549,10 @@ pub fn app(state: AppState) -> Router {
             "/routers/{id}/credentials",
             put(routers::rotate_credentials),
         )
+        .route(
+            "/hotspot-trial",
+            get(routes::hotspot_trial::get).put(routes::hotspot_trial::put),
+        )
         .route("/routers/{id}/retire", post(routers::retire))
         .route(
             "/routers/{id}/writes",
