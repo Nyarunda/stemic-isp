@@ -167,3 +167,58 @@ async fn lists_who_is_due_to_renew_and_validates_the_question() {
         .await;
     assert_eq!(anon.status, StatusCode::UNAUTHORIZED);
 }
+
+#[tokio::test]
+async fn churn_counts_new_customers_this_month_and_stays_per_isp() {
+    let Some(app) = common::setup().await else {
+        return;
+    };
+    let isp = isp(&app).await;
+    let other = self::isp(&app).await;
+    let customer = customer(&app, &isp).await;
+    let plan = plan(&app, &isp, 100_000).await;
+    let subscription = subscribe(&app, &isp, customer, plan).await;
+    let inv = call(
+        &app,
+        Method::POST,
+        &format!("/api/subscriptions/{subscription}/invoices"),
+        &isp.admin,
+        json!({}),
+    )
+    .await;
+    assert_eq!(inv.status, StatusCode::CREATED, "{:?}", inv.body);
+    let paid = call(
+        &app,
+        Method::POST,
+        &format!("/api/customers/{customer}/payments"),
+        &isp.admin,
+        json!({"amount_minor": 232_000, "method": "cash", "idempotency_key": unique("k")}),
+    )
+    .await;
+    assert_eq!(paid.status, StatusCode::CREATED, "{:?}", paid.body);
+
+    let report = app.get("/api/reports/churn", &isp.admin).await;
+    assert_eq!(report.status, StatusCode::OK, "{:?}", report.body);
+    let months = report.body.as_array().unwrap();
+    assert_eq!(months.len(), 6);
+    let this_month = months.last().unwrap();
+    assert_eq!(this_month["new_customers"], 1);
+    assert_eq!(this_month["lapsed"], 0);
+
+    // Another ISP sees nothing of it; a viewer without billing access is refused; no sign-in is refused.
+    let theirs = app.get("/api/reports/churn", &other.admin).await;
+    assert!(theirs
+        .body
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|m| m["new_customers"] == 0));
+    assert_eq!(
+        app.get("/api/reports/churn", &isp.viewer).await.status,
+        StatusCode::FORBIDDEN
+    );
+    let anon = app
+        .call(Method::GET, "/api/reports/churn", None, None)
+        .await;
+    assert_eq!(anon.status, StatusCode::UNAUTHORIZED);
+}

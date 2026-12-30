@@ -21,8 +21,14 @@ async function load() {
     rows.value = []; error.value = e instanceof Error ? e.message : String(e)
   } finally { loading.value = false }
 }
+// New and lapsed customers per month (counts only).
+type Month = { month: string; new_customers: number; lapsed: number }
+const months = ref<Month[]>([])
+async function loadMonths() {
+  try { months.value = await api<Month[]>('GET', '/reports/churn') } catch { months.value = [] }
+}
 const money = (m: number) => 'KES ' + (m / 100).toLocaleString('en-KE', { minimumFractionDigits: 2 })
-onMounted(load)
+onMounted(() => { void load(); void loadMonths() })
 watch([view, days], load)
 </script>
 
@@ -62,6 +68,20 @@ watch([view, days], load)
           </tbody>
         </table>
         <Empty v-else :loading="loading" :text="view === 'due' ? 'No one is due to renew in this window.' : 'No one has an ended period.'" />
+      </div>
+    </div>
+    <div v-if="months.length" class="card card-flush">
+      <div class="card-header"><h2>Customer movement</h2><span class="description">New customers started paying; lapsed customers' last paid period ended and they have not paid since.</span></div>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Month</th><th>New</th><th>Lapsed</th><th>Net</th></tr></thead>
+          <tbody>
+            <tr v-for="m in months" :key="m.month">
+              <td class="mono">{{ m.month }}</td><td>{{ m.new_customers }}</td><td>{{ m.lapsed }}</td>
+              <td>{{ m.new_customers - m.lapsed > 0 ? '+' : '' }}{{ m.new_customers - m.lapsed }}</td>
+            </tr>
+          </tbody>
+        </table>
       </div>
     </div>
     <CustomerBillingDialog v-if="open" :customer-id="open.id" :name="open.name" @close="open = null; load()" />
