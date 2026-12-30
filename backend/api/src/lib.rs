@@ -201,6 +201,30 @@ pub fn app(state: AppState) -> Router {
         )
         .route("/expenses", get(expenses::list).post(expenses::create))
         .route("/expenses/{id}/void", post(expenses::void))
+        .route(
+            "/inventory/categories",
+            get(routes::inventory::list_categories).post(routes::inventory::save_category),
+        )
+        .route(
+            "/inventory/categories/{id}",
+            axum::routing::put(routes::inventory::save_category),
+        )
+        .route(
+            "/inventory/suppliers",
+            get(routes::inventory::list_suppliers).post(routes::inventory::save_supplier),
+        )
+        .route(
+            "/inventory/suppliers/{id}",
+            axum::routing::put(routes::inventory::save_supplier),
+        )
+        .route(
+            "/inventory/items",
+            get(routes::inventory::list_items).post(routes::inventory::save_item),
+        )
+        .route(
+            "/inventory/items/{id}",
+            axum::routing::put(routes::inventory::save_item),
+        )
         .route("/promises", get(routes::promises::list))
         .route("/promises/{id}/cancel", post(routes::promises::cancel))
         .route(

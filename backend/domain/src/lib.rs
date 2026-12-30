@@ -45,10 +45,12 @@ pub enum Permission {
     TicketsAssign,
     TicketsInternal,
     TicketsSettings,
+    InventoryRead,
+    InventoryManage,
 }
 
 impl Permission {
-    pub const ALL: [Permission; 33] = [
+    pub const ALL: [Permission; 35] = [
         Permission::TenantRead,
         Permission::TenantManage,
         Permission::UsersRead,
@@ -82,6 +84,8 @@ impl Permission {
         Permission::TicketsAssign,
         Permission::TicketsInternal,
         Permission::TicketsSettings,
+        Permission::InventoryRead,
+        Permission::InventoryManage,
     ];
 
     pub const fn key(self) -> &'static str {
@@ -119,6 +123,8 @@ impl Permission {
             Permission::TicketsAssign => "tickets.assign",
             Permission::TicketsInternal => "tickets.internal",
             Permission::TicketsSettings => "tickets.settings",
+            Permission::InventoryRead => "inventory.read",
+            Permission::InventoryManage => "inventory.manage",
         }
     }
 
