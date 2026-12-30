@@ -139,6 +139,68 @@ impl MockRouter {
         });
         id
     }
+    /// What a read of the hotspot pieces would show, in the form the planner takes.
+    pub fn hotspot_snapshot(&self) -> crate::hotspot_plan::Snapshot {
+        use crate::hotspot_plan::Cidr;
+        let get = |o: &MockObj, k: &str| o.attrs.get(k).cloned().unwrap_or_default();
+        let mut snap = crate::hotspot_plan::Snapshot::default();
+        for o in self.objs.iter() {
+            match o.base.as_str() {
+                "/ip/pool" => {
+                    if let Some((a, b)) = get(o, "ranges").split_once('-') {
+                        if let (Ok(a), Ok(b)) = (a.parse(), b.parse()) {
+                            snap.pools.push((get(o, "name"), a, b));
+                        }
+                    }
+                }
+                "/ip/address" => {
+                    let text = get(o, "address");
+                    if let Some((ip, prefix)) = text.split_once('/') {
+                        if let (Ok(ip), Ok(prefix)) =
+                            (ip.parse::<std::net::Ipv4Addr>(), prefix.parse::<u32>())
+                        {
+                            let mask = if prefix == 0 {
+                                0
+                            } else {
+                                u32::MAX << (32 - prefix)
+                            };
+                            let net = std::net::Ipv4Addr::from(u32::from(ip) & mask);
+                            if let Ok(c) = Cidr::parse(&format!("{net}/{prefix}")) {
+                                snap.addresses.push((get(o, "interface"), c, ip));
+                            }
+                        }
+                    }
+                }
+                "/ip/dhcp-server/network" => {
+                    if let Ok(c) = Cidr::parse(&get(o, "address")) {
+                        snap.dhcp_networks.push(c);
+                    }
+                }
+                "/ip/dhcp-server" => snap
+                    .dhcp_servers
+                    .push((get(o, "interface"), get(o, "address-pool"))),
+                "/ip/hotspot" => snap.hotspot_servers.push((
+                    get(o, "name"),
+                    get(o, "interface"),
+                    get(o, "profile"),
+                )),
+                "/ip/firewall/nat" => {
+                    if let Ok(c) = Cidr::parse(&get(o, "src-address")) {
+                        let tag = o.attrs.get("comment").cloned();
+                        snap.nat_rules.push((tag, c));
+                    }
+                }
+                _ => {}
+            }
+        }
+        for (id, pool) in &self.profiles {
+            let name = self.names.get(id).cloned().unwrap_or_default();
+            snap.profiles
+                .push((name, Some(pool.clone()).filter(|p| !p.is_empty())));
+        }
+        snap.live_sessions = self.sessions.len() as u32;
+        snap
+    }
     /// The attribute of a generic object, for assertions.
     pub fn attr(&self, base: &str, id: &str, name: &str) -> Option<String> {
         self.objs

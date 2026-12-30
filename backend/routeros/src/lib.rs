@@ -41,6 +41,7 @@ pub mod executor;
 pub mod features;
 pub mod hotspot_ops;
 pub mod hotspot_plan;
+pub mod hotspot_run;
 pub mod lifecycle;
 pub mod reachability;
 pub mod readonly;
