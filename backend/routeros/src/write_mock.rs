@@ -41,6 +41,11 @@ pub struct MockRouter {
     users: BTreeMap<String, bool>,
     queues: BTreeMap<String, (u64, u64)>,
     wifi: BTreeMap<String, String>,
+    hidden: BTreeMap<String, bool>,
+    profiles: BTreeMap<String, String>,
+    servers: BTreeMap<String, String>,
+    anti_hotspot: BTreeMap<String, String>,
+    next_id: u32,
     faults: VecDeque<Option<Fault>>,
     reads_fail: bool,
     names: BTreeMap<String, String>,
@@ -55,6 +60,11 @@ impl MockRouter {
             users: BTreeMap::new(),
             queues: BTreeMap::new(),
             wifi: BTreeMap::new(),
+            hidden: BTreeMap::new(),
+            profiles: BTreeMap::new(),
+            servers: BTreeMap::new(),
+            anti_hotspot: BTreeMap::new(),
+            next_id: 0x100,
             faults: VecDeque::new(),
             reads_fail: false,
             names: BTreeMap::new(),
@@ -78,6 +88,21 @@ impl MockRouter {
         self.wifi.insert(id.into(), ssid.into());
     }
 
+    pub fn add_profile(&mut self, id: &str, pool: &str) {
+        self.profiles.insert(id.into(), pool.into());
+    }
+    pub fn add_hotspot_server(&mut self, name: &str, pool: &str) {
+        self.servers.insert(name.into(), pool.into());
+    }
+    pub fn ssid_hidden(&self, id: &str) -> Option<bool> {
+        self.hidden.get(id).copied()
+    }
+    pub fn profile_pool(&self, id: &str) -> Option<&str> {
+        self.profiles.get(id).map(String::as_str)
+    }
+    pub fn anti_hotspot_rules(&self) -> usize {
+        self.anti_hotspot.len()
+    }
     /// Give an object a router-side name: the user of a session, or the name of a user, queue or Wi-Fi interface.
     pub fn name(&mut self, id: &str, name: &str) {
         self.names.insert(id.into(), name.into());
@@ -147,9 +172,30 @@ impl MockRouter {
             .iter()
             .filter_map(|w| w.strip_prefix('=')?.split_once('='))
             .collect();
-        let id = attrs.get(".id").copied().ok_or("missing .id")?;
         let missing = || "no such item".to_string();
+        if words[0] == "/ip/firewall/mangle/add" {
+            let ok = attrs.get("action") == Some(&"change-ttl")
+                && attrs.get("new-ttl") == Some(&"set:1")
+                && attrs.get("comment") == Some(&crate::write::ANTI_HOTSPOT_TAG);
+            let lan = attrs.get("out-interface-list").ok_or("missing list")?;
+            if !ok {
+                return Err("unexpected rule".into());
+            }
+            let id = format!("*{:X}", self.next_id);
+            self.next_id += 1;
+            self.anti_hotspot.insert(id, (*lan).to_string());
+            return Ok(());
+        }
+        let id = attrs.get(".id").copied().ok_or("missing .id")?;
         match words[0].as_str() {
+            "/ip/firewall/mangle/remove" => {
+                self.anti_hotspot.remove(id).map(|_| ()).ok_or_else(missing)
+            }
+            "/ip/hotspot/user/profile/set" => {
+                let slot = self.profiles.get_mut(id).ok_or_else(missing)?;
+                *slot = attrs.get("address-pool").ok_or("missing pool")?.to_string();
+                Ok(())
+            }
             "/ip/hotspot/active/remove" => {
                 self.sessions.remove(id).then_some(()).ok_or_else(missing)
             }
@@ -166,6 +212,19 @@ impl MockRouter {
                     .and_then(|(u, d)| Some((u.parse().ok()?, d.parse().ok()?)))
                     .ok_or("bad max-limit")?;
                 *slot = (up, down);
+                Ok(())
+            }
+            "/interface/wireless/set" | "/interface/wifi/set"
+                if attrs.keys().any(|k| k.ends_with("hide-ssid")) =>
+            {
+                if !self.wifi.contains_key(id) {
+                    return Err(missing());
+                }
+                let value = attrs
+                    .get("hide-ssid")
+                    .or_else(|| attrs.get("configuration.hide-ssid"))
+                    .ok_or("missing value")?;
+                self.hidden.insert(id.to_string(), *value == "yes");
                 Ok(())
             }
             "/interface/wireless/set" | "/interface/wifi/set" => {
@@ -191,11 +250,29 @@ impl crate::executor::RouterLink for MockRouter {
         if self.reads_fail {
             return Err(crate::executor::LinkError);
         }
+        match what {
+            Lookup::HotspotProfiles => {
+                return Ok(self
+                    .profiles
+                    .keys()
+                    .filter_map(|i| crate::write::ObjectId::parse(i).ok())
+                    .collect())
+            }
+            Lookup::AntiHotspotRules => {
+                return Ok(self
+                    .anti_hotspot
+                    .keys()
+                    .filter_map(|i| crate::write::ObjectId::parse(i).ok())
+                    .collect())
+            }
+            _ => {}
+        }
         let (ids, name): (Vec<&String>, &str) = match what {
             Lookup::HotspotUser(n) => (self.users.keys().collect(), n.as_str()),
             Lookup::SessionsOf(n) => (self.sessions.iter().collect(), n.as_str()),
             Lookup::Queue(n) => (self.queues.keys().collect(), n.as_str()),
             Lookup::WifiInterface(n) => (self.wifi.keys().collect(), n.as_str()),
+            Lookup::HotspotProfiles | Lookup::AntiHotspotRules => return Ok(Vec::new()),
         };
         Ok(ids
             .into_iter()
@@ -205,6 +282,18 @@ impl crate::executor::RouterLink for MockRouter {
     }
     fn target(&self) -> Target {
         self.target
+    }
+    fn hotspot_pool(
+        &mut self,
+        server: &crate::write::Name,
+    ) -> Result<Option<crate::write::Name>, crate::executor::LinkError> {
+        if self.reads_fail {
+            return Err(crate::executor::LinkError);
+        }
+        Ok(self
+            .servers
+            .get(server.as_str())
+            .and_then(|p| crate::write::Name::parse(p).ok()))
     }
     fn observe(
         &mut self,
@@ -222,6 +311,17 @@ impl crate::executor::RouterLink for MockRouter {
             }
             W::SetQueueLimit { id, .. } => Observed::Queue(self.queues.get(id.as_str()).copied()),
             W::SetSsid { id, .. } => Observed::Ssid(self.wifi.get(id.as_str()).cloned()),
+            W::SetHideSsid { id, .. } => Observed::Hidden(
+                self.wifi
+                    .contains_key(id.as_str())
+                    .then(|| self.hidden.get(id.as_str()).copied().unwrap_or(false)),
+            ),
+            W::SetProfilePool { id, .. } => {
+                Observed::ProfilePool(self.profiles.get(id.as_str()).cloned())
+            }
+            W::AddAntiHotspotRule { .. } | W::RemoveAntiHotspotRule { .. } => {
+                Observed::AntiHotspot(!self.anti_hotspot.is_empty())
+            }
         })
     }
     fn send(&mut self, write: &AddressedWrite) -> Result<Outcome, WriteError> {

@@ -25,6 +25,10 @@ pub enum Observed {
     UserDisabled(Option<bool>),
     Queue(Option<(u64, u64)>),
     Ssid(Option<String>),
+    Hidden(Option<bool>),
+    ProfilePool(Option<String>),
+    /// Whether a rule Stemic added for anti-hotspotting exists.
+    AntiHotspot(bool),
 }
 
 /// The state a change is meant to leave behind.
@@ -38,6 +42,12 @@ pub fn desired(command: &WriteCommand) -> Observed {
             upload, download, ..
         } => Observed::Queue(Some((upload.get(), download.get()))),
         WriteCommand::SetSsid { ssid, .. } => Observed::Ssid(Some(ssid.as_str().to_string())),
+        WriteCommand::SetHideSsid { hidden, .. } => Observed::Hidden(Some(*hidden)),
+        WriteCommand::SetProfilePool { pool, .. } => {
+            Observed::ProfilePool(Some(pool.as_str().to_string()))
+        }
+        WriteCommand::AddAntiHotspotRule { .. } => Observed::AntiHotspot(true),
+        WriteCommand::RemoveAntiHotspotRule { .. } => Observed::AntiHotspot(false),
     }
 }
 
@@ -52,6 +62,10 @@ pub enum Lookup {
     SessionsOf(Name),
     Queue(Name),
     WifiInterface(Name),
+    /// Every hotspot user profile.
+    HotspotProfiles,
+    /// Every anti-hotspotting rule Stemic added.
+    AntiHotspotRules,
 }
 
 /// How the executor talks to a router.
@@ -59,6 +73,8 @@ pub trait RouterLink {
     /// Find objects by name. Read only.
     fn resolve(&mut self, what: &Lookup) -> Result<Vec<ObjectId>, LinkError>;
     fn target(&self) -> Target;
+    /// The address pool a hotspot server uses, if it has one.
+    fn hotspot_pool(&mut self, server: &Name) -> Result<Option<Name>, LinkError>;
     /// Read the current state of whatever this change touches.
     fn observe(&mut self, command: &WriteCommand) -> Result<Observed, LinkError>;
     /// Send one change. `Ok(Outcome::TimedOut)` means no answer; the change may or may not have happened.
