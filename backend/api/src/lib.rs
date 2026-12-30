@@ -568,6 +568,10 @@ pub fn app(state: AppState) -> Router {
             get(routes::router_writes::get).put(routes::router_writes::set),
         )
         .route(
+            "/routers/{id}/copy-plans",
+            post(routes::router_plans::copy_plans),
+        )
+        .route(
             "/routers/{id}/hotspot-changes",
             get(routes::router_changes::list).post(routes::router_changes::preview),
         )
