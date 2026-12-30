@@ -57,6 +57,9 @@ pub struct Rate(u64);
 impl Rate {
     pub const MIN: u64 = 64_000;
     pub const MAX: u64 = 1_000_000_000;
+    pub fn get(self) -> u64 {
+        self.0
+    }
     pub fn bits_per_second(value: u64) -> Result<Self, WriteError> {
         if (Self::MIN..=Self::MAX).contains(&value) {
             Ok(Self(value))
@@ -82,6 +85,12 @@ impl Ssid {
         } else {
             Err(WriteError::BadSsid)
         }
+    }
+}
+
+impl Ssid {
+    pub fn as_str(&self) -> &str {
+        &self.0
     }
 }
 
@@ -171,6 +180,12 @@ impl AddressedWrite {
     }
     pub fn kind(&self) -> &'static str {
         self.command.kind()
+    }
+    pub fn target(&self) -> &Target {
+        &self.target
+    }
+    pub fn command(&self) -> &WriteCommand {
+        &self.command
     }
     /// Render for the router you are about to talk to. A different tenant or router is refused.
     pub fn render_for(&self, connected: &Target) -> Result<Command, WriteError> {
