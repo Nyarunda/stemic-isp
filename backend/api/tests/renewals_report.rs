@@ -167,3 +167,66 @@ async fn lists_who_is_due_to_renew_and_validates_the_question() {
         .await;
     assert_eq!(anon.status, StatusCode::UNAUTHORIZED);
 }
+
+#[tokio::test]
+async fn usage_lists_capped_customers_per_isp() {
+    let Some(app) = common::setup().await else {
+        return;
+    };
+    let isp = isp(&app).await;
+    let other = self::isp(&app).await;
+    let customer = customer(&app, &isp).await;
+    let services = call(
+        &app,
+        Method::PUT,
+        "/api/services",
+        &isp.admin,
+        json!({"pppoe_enabled": true, "hotspot_enabled": false}),
+    )
+    .await;
+    assert_eq!(services.status, StatusCode::OK, "{:?}", services.body);
+    let plan = call(
+        &app,
+        Method::POST,
+        "/api/plans",
+        &isp.admin,
+        json!({"kind": "pppoe", "terms": {"name": unique("Capped"), "price_minor": 100_000,
+            "period_months": 1, "down_kbps": 5000, "up_kbps": 2000, "grace_days": 3,
+            "data_cap_mb": 10_000, "fup_down_kbps": 1000, "fup_up_kbps": 500}}),
+    )
+    .await;
+    assert_eq!(plan.status, StatusCode::CREATED, "{:?}", plan.body);
+    let plan: Uuid = plan.body["id"].as_str().unwrap().parse().unwrap();
+    let subscription = subscribe(&app, &isp, customer, plan).await;
+    let inv = call(
+        &app,
+        Method::POST,
+        &format!("/api/subscriptions/{subscription}/invoices"),
+        &isp.admin,
+        json!({}),
+    )
+    .await;
+    assert_eq!(inv.status, StatusCode::CREATED, "{:?}", inv.body);
+    let paid = call(
+        &app,
+        Method::POST,
+        &format!("/api/customers/{customer}/payments"),
+        &isp.admin,
+        json!({"amount_minor": 232_000, "method": "cash", "idempotency_key": unique("k")}),
+    )
+    .await;
+    assert_eq!(paid.status, StatusCode::CREATED, "{:?}", paid.body);
+
+    let report = app.get("/api/reports/usage", &isp.admin).await;
+    assert_eq!(report.status, StatusCode::OK, "{:?}", report.body);
+    let rows = report.body.as_array().unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["data_cap_mb"], 10_000);
+    assert_eq!(rows[0]["used_mb"], 0);
+    let theirs = app.get("/api/reports/usage", &other.admin).await;
+    assert!(theirs.body.as_array().unwrap().is_empty());
+    assert_eq!(
+        app.get("/api/reports/usage", &isp.viewer).await.status,
+        StatusCode::FORBIDDEN
+    );
+}

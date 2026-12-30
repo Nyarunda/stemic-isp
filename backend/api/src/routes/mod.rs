@@ -53,6 +53,7 @@ pub mod support_portal;
 pub mod tenant;
 pub mod ticket_sla;
 pub mod tickets;
+pub mod usage;
 pub mod validate;
 pub mod voucher_voids;
 pub mod vouchers;
