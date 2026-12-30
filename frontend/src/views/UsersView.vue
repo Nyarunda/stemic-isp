@@ -5,6 +5,8 @@ import { notify } from '../ui'
 import { computed, onMounted, reactive, ref } from 'vue'
 import { api, ApiError, formatTime, type Member, type Role, type IssuedInvitation, type DirectCredentials } from '../api'
 import { can, session } from '../session'
+import TabBar from '../components/TabBar.vue'
+import { useTab } from '../tabs'
 import InvitationList from '../components/InvitationList.vue'
 import InvitationDelivery from '../components/InvitationDelivery.vue'
 import SignInHandover from '../components/SignInHandover.vue'
@@ -132,6 +134,8 @@ async function update(member: Member, change: { role?: string; status?: string }
 }
 
 onMounted(load)
+const tabList = [{ key: 'staff', label: 'Staff' }, { key: 'roles', label: 'Roles' }]
+const { tab, setTab } = useTab(() => tabList.map((t) => t.key))
 </script>
 
 <template>
@@ -189,9 +193,11 @@ onMounted(load)
       </form>
     </AppDialog>
 
-    <InvitationList v-if="manage" path="/invitations" :revision="revision" @changed="load" />
+    <TabBar :tabs="tabList" :model-value="tab" label="Staff sections" @update:model-value="setTab" />
 
-    <div class="card card-flush">
+    <InvitationList v-if="manage && tab === 'staff'" path="/invitations" :revision="revision" @changed="load" />
+
+    <div v-if="tab === 'staff'" class="card card-flush">
       <div class="card-header filters">
         <input v-model="find" class="input" type="search" placeholder="Name, username, email or mobile" aria-label="Search staff" maxlength="64" />
         <select v-model="roleFilter" class="input" aria-label="Filter by role">
@@ -237,7 +243,7 @@ onMounted(load)
       </div>
     </div>
 
-    <div v-if="roles.length" class="card card-flush">
+    <div v-if="tab === 'roles' && roles.length" class="card card-flush">
       <div class="card-header"><h2>Roles</h2><p class="description">Fixed roles in this release; custom roles come later.</p></div>
       <div class="table-wrap">
         <table>

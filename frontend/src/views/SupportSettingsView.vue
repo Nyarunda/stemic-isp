@@ -3,6 +3,8 @@ import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { api } from '../api'
 import { can, session } from '../session'
 import { notify } from '../ui'
+import TabBar from '../components/TabBar.vue'
+import { useTab } from '../tabs'
 import { copyText, type SupportSettings } from '../support'
 import AppDialog from '../components/AppDialog.vue'
 import { label, minutesText, type SlaSettings } from '../tickets'
@@ -98,6 +100,8 @@ async function saveSla() {
 
 onMounted(() => { void load(); void loadSla() })
 watch(() => session.me?.active_tenant?.id, () => { void load(); void loadSla() })
+const tabList = [{ key: 'page', label: 'Support page' }, { key: 'targets', label: 'Response targets' }]
+const { tab, setTab } = useTab(() => tabList.map((t) => t.key))
 </script>
 
 <template>
@@ -108,9 +112,10 @@ watch(() => session.me?.active_tenant?.id, () => { void load(); void loadSla() }
         <p class="description">A public page where customers verify their mobile number by text message, report a problem and follow its progress. It never shows other customers' information.</p>
       </div>
     </div>
+    <TabBar :tabs="tabList" :model-value="tab" label="Support settings sections" @update:model-value="setTab" />
     <p v-if="error" class="error-text" role="alert">{{ error }}</p>
-    <p v-if="loading" class="empty">Loading…</p>
-    <form v-else-if="info" class="card" @submit.prevent="save">
+    <p v-if="loading && tab === 'page'" class="empty">Loading…</p>
+    <form v-else-if="info && tab === 'page'" class="card" @submit.prevent="save">
       <div class="card-content form-grid">
         <div class="field"><label><input v-model="form.public_enabled" type="checkbox" :disabled="!canEdit" /> Customer support page is on</label></div>
         <div class="field">
@@ -127,7 +132,7 @@ watch(() => session.me?.active_tenant?.id, () => { void load(); void loadSla() }
       </div>
     </form>
 
-    <div class="card">
+    <div v-if="tab === 'targets'" class="card">
       <div class="card-header"><h2>Response targets</h2><p class="description">How quickly each kind of ticket should get a first reply and be resolved. Time spent waiting for the customer does not count. Late tickets are flagged; far past the target, the escalation contact gets a text with the ticket number.</p></div>
       <div v-if="sla" class="card-content">
         <div class="table-wrap"><table>

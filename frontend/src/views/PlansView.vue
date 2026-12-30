@@ -4,6 +4,8 @@ import AppDialog from '../components/AppDialog.vue'
 import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { api, formatKes, formatTime, parseKes, type Plan, type PlanCustomers, type PlanRouter, type PlanSales, type RouterInventory, type Services } from '../api'
 import { can, session } from '../session'
+import TabBar from '../components/TabBar.vue'
+import { useTab } from '../tabs'
 
 const services = ref<Services>({ pppoe_enabled: false, hotspot_enabled: false })
 const plans = ref<Plan[]>([])
@@ -282,6 +284,8 @@ async function retire(plan: Plan) {
 onMounted(() => load())
 watch(() => session.me?.active_tenant?.id, () => { clearForm(); notice.value = ''; void load() })
 onUnmounted(() => { generation++ })
+const tabList = [{ key: 'plans', label: 'Plans' }, { key: 'setup', label: 'Service setup' }]
+const { tab, setTab } = useTab(() => tabList.map((t) => t.key))
 </script>
 
 <template>
@@ -295,7 +299,9 @@ onUnmounted(() => { generation++ })
     <p v-if="notice" class="notice" role="status">{{ notice }}</p>
     <p v-if="error && !mode && !assigning" class="error-text" role="alert">{{ error }}</p>
 
-    <form class="card" @submit.prevent="saveServices">
+    <TabBar :tabs="tabList" :model-value="tab" label="Plan sections" @update:model-value="setTab" />
+
+    <form v-if="tab === 'setup'" class="card" @submit.prevent="saveServices">
       <div class="card-header">
         <h2>Service setup</h2>
         <p class="description">Turn on the services you sell. Turning one off hides its plans from sale and deletes nothing.</p>
@@ -363,7 +369,7 @@ onUnmounted(() => { generation++ })
     </form>
     </AppDialog>
 
-    <div class="card card-flush">
+    <div v-if="tab === 'plans'" class="card card-flush">
       <div class="card-header">
         <h2>Plans</h2>
         <div class="actions">
@@ -419,7 +425,7 @@ onUnmounted(() => { generation++ })
             </tr>
           </tbody>
         </table>
-        <Empty v-if="!visible.length" :loading="loading" :text="plans.length && anyService ? 'No plans match.' : anyService ? 'No plans yet.' : 'Turn on a service above to add plans.'" />
+        <Empty v-if="!visible.length" :loading="loading" :text="plans.length && anyService ? 'No plans match.' : anyService ? 'No plans yet.' : 'Turn on a service on the Service setup tab to add plans.'" />
       </div>
     </div>
   </div>
