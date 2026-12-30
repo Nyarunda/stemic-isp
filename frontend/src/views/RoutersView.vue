@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import Empty from '../components/Empty.vue'
 import AppDialog from '../components/AppDialog.vue'
+import HotspotChangesDialog from '../components/HotspotChangesDialog.vue'
 import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { api, formatTime, type RouterHealth, type RouterHealthStatus, type RouterInventory } from '../api'
 import { can, session } from '../session'
@@ -170,6 +171,7 @@ async function retire(row: RouterInventory) {
 type WriteState = { router_enabled: boolean; server_enabled: boolean; allowed: boolean }
 const canWrites = computed(() => can('routers.writes'))
 const writes = ref<{ row: RouterInventory; state: WriteState } | null>(null)
+const hotspot = ref<RouterInventory | null>(null)
 async function openWrites(row: RouterInventory) {
   if (busy.value) return
   busy.value = true
@@ -248,6 +250,8 @@ onUnmounted(() => { generation++; clearForm() })
       </div>
     </AppDialog>
 
+    <HotspotChangesDialog v-if="hotspot" :router-id="hotspot.id" :router-name="hotspot.name" @close="hotspot = null" />
+
     <div class="card card-flush">
       <div class="card-header">
         <h2>Registered routers</h2>
@@ -274,6 +278,7 @@ onUnmounted(() => { generation++; clearForm() })
                   <button class="btn btn-outline btn-sm" type="button" :disabled="busy" @click="openForm('edit', row)">Edit</button>
                   <button v-if="canCredentials" class="btn btn-outline btn-sm" type="button" :disabled="busy" @click="openForm('credentials', row)">Credentials</button>
                   <button v-if="canWrites" class="btn btn-outline btn-sm" type="button" :disabled="busy" @click="openWrites(row)">Writes</button>
+                  <button v-if="canWrites" class="btn btn-outline btn-sm" type="button" :disabled="busy" @click="hotspot = row">Hotspot</button>
                   <button class="btn btn-outline btn-sm" type="button" :disabled="busy" @click="retire(row)">Retire</button>
                 </div>
               </td>
