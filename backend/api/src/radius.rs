@@ -153,6 +153,18 @@ pub fn decide_devices(
     }
 }
 
+/// A device-address login: the router sends the device's own address as the user name (17 characters with
+/// separators, never the shape of a voucher code) and it must be the address the router reports for the same device.
+pub fn mac_login(username: &str, calling_mac: &str) -> bool {
+    username.len() == 17 && normalise_mac(username).is_some_and(|m| m == calling_mac)
+}
+
+/// How long a remembered device may still log in: what is left of its pass, cut by the margin. None when over.
+pub fn remembered_timeout(now: OffsetDateTime, pass_end: OffsetDateTime) -> Option<i64> {
+    let left = (pass_end - now).whole_seconds() - SAFETY_SECONDS;
+    (left > 0).then_some(left)
+}
+
 /// The user name and password a hotspot login page sends for the free trial.
 pub const TRIAL_LOGIN: &str = "trial";
 
@@ -368,6 +380,30 @@ mod tests {
             decide_trial(now, true, 10, None, 199, 200),
             TrialVerdict::Start { .. }
         ));
+    }
+
+    #[test]
+    fn a_device_address_login_needs_the_exact_shape_and_the_same_device() {
+        let mac = "aa:bb:cc:00:11:22";
+        assert!(mac_login("AA:BB:CC:00:11:22", mac));
+        assert!(mac_login("aa-bb-cc-00-11-22", mac));
+        // Another device's address, a voucher code, a trial login and a short form are not device logins.
+        assert!(!mac_login("AA:BB:CC:00:11:23", mac));
+        assert!(!mac_login("ABCD-EFGH-JKLM", mac));
+        assert!(!mac_login("trial", mac));
+        assert!(!mac_login("aabbcc001122", mac));
+        assert!(!mac_login("AA:BB:CC:00:11:22 ", mac));
+    }
+
+    #[test]
+    fn a_remembered_device_only_gets_what_is_left_of_its_pass() {
+        let end = T0 + Duration::hours(2);
+        assert_eq!(
+            remembered_timeout(T0 + Duration::hours(1), end),
+            Some(3600 - 30)
+        );
+        assert_eq!(remembered_timeout(end - Duration::seconds(30), end), None);
+        assert_eq!(remembered_timeout(end + Duration::days(20), end), None);
     }
 
     fn grant(device: u8, end_at: OffsetDateTime) -> Grant {

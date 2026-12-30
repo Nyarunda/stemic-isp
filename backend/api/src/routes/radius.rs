@@ -130,6 +130,10 @@ pub async fn authorize(
             return Ok(refuse());
         }
     }
+    // A device-address login: a remembered device reconnecting to a pass that still has time.
+    if radius::mac_login(&ask.username, &mac) {
+        return crate::routes::hotspot_remember::login(&state, tx, tenant_id, &mac).await;
+    }
     // The hotspot login page's free-trial button sends the user name and password `trial`.
     if ask.username.eq_ignore_ascii_case(radius::TRIAL_LOGIN)
         && ask.password.eq_ignore_ascii_case(radius::TRIAL_LOGIN)
@@ -273,8 +277,25 @@ pub async fn authorize(
             timeout_seconds
         }
     };
-    // The plan's speeds, as the router wants them: upload/download.
-    let speeds: Option<(i32, i32)> = sqlx::query_as(
+    crate::routes::hotspot_remember::remember_after_login(&mut tx, tenant_id, &device, pass_id)
+        .await?;
+    let speeds = pass_speeds(&mut tx, tenant_id, pass_id).await?;
+    tx.commit().await?;
+    let mut reply = json!({ "reply:Session-Timeout": { "value": [timeout], "op": ":=" } });
+    if let Some((up, down)) = speeds {
+        reply["reply:Mikrotik-Rate-Limit"] =
+            json!({ "value": [format!("{up}k/{down}k")], "op": ":=" });
+    }
+    Ok((StatusCode::OK, Json(reply)).into_response())
+}
+
+/// The plan's speeds for a pass, as the router wants them: (upload, download) in kbps.
+pub(crate) async fn pass_speeds(
+    tx: &mut sqlx::PgConnection,
+    tenant_id: Uuid,
+    pass_id: Uuid,
+) -> ApiResult<Option<(i32, i32)>> {
+    Ok(sqlx::query_as(
         "SELECT sp.up_kbps, sp.down_kbps FROM isp.hotspot_passes p \
            LEFT JOIN isp.hotspot_orders o ON o.tenant_id = p.tenant_id AND o.id = p.order_id \
            LEFT JOIN isp.vouchers v ON v.tenant_id = p.tenant_id AND v.id = p.voucher_id \
@@ -285,14 +306,7 @@ pub async fn authorize(
     .bind(tenant_id)
     .bind(pass_id)
     .fetch_optional(&mut *tx)
-    .await?;
-    tx.commit().await?;
-    let mut reply = json!({ "reply:Session-Timeout": { "value": [timeout], "op": ":=" } });
-    if let Some((up, down)) = speeds {
-        reply["reply:Mikrotik-Rate-Limit"] =
-            json!({ "value": [format!("{up}k/{down}k")], "op": ":=" });
-    }
-    Ok((StatusCode::OK, Json(reply)).into_response())
+    .await?)
 }
 
 pub(crate) async fn record_failure(

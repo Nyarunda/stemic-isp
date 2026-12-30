@@ -64,7 +64,7 @@ type Trial = { enabled: boolean; minutes: number; up_kbps: number; down_kbps: nu
 const trial = reactive<Trial>({ enabled: false, minutes: 10, up_kbps: 512, down_kbps: 512, daily_cap: 200 })
 const trialBusy = ref(false)
 const trialError = ref('')
-const tabList = [{ key: 'page', label: 'Portal page' }, { key: 'trial', label: 'Free trial' }]
+const tabList = [{ key: 'page', label: 'Portal page' }, { key: 'trial', label: 'Free trial' }, { key: 'remember', label: 'Remembered devices' }]
 const { tab, setTab } = useTab(() => tabList.map((t) => t.key))
 async function loadTrial() {
   try { Object.assign(trial, await api<Trial>('GET', '/hotspot-trial')) } catch { /* shown as off */ }
@@ -82,7 +82,41 @@ async function saveTrial() {
     trialBusy.value = false
   }
 }
-onMounted(() => { void load(); if (can('tenant.manage')) void loadTrial() })
+// Remembered devices: a guest's device reconnects to a pass that still has time, without the code.
+type Remember = { enabled: boolean; days: number; remembered: number }
+const remember = reactive<Remember>({ enabled: false, days: 30, remembered: 0 })
+const rememberBusy = ref(false)
+const rememberError = ref('')
+async function loadRemember() {
+  try { Object.assign(remember, await api<Remember>('GET', '/hotspot-remember')) } catch { /* shown as off */ }
+}
+async function saveRemember() {
+  if (rememberBusy.value) return
+  rememberBusy.value = true
+  rememberError.value = ''
+  try {
+    Object.assign(remember, await api<Remember>('PUT', '/hotspot-remember', { enabled: remember.enabled, days: remember.days }))
+    notify('success', 'saved')
+  } catch (e) {
+    rememberError.value = e instanceof Error ? e.message : 'Could not save these settings'
+  } finally {
+    rememberBusy.value = false
+  }
+}
+async function forgetAll() {
+  if (rememberBusy.value || !window.confirm('Forget every remembered device? Guests will enter their pass code again.')) return
+  rememberBusy.value = true
+  rememberError.value = ''
+  try {
+    Object.assign(remember, await api<Remember>('POST', '/hotspot-remember/forget-all', {}))
+    notify('success', 'updated')
+  } catch (e) {
+    rememberError.value = e instanceof Error ? e.message : 'Could not forget the devices'
+  } finally {
+    rememberBusy.value = false
+  }
+}
+onMounted(() => { void load(); if (can('tenant.manage')) { void loadTrial(); void loadRemember() } })
 watch(() => session.me?.active_tenant?.id, () => { notice.value = ''; void load() })
 </script>
 
@@ -108,6 +142,20 @@ watch(() => session.me?.active_tenant?.id, () => { notice.value = ''; void load(
         <div class="field"><label for="t-down">Download speed (kbps, 64 to 10000)</label><input id="t-down" v-model.number="trial.down_kbps" class="input" type="number" min="64" max="10000" :disabled="!canEdit" /></div>
         <p v-if="trialError" class="error-text span-2" role="alert">{{ trialError }}</p>
         <div v-if="canEdit" class="actions"><button class="btn" type="submit" :disabled="trialBusy">{{ trialBusy ? 'Saving…' : 'Save' }}</button></div>
+      </div>
+    </form>
+    <form v-if="tab === 'remember'" class="card" @submit.prevent="saveRemember">
+      <div class="card-content form-grid">
+        <p class="cell-secondary span-2">When a guest logs in with a pass code, their device can be remembered so it reconnects to the same pass without the code, <strong>only while the pass still has time</strong>. A remembered device never gets time back. Only a coded identifier of the device is kept, never its address. Your router's login page must log in by device address for reconnects to work.</p>
+        <div class="field span-2"><label><input v-model="remember.enabled" type="checkbox" :disabled="!canEdit" /> Remember devices</label></div>
+        <div class="field"><label for="r-days">Remember for (days, 1 to 90)</label><input id="r-days" v-model.number="remember.days" class="input" type="number" min="1" max="90" :disabled="!canEdit" />
+          <p class="muted">After this many days from the last pass login, the guest enters a code again.</p></div>
+        <div class="field"><label>Remembered right now</label><p>{{ remember.remembered }}</p></div>
+        <p v-if="rememberError" class="error-text span-2" role="alert">{{ rememberError }}</p>
+        <div v-if="canEdit" class="actions">
+          <button class="btn" type="submit" :disabled="rememberBusy">{{ rememberBusy ? 'Saving…' : 'Save' }}</button>
+          <button class="btn btn-outline" type="button" :disabled="rememberBusy || !remember.remembered" @click="forgetAll">Forget all devices</button>
+        </div>
       </div>
     </form>
     <p v-if="loading && tab === 'page'" class="empty">Loading…</p>
