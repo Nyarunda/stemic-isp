@@ -36,6 +36,7 @@ pub mod report_export;
 pub mod reports;
 pub mod reversal;
 pub mod router_changes;
+pub mod router_plans;
 pub mod router_writes;
 pub mod routers;
 pub mod settlement;
