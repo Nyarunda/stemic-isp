@@ -504,3 +504,241 @@ pub async fn save_item(
         Json(row),
     ))
 }
+
+// ---------- stock and movements ----------
+
+#[derive(Serialize, sqlx::FromRow)]
+pub struct StockView {
+    pub item_id: Uuid,
+    pub name: String,
+    pub sku: String,
+    pub unit: String,
+    pub category: Option<String>,
+    pub reorder_level: i32,
+    pub active: bool,
+    pub quantity: i64,
+    /// At or below the reorder level (and the item is in use).
+    pub low: bool,
+}
+
+/// Every item with what is on hand now: the sum of its movements.
+pub async fn stock(
+    State(state): State<AppState>,
+    ctx: AuthContext,
+) -> ApiResult<Json<Vec<StockView>>> {
+    let tenant = ctx.require_tenant(Permission::InventoryRead)?;
+    let mut tx = db::begin_scoped(&state.pool, &ctx.tenant_scope(tenant)).await?;
+    let rows = sqlx::query_as::<_, StockView>(
+        "SELECT i.id AS item_id, i.name, i.sku, i.unit, c.name AS category, i.reorder_level, i.active, \
+                coalesce(m.qty, 0)::bigint AS quantity, \
+                (i.active AND coalesce(m.qty, 0) <= i.reorder_level) AS low \
+           FROM isp.inventory_items i \
+           LEFT JOIN isp.inventory_categories c ON c.tenant_id = i.tenant_id AND c.id = i.category_id \
+           LEFT JOIN (SELECT item_id, sum(delta) AS qty FROM isp.inventory_movements \
+                       WHERE tenant_id = $1 GROUP BY item_id) m ON m.item_id = i.id \
+          WHERE i.tenant_id = $1 \
+          ORDER BY i.active DESC, (i.active AND coalesce(m.qty, 0) <= i.reorder_level) DESC, lower(i.name) \
+          LIMIT $2",
+    )
+    .bind(tenant.tenant_id)
+    .bind(LIMIT)
+    .fetch_all(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(Json(rows))
+}
+
+#[derive(Serialize, sqlx::FromRow)]
+pub struct MovementView {
+    pub id: Uuid,
+    pub item_id: Uuid,
+    pub item: String,
+    pub unit: String,
+    pub kind: String,
+    pub delta: i32,
+    pub unit_cost_minor: Option<i64>,
+    pub supplier: Option<String>,
+    pub reference: String,
+    pub note: String,
+    pub by: Option<String>,
+    pub created_at: time::OffsetDateTime,
+}
+
+const MOVEMENT_SELECT: &str = "SELECT m.id, m.item_id, i.name AS item, i.unit, m.kind, m.delta, \
+    m.unit_cost_minor, s.name AS supplier, m.reference, m.note, \
+    coalesce(u.display_name, u.username, u.email) AS by, m.created_at \
+    FROM isp.inventory_movements m \
+    JOIN isp.inventory_items i ON i.tenant_id = m.tenant_id AND i.id = m.item_id \
+    LEFT JOIN isp.inventory_suppliers s ON s.tenant_id = m.tenant_id AND s.id = m.supplier_id \
+    LEFT JOIN isp.users u ON u.id = m.created_by";
+
+#[derive(Deserialize)]
+pub struct MovementQuery {
+    pub item_id: Option<Uuid>,
+}
+
+/// The newest 200 movements, for every item or one.
+pub async fn movements(
+    State(state): State<AppState>,
+    ctx: AuthContext,
+    axum::extract::Query(query): axum::extract::Query<MovementQuery>,
+) -> ApiResult<Json<Vec<MovementView>>> {
+    let tenant = ctx.require_tenant(Permission::InventoryRead)?;
+    let mut tx = db::begin_scoped(&state.pool, &ctx.tenant_scope(tenant)).await?;
+    let rows = sqlx::query_as::<_, MovementView>(&format!(
+        "{MOVEMENT_SELECT} WHERE m.tenant_id = $1 AND ($2::uuid IS NULL OR m.item_id = $2) \
+          ORDER BY m.created_at DESC, m.id LIMIT 200"
+    ))
+    .bind(tenant.tenant_id)
+    .bind(query.item_id)
+    .fetch_all(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(Json(rows))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NewMovement {
+    pub item_id: Uuid,
+    /// purchase, return (in); issue, damaged (out); count_up, count_down (corrections).
+    pub kind: String,
+    /// Always positive; the kind decides the direction.
+    pub quantity: i32,
+    /// Purchases only, in cents (KES minor units) per unit.
+    pub unit_cost_minor: Option<i64>,
+    /// Purchases only.
+    pub supplier_id: Option<Uuid>,
+    #[serde(default)]
+    pub reference: String,
+    #[serde(default)]
+    pub note: String,
+}
+
+pub async fn record_movement(
+    State(state): State<AppState>,
+    meta: ClientMeta,
+    ctx: AuthContext,
+    Json(body): Json<NewMovement>,
+) -> ApiResult<(StatusCode, Json<MovementView>)> {
+    let tenant = ctx.require_tenant(Permission::InventoryManage)?;
+    let outgoing = match body.kind.as_str() {
+        "purchase" | "return" | "count_up" => false,
+        "issue" | "damaged" | "count_down" => true,
+        _ => {
+            return Err(ApiError::BadRequest(
+                "pick what happened to the stock".into(),
+            ))
+        }
+    };
+    if !(1..=1_000_000).contains(&body.quantity) {
+        return Err(ApiError::BadRequest(
+            "the quantity must be 1 to 1,000,000".into(),
+        ));
+    }
+    let purchase = body.kind == "purchase";
+    if !purchase && (body.unit_cost_minor.is_some() || body.supplier_id.is_some()) {
+        return Err(ApiError::BadRequest(
+            "only a purchase carries a cost or a supplier".into(),
+        ));
+    }
+    if let Some(cost) = body.unit_cost_minor {
+        if !(0..=1_000_000_000).contains(&cost) {
+            return Err(ApiError::BadRequest("the cost is out of range".into()));
+        }
+    }
+    let reference = text(&body.reference, "the reference", 0, 60)?;
+    let note = text(&body.note, "the note", 0, 200)?;
+    let delta = if outgoing {
+        -body.quantity
+    } else {
+        body.quantity
+    };
+
+    let mut tx = db::begin_scoped(&state.pool, &ctx.tenant_scope(tenant)).await?;
+    auth::revalidate_tenant_mutation(
+        &mut tx,
+        &ctx,
+        tenant.tenant_id,
+        Permission::InventoryManage,
+        true,
+    )
+    .await?;
+    // Lock the item so two people cannot take the same stock at once.
+    let active: Option<bool> = sqlx::query_scalar(
+        "SELECT active FROM isp.inventory_items WHERE tenant_id = $1 AND id = $2 FOR UPDATE",
+    )
+    .bind(tenant.tenant_id)
+    .bind(body.item_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    match active {
+        None => return Err(ApiError::NotFound),
+        Some(false) => {
+            return Err(ApiError::Conflict("this item is switched off".into()));
+        }
+        Some(true) => {}
+    }
+    if let Some(supplier) = body.supplier_id {
+        let found: Option<Uuid> = sqlx::query_scalar(
+            "SELECT id FROM isp.inventory_suppliers WHERE tenant_id = $1 AND id = $2",
+        )
+        .bind(tenant.tenant_id)
+        .bind(supplier)
+        .fetch_optional(&mut *tx)
+        .await?;
+        found.ok_or_else(|| ApiError::BadRequest("pick a supplier from the list".into()))?;
+    }
+    if outgoing {
+        let on_hand: i64 = sqlx::query_scalar(
+            "SELECT coalesce(sum(delta), 0)::bigint FROM isp.inventory_movements \
+              WHERE tenant_id = $1 AND item_id = $2",
+        )
+        .bind(tenant.tenant_id)
+        .bind(body.item_id)
+        .fetch_one(&mut *tx)
+        .await?;
+        if on_hand + i64::from(delta) < 0 {
+            return Err(ApiError::Conflict(format!(
+                "only {on_hand} in stock; that would take it below zero"
+            )));
+        }
+    }
+    let id = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO isp.inventory_movements \
+            (tenant_id, id, item_id, kind, delta, unit_cost_minor, supplier_id, reference, note, created_by) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)",
+    )
+    .bind(tenant.tenant_id)
+    .bind(id)
+    .bind(body.item_id)
+    .bind(&body.kind)
+    .bind(delta)
+    .bind(body.unit_cost_minor)
+    .bind(body.supplier_id)
+    .bind(&reference)
+    .bind(&note)
+    .bind(ctx.user_id)
+    .execute(&mut *tx)
+    .await?;
+    audit::record(
+        &mut tx,
+        &AuditEvent::new("inventory.movement", Outcome::Success)
+            .tenant(tenant.tenant_id)
+            .actor(ctx.user_id)
+            .target("inventory_item", body.item_id)
+            .ip(meta.ip.as_deref())
+            .details(json!({ "kind": body.kind, "delta": delta })),
+    )
+    .await?;
+    let row = sqlx::query_as::<_, MovementView>(&format!(
+        "{MOVEMENT_SELECT} WHERE m.tenant_id = $1 AND m.id = $2"
+    ))
+    .bind(tenant.tenant_id)
+    .bind(id)
+    .fetch_one(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok((StatusCode::CREATED, Json(row)))
+}
