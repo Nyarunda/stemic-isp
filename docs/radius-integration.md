@@ -65,3 +65,13 @@ same keyed pseudonym passes use, never an address); a reconnect inside the trial
 nothing. The daily limit stops only new trials. The audit records that a trial started and the settings, never a
 device or address. Known weakness: a phone that randomises its address for each network can look like a new device, so
 the daily limit is the real cap. Setting up the login page button is a router-side step and is not done by Stemic.
+
+## Remembered devices (schema 69)
+Off by default. The owner turns it on under Hotspot portal, Remembered devices, and picks the days (default 30, 1 to
+90). After a guest logs in with a pass code (voucher or paid portal pass), their device is remembered by the same keyed
+pseudonym passes use, never the address. Later the router can send the device's own address as the user name (17
+characters, for example `AA:BB:CC:00:11:22`, and it must match the address the router reports); authorize then answers
+only while that device's pass still has time, with the time left and the plan speed. It never gives time back, never
+accepts another device or another ISP's router, and turning it off stops reconnects at once. Staff can forget every
+remembered device; the audit holds the count only. Only a pass login refreshes the memory. The router's login page must
+log in by device address (a router-side step Stemic does not do).

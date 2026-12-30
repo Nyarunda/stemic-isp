@@ -550,6 +550,14 @@ pub fn app(state: AppState) -> Router {
             put(routers::rotate_credentials),
         )
         .route(
+            "/hotspot-remember",
+            get(routes::hotspot_remember::get).put(routes::hotspot_remember::put),
+        )
+        .route(
+            "/hotspot-remember/forget-all",
+            post(routes::hotspot_remember::forget_all),
+        )
+        .route(
             "/hotspot-trial",
             get(routes::hotspot_trial::get).put(routes::hotspot_trial::put),
         )
