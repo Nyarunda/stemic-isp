@@ -8,6 +8,10 @@
 //!   isp-migrate create-platform-admin --email E --name N
 //!                                   create a platform staff account; the
 //!                                   password is read from ISP_ADMIN_PASSWORD
+//!   isp-migrate create-isp-owner --slug S --email E --name N
+//!                                   create the first owner of an existing ISP when
+//!                                   invitation email is not set up; the password is
+//!                                   read from ISP_OWNER_PASSWORD
 //!
 //! Upgrade path: a Phase 1A database (created by the old Docker init script,
 //! with `isp.schema_version` but no `_sqlx_migrations`) is adopted by
@@ -45,6 +49,7 @@ async fn main() -> AnyResult<()> {
         }
         Some("status") => print_status(&pool).await?,
         Some("create-platform-admin") => create_platform_admin(&pool, &args[1..]).await?,
+        Some("create-isp-owner") => create_isp_owner(&pool, &args[1..]).await?,
         Some(other) => return Err(format!("unknown command '{other}'").into()),
     }
     pool.close().await;
@@ -130,6 +135,71 @@ fn flag(args: &[String], name: &str) -> Option<String> {
         .position(|a| a == name)
         .and_then(|i| args.get(i + 1))
         .cloned()
+}
+
+/// The first owner of an existing ISP, for when invitation email is not set up. The password comes from the
+/// environment, never a command-line argument, and is never printed. The owner must set up two-step sign-in.
+async fn create_isp_owner(pool: &PgPool, args: &[String]) -> AnyResult<()> {
+    let slug = flag(args, "--slug").ok_or("--slug is required")?;
+    let email = normalise_email(&flag(args, "--email").ok_or("--email is required")?)
+        .map_err(|e| e.to_string())?;
+    let name = validate_display_name(&flag(args, "--name").ok_or("--name is required")?)
+        .map_err(|e| e.to_string())?;
+    let password = std::env::var("ISP_OWNER_PASSWORD")
+        .map_err(|_| "set ISP_OWNER_PASSWORD (not a command-line argument)")?;
+    validate_new_password(&password).map_err(|e| e.to_string())?;
+    let hash = tokio::task::spawn_blocking(move || hash_blocking(&password))
+        .await?
+        .map_err(|e| e.to_string())?;
+
+    let id = Uuid::new_v4();
+    let mut tx = pool.begin().await?;
+    let tenant: Option<(Uuid,)> =
+        sqlx::query_as("SELECT id FROM isp.tenants WHERE slug = $1 AND status = 'active'")
+            .bind(&slug)
+            .fetch_optional(&mut *tx)
+            .await?;
+    let (tenant_id,) = tenant.ok_or("no active ISP has that --slug")?;
+    // Memberships are row-protected: the tenant is set for this transaction only.
+    sqlx::query("SELECT set_config('app.tenant_id', $1, true)")
+        .bind(tenant_id.to_string())
+        .execute(&mut *tx)
+        .await?;
+    let inserted = sqlx::query(
+        "INSERT INTO isp.users (id, email, display_name, password_hash) VALUES ($1, $2, $3, $4) \
+         ON CONFLICT (email) DO NOTHING",
+    )
+    .bind(id)
+    .bind(&email)
+    .bind(&name)
+    .bind(&hash)
+    .execute(&mut *tx)
+    .await?
+    .rows_affected();
+    if inserted == 0 {
+        return Err(format!("an account for {email} already exists").into());
+    }
+    sqlx::query(
+        "INSERT INTO isp.memberships (tenant_id, user_id, role_key) VALUES ($1, $2, 'owner')",
+    )
+    .bind(tenant_id)
+    .bind(id)
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query(
+        "INSERT INTO isp.audit_log (tenant_id, actor_user_id, acting_as_platform, action, outcome, target_type, target_id, details) \
+         VALUES ($1, NULL, true, 'tenant.owner_create', 'success', 'user', $2, jsonb_build_object('email', $3::text, 'via', 'isp-migrate'))",
+    )
+    .bind(tenant_id)
+    .bind(id.to_string())
+    .bind(&email)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    println!(
+        "created owner {email} ({id}) for {slug}; they must set up two-step sign-in at first login"
+    );
+    Ok(())
 }
 
 async fn create_platform_admin(pool: &PgPool, args: &[String]) -> AnyResult<()> {
