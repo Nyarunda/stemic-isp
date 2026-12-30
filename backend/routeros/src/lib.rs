@@ -20,6 +20,8 @@
 //! * [`capabilities`]: what a router is and can do (model, version, Wi-Fi
 //!   stack, packages), discovered with read-only commands and cached.
 //!
+//! * [`write`]: the only router changes Stemic may ask for, as typed values. Nothing in this crate sends them yet.
+//!
 //! No unsafe code, no C dependencies. Live routers are reached only through
 //! [`client`]; tests use an in-process mock router.
 
@@ -37,6 +39,7 @@ pub mod response;
 pub mod rest;
 pub mod tls;
 pub mod transport;
+pub mod write;
 
 pub use authentication::Password;
 pub use capabilities::{Capabilities, Version, WifiStack};
@@ -49,3 +52,4 @@ pub use reachability::{probe, Depth, Failure, Outcome, Report, Stage};
 pub use response::{Reply, ReplyKind, Row};
 pub use rest::{Gateway, Method, Protocol, RestClient, RestConfig, Selection};
 pub use tls::TlsTrust;
+pub use write::{AddressedWrite, ObjectId, Rate, Ssid, Target, WriteCommand, WriteError};
