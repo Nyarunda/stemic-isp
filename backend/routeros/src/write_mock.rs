@@ -43,6 +43,7 @@ pub struct MockRouter {
     wifi: BTreeMap<String, String>,
     faults: VecDeque<Option<Fault>>,
     reads_fail: bool,
+    names: BTreeMap<String, String>,
     log: Vec<LogEntry>,
 }
 
@@ -56,6 +57,7 @@ impl MockRouter {
             wifi: BTreeMap::new(),
             faults: VecDeque::new(),
             reads_fail: false,
+            names: BTreeMap::new(),
             log: Vec::new(),
         }
     }
@@ -76,6 +78,10 @@ impl MockRouter {
         self.wifi.insert(id.into(), ssid.into());
     }
 
+    /// Give an object a router-side name: the user of a session, or the name of a user, queue or Wi-Fi interface.
+    pub fn name(&mut self, id: &str, name: &str) {
+        self.names.insert(id.into(), name.into());
+    }
     pub fn session_exists(&self, id: &str) -> bool {
         self.sessions.contains(id)
     }
@@ -177,6 +183,26 @@ impl MockRouter {
 }
 
 impl crate::executor::RouterLink for MockRouter {
+    fn resolve(
+        &mut self,
+        what: &crate::executor::Lookup,
+    ) -> Result<Vec<crate::write::ObjectId>, crate::executor::LinkError> {
+        use crate::executor::Lookup;
+        if self.reads_fail {
+            return Err(crate::executor::LinkError);
+        }
+        let (ids, name): (Vec<&String>, &str) = match what {
+            Lookup::HotspotUser(n) => (self.users.keys().collect(), n.as_str()),
+            Lookup::SessionsOf(n) => (self.sessions.iter().collect(), n.as_str()),
+            Lookup::Queue(n) => (self.queues.keys().collect(), n.as_str()),
+            Lookup::WifiInterface(n) => (self.wifi.keys().collect(), n.as_str()),
+        };
+        Ok(ids
+            .into_iter()
+            .filter(|id| self.names.get(*id).map(String::as_str) == Some(name))
+            .filter_map(|id| crate::write::ObjectId::parse(id).ok())
+            .collect())
+    }
     fn target(&self) -> Target {
         self.target
     }

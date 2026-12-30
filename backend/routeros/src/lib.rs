@@ -23,6 +23,7 @@
 //! * [`write`]: the only router changes Stemic may ask for, as typed values. Nothing in this crate sends them yet.
 //!
 //! * [`executor`]: applies a plan of typed changes safely (dry run by default, gates, read-back, stop on doubt).
+//! * [`features`]: disconnect, suspend or resume a customer, change a plan's speed, rename Wi-Fi, built on the executor.
 //! * [`write_mock`]: an in-memory router for testing writes, with injected failures. Test use only.
 //!
 //! No unsafe code, no C dependencies. Live routers are reached only through
@@ -36,6 +37,7 @@ pub mod command;
 pub mod connection;
 pub mod error;
 pub mod executor;
+pub mod features;
 pub mod lifecycle;
 pub mod reachability;
 pub mod readonly;
@@ -57,4 +59,4 @@ pub use reachability::{probe, Depth, Failure, Outcome, Report, Stage};
 pub use response::{Reply, ReplyKind, Row};
 pub use rest::{Gateway, Method, Protocol, RestClient, RestConfig, Selection};
 pub use tls::TlsTrust;
-pub use write::{AddressedWrite, ObjectId, Rate, Ssid, Target, WriteCommand, WriteError};
+pub use write::{AddressedWrite, Name, ObjectId, Rate, Ssid, Target, WriteCommand, WriteError};
