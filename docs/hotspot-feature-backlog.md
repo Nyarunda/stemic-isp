@@ -84,3 +84,9 @@ comes before any real router is touched). Where each item stands now; see `docs/
 | 12 | Repair hotspot | Not started; keeps the preview-first rule above. |
 | new | Sync address pool to hotspot user profiles | Built on the mock: reads the hotspot server's pool and points every profile at it, skipping those already right. |
 | new | Change hotspot IP | Not started; preview-first like repair. |
+
+## New-hotspot setup script (built, text only)
+`POST /api/routers/{id}/hotspot-setup-script` (RoutersRead) and the "New hotspot: show a script" option in the Hotspot dialog
+build a RouterOS script from the same typed pieces the repair feature uses. Text only: no router is contacted, nothing is
+stored, no secret is included, names are validated so no line can be injected. The ISP backs up, reads and pastes it by hand.
+Uploading login.html or running the script from Stemic stays blocked until the lab review.

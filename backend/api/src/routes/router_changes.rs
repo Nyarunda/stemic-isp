@@ -478,3 +478,30 @@ pub async fn cancel(
     tx.commit().await?;
     Ok(Json(row))
 }
+
+/// A setup script for a brand-new hotspot, as text to read and paste by hand. Builds text only: no router is
+/// contacted, nothing is stored, no secret is included, and nothing is audited because nothing changes.
+pub async fn setup_script(
+    State(state): State<AppState>,
+    ctx: AuthContext,
+    Path(id): Path<Uuid>,
+    Json(request): Json<WantedRequest>,
+) -> ApiResult<Json<Value>> {
+    let tenant = ctx.require_tenant(Permission::RoutersRead)?;
+    let wanted = wanted_from(&request)?;
+    let mut tx = db::begin_scoped(&state.pool, &ctx.tenant_scope(tenant)).await?;
+    let found: Option<(Uuid,)> = sqlx::query_as(
+        "SELECT id FROM isp.routers WHERE tenant_id = $1 AND id = $2 AND retired_at IS NULL",
+    )
+    .bind(tenant.tenant_id)
+    .bind(id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    if found.is_none() {
+        return Err(ApiError::NotFound);
+    }
+    let text = isp_routeros::setup_script::hotspot_script(&wanted)
+        .map_err(|_| bad("a name is not valid"))?;
+    Ok(Json(json!({ "preview_only": true, "text": text })))
+}
