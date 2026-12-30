@@ -16,6 +16,24 @@ type Item = {
 type Stock = { item_id: string; name: string; sku: string; unit: string; category: string | null; reorder_level: number; active: boolean; quantity: number; low: boolean }
 type Movement = { id: string; item_id: string; item: string; unit: string; kind: string; delta: number; unit_cost_minor: number | null; supplier: string | null; reference: string; note: string; by: string | null; created_at: string }
 const kindLabel: Record<string, string> = { purchase: 'Bought', return: 'Returned', issue: 'Used', damaged: 'Damaged', count_up: 'Count correction (more)', count_down: 'Count correction (less)' }
+type ReportLine = { item_id: string; name: string; unit: string; category: string | null; opening: number; bought: number; returned: number; used: number; damaged: number; corrections: number; closing: number; spent_minor: number; last_cost_minor: number | null; value_minor: number | null }
+type Report = { from: string; to: string; lines: ReportLine[]; spent_minor: number; value_minor: number; unpriced: number }
+const report = ref<Report | null>(null)
+const range = reactive({ from: '', to: '' })
+const reportError = ref('')
+async function loadReport() {
+  reportError.value = ''
+  try {
+    const q = new URLSearchParams()
+    if (range.from) q.set('from', range.from)
+    if (range.to) q.set('to', range.to)
+    report.value = await api<Report>('GET', `/inventory/report${q.size ? `?${q}` : ''}`)
+    range.from = report.value.from
+    range.to = report.value.to
+  } catch (e) {
+    reportError.value = e instanceof ApiError ? e.message : 'Could not load the report'
+  }
+}
 const stock = ref<Stock[]>([])
 const log = ref<Movement[]>([])
 const move = reactive({ item_id: '', kind: 'purchase', quantity: 1, unit_cost: '', supplier_id: '', reference: '', note: '' })
@@ -28,7 +46,7 @@ const loading = ref(true)
 const busy = ref(false)
 const error = ref('')
 const canManage = computed(() => can('inventory.manage'))
-const tab = ref<'stock' | 'log' | 'items' | 'categories' | 'suppliers'>('stock')
+const tab = ref<'stock' | 'log' | 'report' | 'items' | 'categories' | 'suppliers'>('stock')
 const dialog = ref<'' | 'item' | 'category' | 'supplier' | 'move'>('')
 const editing = ref<string | null>(null)
 
@@ -120,6 +138,7 @@ async function save() {
   }
 }
 onMounted(load)
+const moneyOpt = (minor: number | null) => (minor === null ? '—' : money(minor))
 </script>
 
 <template>
@@ -130,17 +149,47 @@ onMounted(load)
         <p class="muted">What you keep in stock, where it comes from and how it is grouped. Items are switched off, never deleted, so history keeps its names.</p>
       </div>
       <button v-if="canManage && (tab === 'stock' || tab === 'log')" class="btn" type="button" @click="openMove()">Record stock</button>
-      <button v-else-if="canManage" class="btn" type="button" @click="open(tab === 'items' ? 'item' : tab === 'categories' ? 'category' : 'supplier')">
+      <button v-else-if="canManage && tab !== 'report'" class="btn" type="button" @click="open(tab === 'items' ? 'item' : tab === 'categories' ? 'category' : 'supplier')">
         {{ tab === 'items' ? 'Add item' : tab === 'categories' ? 'Add category' : 'Add supplier' }}
       </button>
     </div>
     <div class="tabs" role="tablist">
-      <button v-for="t in (['stock', 'log', 'items', 'categories', 'suppliers'] as const)" :key="t" class="tab" :class="{ active: tab === t }" role="tab" :aria-selected="tab === t" type="button" @click="tab = t">
-        {{ t === 'stock' ? (lowCount ? `Stock (${lowCount} low)` : 'Stock') : t === 'log' ? 'Movements' : t === 'items' ? 'Items' : t === 'categories' ? 'Categories' : 'Suppliers' }}
+      <button v-for="t in (['stock', 'log', 'report', 'items', 'categories', 'suppliers'] as const)" :key="t" class="tab" :class="{ active: tab === t }" role="tab" :aria-selected="tab === t" type="button" @click="tab = t; if (t === 'report' && !report) void loadReport()">
+        {{ t === 'stock' ? (lowCount ? `Stock (${lowCount} low)` : 'Stock') : t === 'log' ? 'Movements' : t === 'report' ? 'Report' : t === 'items' ? 'Items' : t === 'categories' ? 'Categories' : 'Suppliers' }}
       </button>
     </div>
 
-    <div class="card card-flush">
+    <div v-if="tab === 'report'" class="card card-flush">
+      <form class="report-bar" aria-label="Report dates" @submit.prevent="loadReport">
+        <label>From <input v-model="range.from" class="input" type="date" /></label>
+        <label>To <input v-model="range.to" class="input" type="date" /></label>
+        <button class="btn" type="submit">Show</button>
+      </form>
+      <p v-if="reportError" class="error-text pad" role="alert">{{ reportError }}</p>
+      <template v-if="report">
+        <div class="totals">
+          <div><span class="muted">Spent on purchases</span><strong>{{ money(report.spent_minor) }}</strong></div>
+          <div><span class="muted">Stock value at the end</span><strong>{{ money(report.value_minor) }}</strong></div>
+          <div v-if="report.unpriced"><span class="muted">Items with no cost</span><strong>{{ report.unpriced }}</strong></div>
+        </div>
+        <p v-if="report.unpriced" class="hint pad">Value uses each item's newest purchase cost. Items with stock but no recorded cost are left out of it.</p>
+        <div class="table-wrap">
+          <table v-if="report.lines.length">
+            <thead><tr><th>Item</th><th>Start</th><th>Bought</th><th>Returned</th><th>Used</th><th>Damaged</th><th>Corrections</th><th>End</th><th>Spent</th><th>Cost each</th><th>Value</th></tr></thead>
+            <tbody>
+              <tr v-for="r in report.lines" :key="r.item_id">
+                <td>{{ r.name }}</td><td>{{ r.opening }}</td><td>{{ r.bought }}</td><td>{{ r.returned }}</td><td>{{ r.used }}</td><td>{{ r.damaged }}</td>
+                <td>{{ r.corrections > 0 ? '+' : '' }}{{ r.corrections }}</td><td><strong>{{ r.closing }}</strong> {{ r.unit }}</td>
+                <td>{{ r.spent_minor ? money(r.spent_minor) : '—' }}</td><td>{{ moneyOpt(r.last_cost_minor) }}</td><td>{{ moneyOpt(r.value_minor) }}</td>
+              </tr>
+            </tbody>
+          </table>
+          <p v-else class="empty">No stock records in this period.</p>
+        </div>
+      </template>
+    </div>
+
+    <div v-if="tab !== 'report'" class="card card-flush">
       <div class="table-wrap">
         <table v-if="tab === 'stock' && stock.length">
           <thead><tr><th>Item</th><th>Category</th><th>On hand</th><th>Reorder at</th><th>Status</th><th v-if="canManage"></th></tr></thead>
@@ -266,6 +315,11 @@ onMounted(load)
 .tab:hover { color: var(--foreground); }
 .tab.active { color: var(--foreground); border-bottom-color: var(--foreground); }
 .tab:focus-visible { outline: 2px solid var(--ring); outline-offset: -2px; border-radius: var(--radius-sm); }
+.report-bar { display: flex; flex-wrap: wrap; align-items: end; gap: 12px; padding: 12px 16px; }
+.report-bar label { display: grid; gap: 4px; font-size: 13px; }
+.totals { display: flex; flex-wrap: wrap; gap: 24px; padding: 4px 16px 12px; }
+.totals div { display: grid; gap: 2px; }
+.pad { padding: 0 16px 8px; }
 .in { color: var(--success, #15803d); }
 .out { color: var(--destructive, #b91c1c); }
 .off { opacity: .6; }

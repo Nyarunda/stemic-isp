@@ -226,6 +226,7 @@ pub fn app(state: AppState) -> Router {
             axum::routing::put(routes::inventory::save_item),
         )
         .route("/inventory/stock", get(routes::inventory::stock))
+        .route("/inventory/report", get(routes::inventory::report))
         .route(
             "/inventory/movements",
             get(routes::inventory::movements).post(routes::inventory::record_movement),
