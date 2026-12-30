@@ -1,0 +1,96 @@
+# Production-style setup: database, API and web server (with HTTPS) on one machine.
+# Run from this folder:  docker compose up -d --build   (after .env exists: see README.md)
+# Only ports 80 and 443 are published. The database and the API are not reachable from outside.
+name: stemic
+
+services:
+  db:
+    image: postgres:17
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: isp
+      POSTGRES_USER: isp_owner
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?run ./make-env.sh first}
+      MIGRATOR_DB_PASSWORD: ${MIGRATOR_DB_PASSWORD:?run ./make-env.sh first}
+      APP_DB_PASSWORD: ${APP_DB_PASSWORD:?run ./make-env.sh first}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ../../infrastructure/postgres/init.sh:/docker-entrypoint-initdb.d/00-init.sh:ro
+      - ../../infrastructure/postgres/bootstrap.sql:/platform-bootstrap/bootstrap.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U isp_owner -d isp"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+    networks: [internal]
+
+  # Applies database migrations, then exits. Runs before the API starts.
+  migrate:
+    build:
+      context: ../..
+      dockerfile: deploy/docker/Dockerfile.api
+    image: stemic-api
+    command: ["isp-migrate"]
+    environment:
+      MIGRATION_DATABASE_URL: postgres://isp_migrator:${MIGRATOR_DB_PASSWORD}@db:5432/isp
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: "no"
+    networks: [internal]
+
+  api:
+    image: stemic-api
+    restart: unless-stopped
+    environment:
+      DATABASE_URL: postgres://isp_app:${APP_DB_PASSWORD}@db:5432/isp
+      API_BIND: 0.0.0.0:8787
+      APP_ORIGIN: https://admin.${BASE_DOMAIN:?run ./make-env.sh first}
+      ADMIN_HOST: admin.${BASE_DOMAIN}
+      SUPPORT_HOST: support.${BASE_DOMAIN}
+      ISP_BASE_DOMAINS: ${BASE_DOMAIN}
+      COOKIE_SECURE: "true"
+      # Only the web server in front of the API is believed about client addresses.
+      TRUSTED_PROXIES: 172.28.0.0/24
+      ISP_MASTER_KEYS: ${ISP_MASTER_KEYS:?run ./make-env.sh first}
+      ISP_ACTIVE_MASTER_KEY: "1"
+      RADIUS_AUTH_TOKEN: ${RADIUS_AUTH_TOKEN:?run ./make-env.sh first}
+      # No mail program in the container: invitation links are shown to you to hand over yourself.
+      INVITATION_MANUAL_DELIVERY: "true"
+      # Safe defaults. Nothing here switches on live M-Pesa or any router change.
+      PORTAL_MOCK_PAYMENTS: "false"
+      RUST_LOG: info
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    networks: [internal]
+
+  web:
+    build:
+      context: ../..
+      dockerfile: deploy/docker/Dockerfile.web
+    image: stemic-web
+    restart: unless-stopped
+    environment:
+      BASE_DOMAIN: ${BASE_DOMAIN}
+      ACME_EMAIL: ${ACME_EMAIL:?run ./make-env.sh first}
+      CLOUDFLARE_API_TOKEN: ${CLOUDFLARE_API_TOKEN:?put your Cloudflare DNS token in .env}
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on: [api]
+    networks: [internal]
+
+networks:
+  internal:
+    ipam:
+      config:
+        - subnet: 172.28.0.0/24
+
+volumes:
+  pgdata:
+  caddy_data:
+  caddy_config:

@@ -1,0 +1,33 @@
+{
+	email {$ACME_EMAIL}
+}
+
+# One wildcard block: admin., support. and every ISP name (oxywifi., ...) under your domain.
+# The API decides which kind of address a request came to; Caddy only serves and forwards.
+*.{$BASE_DOMAIN} {
+	tls {
+		dns cloudflare {env.CLOUDFLARE_API_TOKEN}
+	}
+
+	header {
+		X-Content-Type-Options nosniff
+		X-Frame-Options DENY
+		Referrer-Policy same-origin
+		Strict-Transport-Security "max-age=31536000"
+		Content-Security-Policy "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
+	}
+
+	handle /api/* {
+		request_body {
+			max_size 1MB
+		}
+		# Host is passed unchanged; X-Forwarded-For carries the real client address.
+		reverse_proxy api:8787
+	}
+
+	handle {
+		root * /srv
+		try_files {path} /index.html
+		file_server
+	}
+}
