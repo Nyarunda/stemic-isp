@@ -26,6 +26,7 @@ pub enum Permission {
     RoutersRead,
     RoutersManage,
     RoutersCredentials,
+    RoutersWrites,
     CustomersRead,
     CustomersManage,
     PlansRead,
@@ -50,7 +51,7 @@ pub enum Permission {
 }
 
 impl Permission {
-    pub const ALL: [Permission; 35] = [
+    pub const ALL: [Permission; 36] = [
         Permission::TenantRead,
         Permission::TenantManage,
         Permission::UsersRead,
@@ -65,6 +66,7 @@ impl Permission {
         Permission::RoutersRead,
         Permission::RoutersManage,
         Permission::RoutersCredentials,
+        Permission::RoutersWrites,
         Permission::CustomersRead,
         Permission::CustomersManage,
         Permission::PlansRead,
@@ -104,6 +106,7 @@ impl Permission {
             Permission::RoutersRead => "routers.read",
             Permission::RoutersManage => "routers.manage",
             Permission::RoutersCredentials => "routers.credentials",
+            Permission::RoutersWrites => "routers.writes",
             Permission::CustomersRead => "customers.read",
             Permission::CustomersManage => "customers.manage",
             Permission::PlansRead => "plans.read",

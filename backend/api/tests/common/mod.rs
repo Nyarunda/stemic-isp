@@ -111,6 +111,7 @@ async fn setup_full(
         sms,
         sms_platform,
         portal_mock_payments: true,
+        router_writes_enabled: false,
         radius_token_sha256: Some(<[u8; 32]>::from(Sha256::digest(RADIUS_TOKEN.as_bytes()))),
         hosts: Default::default(),
     };

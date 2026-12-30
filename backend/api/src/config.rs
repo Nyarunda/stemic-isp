@@ -36,6 +36,9 @@ pub struct Config {
     pub sms_platform: Option<crate::sms::ProviderCredentials>,
     /// Hotspot portal mock payment, for development only: `PORTAL_MOCK_PAYMENTS=true`.
     pub portal_mock_payments: bool,
+    /// Server-wide switch for writing changes to routers: `ROUTER_WRITES_ENABLED=true`. Off unless exactly `true`.
+    /// Nothing writes to a router yet; every future write path must check this and the router's own switch.
+    pub router_writes_enabled: bool,
     /// SHA-256 of the token FreeRADIUS must present. Unset: no RADIUS authorization endpoint.
     pub radius_token_sha256: Option<[u8; 32]>,
     /// Separate addresses for platform admin, platform support and each ISP. Off unless set.
@@ -126,6 +129,9 @@ impl Config {
         let portal_mock_payments =
             parse_mock_flag(env::var("PORTAL_MOCK_PAYMENTS").ok().as_deref())
                 .ok_or(ConfigError::Invalid("PORTAL_MOCK_PAYMENTS"))?;
+        let router_writes_enabled =
+            parse_mock_flag(env::var("ROUTER_WRITES_ENABLED").ok().as_deref())
+                .ok_or(ConfigError::Invalid("ROUTER_WRITES_ENABLED"))?;
         if !mock_payments_allowed(portal_mock_payments, cookie_secure, loopback_bind) {
             return Err(ConfigError::Invalid("PORTAL_MOCK_PAYMENTS"));
         }
@@ -167,6 +173,7 @@ impl Config {
             sms_platform: crate::sms::ProviderCredentials::from_env()
                 .map_err(ConfigError::Invalid)?,
             portal_mock_payments,
+            router_writes_enabled,
             radius_token_sha256,
             hosts: crate::host::HostPlan::from_env().map_err(ConfigError::Invalid)?,
             session_idle: Duration::minutes(optional_number("SESSION_IDLE_MINUTES", 30_i64)?),

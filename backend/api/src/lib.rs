@@ -551,6 +551,10 @@ pub fn app(state: AppState) -> Router {
         )
         .route("/routers/{id}/retire", post(routers::retire))
         .route(
+            "/routers/{id}/writes",
+            get(routes::router_writes::get).put(routes::router_writes::set),
+        )
+        .route(
             "/routers/{id}/wireguard",
             get(wireguard::current).post(wireguard::replace),
         )

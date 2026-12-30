@@ -4,6 +4,7 @@ import AppDialog from '../components/AppDialog.vue'
 import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { api, formatTime, type RouterHealth, type RouterHealthStatus, type RouterInventory } from '../api'
 import { can, session } from '../session'
+import { notify } from '../ui'
 
 const rows = ref<RouterInventory[]>([])
 const find = ref('')
@@ -165,6 +166,33 @@ async function retire(row: RouterInventory) {
     busy.value = false
   }
 }
+// The router write switch. Nothing writes to a router yet; this is the gate every future write must pass.
+type WriteState = { router_enabled: boolean; server_enabled: boolean; allowed: boolean }
+const canWrites = computed(() => can('routers.writes'))
+const writes = ref<{ row: RouterInventory; state: WriteState } | null>(null)
+async function openWrites(row: RouterInventory) {
+  if (busy.value) return
+  busy.value = true
+  try {
+    writes.value = { row, state: await api<WriteState>('GET', '/routers/' + row.id + '/writes') }
+  } catch {
+    notify('error', 'failed')
+  } finally {
+    busy.value = false
+  }
+}
+async function setWrites(enabled: boolean) {
+  if (busy.value || !writes.value) return
+  busy.value = true
+  try {
+    writes.value.state = await api<WriteState>('PUT', '/routers/' + writes.value.row.id + '/writes', { enabled })
+    notify('success', 'updated')
+  } catch {
+    notify('error', 'failed')
+  } finally {
+    busy.value = false
+  }
+}
 onMounted(() => load())
 watch(() => session.me?.active_tenant?.id, () => { clearForm(); notice.value = ''; void load() })
 onUnmounted(() => { generation++; clearForm() })
@@ -205,6 +233,21 @@ onUnmounted(() => { generation++; clearForm() })
     </form>
     </AppDialog>
 
+    <AppDialog v-if="writes" :title="'Router writes: ' + writes.row.name" :busy="busy" @close="writes = null">
+      <div class="stack">
+        <p>Stemic does not write changes to routers yet. This switch decides whether it may, once that exists. It is off unless you turn it on, and nothing happens unless the server-wide switch is also on.</p>
+        <p>This router: <span class="badge" :class="writes.state.router_enabled ? 'badge-warning' : 'badge-outline'">{{ writes.state.router_enabled ? 'On' : 'Off' }}</span>
+          Server-wide: <span class="badge" :class="writes.state.server_enabled ? 'badge-warning' : 'badge-outline'">{{ writes.state.server_enabled ? 'On' : 'Off' }}</span>
+          Writes allowed: <span class="badge" :class="writes.state.allowed ? 'badge-warning' : 'badge-success'">{{ writes.state.allowed ? 'Yes' : 'No' }}</span></p>
+        <p class="hint">Needs an owner who has signed in with a code (MFA).</p>
+        <div class="dialog-actions">
+          <button class="btn btn-outline" type="button" :disabled="busy" @click="writes = null">Close</button>
+          <button v-if="writes.state.router_enabled" class="btn" type="button" :disabled="busy" @click="setWrites(false)">Turn off for this router</button>
+          <button v-else class="btn" type="button" :disabled="busy" @click="setWrites(true)">Turn on for this router</button>
+        </div>
+      </div>
+    </AppDialog>
+
     <div class="card card-flush">
       <div class="card-header">
         <h2>Registered routers</h2>
@@ -230,6 +273,7 @@ onUnmounted(() => { generation++; clearForm() })
                 <div v-if="!row.retired_at" class="actions">
                   <button class="btn btn-outline btn-sm" type="button" :disabled="busy" @click="openForm('edit', row)">Edit</button>
                   <button v-if="canCredentials" class="btn btn-outline btn-sm" type="button" :disabled="busy" @click="openForm('credentials', row)">Credentials</button>
+                  <button v-if="canWrites" class="btn btn-outline btn-sm" type="button" :disabled="busy" @click="openWrites(row)">Writes</button>
                   <button class="btn btn-outline btn-sm" type="button" :disabled="busy" @click="retire(row)">Retire</button>
                 </div>
               </td>
