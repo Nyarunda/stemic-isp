@@ -137,7 +137,10 @@ impl PortalSettings {
 const SETTINGS_FIELDS: &str = "display_name, theme, accent_color, care_phone, notice, enabled, \
      advert_image_url, advert_link_url, advert_alt, pause_when_offline, devices_per_pass";
 
-async fn load_settings(conn: &mut PgConnection, tenant_id: Uuid) -> ApiResult<PortalSettings> {
+pub(crate) async fn load_settings(
+    conn: &mut PgConnection,
+    tenant_id: Uuid,
+) -> ApiResult<PortalSettings> {
     let row = sqlx::query_as::<_, PortalSettings>(&format!(
         "SELECT {SETTINGS_FIELDS} FROM isp.portal_settings WHERE tenant_id = $1"
     ))

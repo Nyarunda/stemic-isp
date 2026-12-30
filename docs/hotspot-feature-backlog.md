@@ -77,7 +77,7 @@ comes before any real router is touched). Where each item stands now; see `docs/
 | 1 | Anti-hotspotting | Typed change and feature built on the mock (one tagged TTL rule, added or removed; never touches rules Stemic did not add). |
 | 2 | Trial or free session | Not a router write in Stemic's design: hotspot login goes through RADIUS, so a trial is a short pass that the authorize answer grants once per device. Needs abuse limits and a device rule. Next. |
 | 3 | Remembered devices | Also RADIUS-side (MAC login in authorize, router set to log in by MAC). Needs the device-identifier privacy design first. Next after trials. |
-| 4 | Captive portal branding on the router login page | Router write; not started. |
+| 4 | Captive portal branding on the router login page | Page builder, preview and download built (see `router-login-page-design.md`); the ISP uploads it by hand. Writing it to the router is not built (needs the lab review). |
 | 6 | Duplicate plans to another router | Needs the plan-to-router link (exists) plus typed profile and queue creation; not started. |
 | 10 | Health tools | Read-only health exists; screen to follow in step 6. |
 | 11 | Edit SSID | Rename and hide/show built on the mock. Password change deliberately not built until secrets handling for router Wi-Fi is designed. |

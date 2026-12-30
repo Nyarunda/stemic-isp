@@ -9,6 +9,7 @@ pub mod direct_members;
 pub mod expenses;
 pub mod health;
 pub mod hosts;
+pub mod hotspot_login_page;
 pub mod hotspot_remember;
 pub mod hotspot_trial;
 pub mod inventory;
