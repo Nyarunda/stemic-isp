@@ -503,6 +503,8 @@ pub fn app(state: AppState) -> Router {
             get(reports::hotspot_by_plan),
         )
         .route("/reports/billing/vouchers", get(reports::voucher_report))
+        .route("/data-integrity", get(routes::data_integrity::report))
+        .route("/remote-access", get(routes::remote_access::list))
         .route("/reports/renewals", get(routes::renewals::list))
         .route("/reports/mpesa", get(routes::report_export::mpesa_report))
         .route("/reports/export/{kind}", get(routes::report_export::export))

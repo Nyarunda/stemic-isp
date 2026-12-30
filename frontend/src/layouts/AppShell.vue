@@ -75,6 +75,7 @@ const groups = computed<{ label: string; items: NavItem[] }[]>(() => [
     label: 'Business',
     items: [
       { to: '/readiness', label: 'Go-live checklist', show: can('tenant.manage') },
+      { to: '/data-checks', label: 'Data checks', show: can('tenant.manage') },
       { to: '/customers', label: 'Customers', show: can('customers.read') },
       { to: '/customers?status=no_pass', label: 'No active pass', show: can('customers.read') },
       { to: '/tickets', label: 'Support tickets', show: can('tickets.read') },
@@ -97,6 +98,7 @@ const groups = computed<{ label: string; items: NavItem[] }[]>(() => [
     label: 'Network',
     items: [
       { to: '/routers', label: 'Router inventory', show: can('routers.read') },
+      { to: '/remote-access', label: 'Remote access', show: can('routers.read') },
       { to: '/online', label: 'Online now', show: can('customers.read') },
       { to: '/network/incidents', label: 'Network incidents', show: can('routers.read') },
     ],
