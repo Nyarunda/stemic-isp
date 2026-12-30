@@ -1,0 +1,212 @@
+//! A RouterOS setup script for a brand-new hotspot, as text for the ISP to read and paste themselves. It is built
+//! from the same typed pieces the repair feature uses, so the two cannot drift apart. This only builds text: it
+//! connects to nothing and runs nothing, and it never contains a password or secret.
+//! Attribute names come from the RouterOS documentation and are checked on a spare router before anyone relies on them.
+
+use crate::hotspot_ops::{HotspotOp, Spec};
+use crate::hotspot_plan::Wanted;
+use crate::write::Name;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum ScriptError {
+    #[error("a name is not valid")]
+    BadName,
+}
+
+fn name(value: &str) -> Result<Name, ScriptError> {
+    Name::parse(value).map_err(|_| ScriptError::BadName)
+}
+
+/// `/ip/pool/add` becomes `/ip pool add`.
+fn command_path(path: &str) -> String {
+    let words: Vec<&str> = path.split('/').filter(|w| !w.is_empty()).collect();
+    format!("/{}", words.join(" "))
+}
+
+/// Values are already validated (names, addresses, the fixed tags), but they are quoted when they hold anything else
+/// than letters, digits and `. _ - : / ,`, so no value can ever end a line or a string.
+fn value(v: &str) -> String {
+    if !v.is_empty()
+        && v.chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | ':' | '/' | ','))
+    {
+        return v.to_string();
+    }
+    let clean: String = v
+        .chars()
+        .filter(|c| !c.is_control() && !matches!(c, '"' | '\\' | '$'))
+        .collect();
+    format!("\"{clean}\"")
+}
+
+fn line(spec: &Spec) -> String {
+    let mut out = command_path(spec.path);
+    for (k, v) in &spec.attrs {
+        out.push(' ');
+        out.push_str(k);
+        out.push('=');
+        out.push_str(&value(v));
+    }
+    out
+}
+
+/// The script for a new hotspot on `wanted.interface`.
+pub fn hotspot_script(wanted: &Wanted) -> Result<String, ScriptError> {
+    let interface = name(&wanted.interface)?;
+    let server = name(&wanted.server)?;
+    let profile = name(&wanted.profile)?;
+    let pool = name(&wanted.pool)?;
+    let dhcp = name(&format!("{}-dhcp", wanted.server))?;
+    let ops = [
+        HotspotOp::AddPool {
+            name: pool.clone(),
+            first: wanted.pool_first,
+            last: wanted.pool_last,
+        },
+        HotspotOp::AddProfile {
+            name: profile.clone(),
+            pool: pool.clone(),
+        },
+        HotspotOp::AddAddress {
+            interface: interface.clone(),
+            network: wanted.network,
+            gateway: wanted.gateway,
+        },
+        HotspotOp::AddDhcpNetwork {
+            network: wanted.network,
+            gateway: wanted.gateway,
+        },
+        HotspotOp::AddDhcpServer {
+            name: dhcp,
+            interface: interface.clone(),
+            pool: pool.clone(),
+        },
+        HotspotOp::AddHotspotServer {
+            name: server,
+            interface,
+            profile: profile.clone(),
+            pool,
+        },
+        HotspotOp::AddNat {
+            network: wanted.network,
+        },
+    ];
+    let lines: Vec<String> = ops.iter().map(|op| line(&op.spec())).collect();
+    let mut s = String::new();
+    s.push_str(
+        "# Stemic ISP: hotspot setup script (TEXT ONLY, nothing has been applied)\n\
+         # Read every line, then paste it yourself on a router you have backed up first:\n\
+         #     /system backup save name=before-stemic-hotspot\n\
+         # This builds a NEW hotspot. If a hotspot already exists on this router, do not paste it: use\n\
+         # Repair hotspot in Stemic instead, which only adds what is missing. An `add` for something that\n\
+         # already exists stops with an error and changes nothing further.\n\
+         # Before pasting: the range below must not overlap any other network on this router, and the interface\n\
+         # must not be the one you use to reach the router.\n\
+         # No password or secret is in this file. Attribute names are from the RouterOS documentation;\n\
+         # test on a spare router first.\n\n",
+    );
+    s.push_str("# 1. Guest address pool\n");
+    s.push_str(&lines[0]);
+    s.push_str("\n# 2. Hotspot profile: ask RADIUS, account for usage\n");
+    s.push_str(&lines[1]);
+    s.push('\n');
+    s.push_str(&format!(
+        "/ip hotspot profile set [find name={}] use-radius=yes radius-accounting=yes \\\n    nas-port-type=wireless-802.11 radius-interim-update=5m login-by=http-pap,mac-cookie\n",
+        value(profile.as_str())
+    ));
+    s.push_str(
+        "# 3. The router's own address on the hotspot interface, DHCP network and DHCP server\n",
+    );
+    s.push_str(&lines[2]);
+    s.push('\n');
+    s.push_str(&lines[3]);
+    s.push('\n');
+    s.push_str(&lines[4]);
+    s.push_str("\n# 4. The hotspot server\n");
+    s.push_str(&lines[5]);
+    s.push_str("\n# 5. Let guests reach the internet (NAT)\n");
+    s.push_str(&lines[6]);
+    s.push_str(
+        "\n# 6. Finish: tell Stemic's RADIUS where to find this router. Use the RADIUS preview on the router page\n\
+         #    for the /radius and /system identity lines (they need your shared secret, which Stemic never holds here).\n\
+         # 7. Check from a phone on this WiFi that the login page opens and a test voucher works.\n",
+    );
+    Ok(s)
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+    use crate::hotspot_plan::Cidr;
+
+    fn wanted() -> Wanted {
+        Wanted {
+            interface: "bridge-hs".into(),
+            server: "hs1".into(),
+            profile: "hs-profile".into(),
+            pool: "hs-pool".into(),
+            network: Cidr::parse("10.5.50.0/24").unwrap(),
+            gateway: "10.5.50.1".parse().unwrap(),
+            pool_first: "10.5.50.10".parse().unwrap(),
+            pool_last: "10.5.50.250".parse().unwrap(),
+        }
+    }
+
+    #[test]
+    fn has_every_piece_in_order_and_the_warnings() {
+        let text = hotspot_script(&wanted()).unwrap();
+        let order = [
+            "/ip pool add name=hs-pool ranges=10.5.50.10-10.5.50.250",
+            "/ip hotspot user profile add name=hs-profile address-pool=hs-pool",
+            "use-radius=yes",
+            "/ip address add address=10.5.50.1/24 interface=bridge-hs",
+            "/ip dhcp-server network add address=10.5.50.0/24 gateway=10.5.50.1",
+            "/ip dhcp-server add name=hs1-dhcp interface=bridge-hs address-pool=hs-pool",
+            "/ip hotspot add name=hs1 interface=bridge-hs profile=hs-profile address-pool=hs-pool",
+            "/ip firewall nat add chain=srcnat action=masquerade src-address=10.5.50.0/24",
+        ];
+        let mut at = 0;
+        for needle in order {
+            let found = text[at..]
+                .find(needle)
+                .unwrap_or_else(|| panic!("missing or out of order: {needle}"));
+            at += found;
+        }
+        assert!(text.contains("system backup save") && text.contains("Repair hotspot"));
+    }
+
+    #[test]
+    fn is_text_only_and_holds_no_secret() {
+        let text = hotspot_script(&wanted()).unwrap();
+        let lower = text.to_lowercase();
+        for word in ["password=", "secret=", "token", "key="] {
+            assert!(!lower.contains(word), "{word}");
+        }
+        // Every non-comment line is a RouterOS path command or a continuation of one.
+        for l in text
+            .lines()
+            .filter(|l| !l.trim().is_empty() && !l.starts_with('#'))
+        {
+            assert!(l.starts_with('/') || l.starts_with("    "), "{l}");
+        }
+    }
+
+    #[test]
+    fn a_bad_name_cannot_inject_a_command() {
+        for bad in [
+            "a b",
+            "x\n/system reset-configuration",
+            "q\"; /user remove",
+            "$(x)",
+            "",
+        ] {
+            let mut w = wanted();
+            w.pool = bad.into();
+            assert_eq!(hotspot_script(&w), Err(ScriptError::BadName), "{bad:?}");
+            let mut w = wanted();
+            w.server = bad.into();
+            assert_eq!(hotspot_script(&w), Err(ScriptError::BadName), "{bad:?}");
+        }
+    }
+}

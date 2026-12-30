@@ -33,6 +33,7 @@ const message = ref('')
 const runs = ref<Run[]>([])
 const current = ref<Run | null>(null)
 const acceptDisconnect = ref(false)
+const script = ref('')
 const form = reactive({
   kind: 'repair', interface: '', server: '', profile: '', pool: '',
   network: '', gateway: '', pool_first: '', pool_last: '',
@@ -64,13 +65,26 @@ async function loadRuns() {
 }
 async function preview() {
   if (busy.value) return
-  busy.value = true; message.value = ''; acceptDisconnect.value = false
+  busy.value = true; message.value = ''; acceptDisconnect.value = false; script.value = ''
   try {
     const { kind, ...wanted } = form
+    if (kind === 'new_script') {
+      // Text only: nothing is read from or sent to the router.
+      const r = await api<{ text: string }>('POST', '/routers/' + props.routerId + '/hotspot-setup-script', wanted)
+      script.value = r.text; current.value = null
+      return
+    }
     current.value = await api<Run>('POST', base, { kind, wanted })
     notify('success', 'created')
     await loadRuns()
   } catch (e) { message.value = explain(e) } finally { busy.value = false }
+}
+async function copyScript() {
+  try { await navigator.clipboard.writeText(script.value); notify('success', 'copied') } catch { message.value = 'Copy failed. Select the text and copy it by hand.' }
+}
+function downloadScript() {
+  const url = URL.createObjectURL(new Blob([script.value], { type: 'text/plain' }))
+  const a = document.createElement('a'); a.href = url; a.download = 'hotspot-setup.rsc'; a.click(); URL.revokeObjectURL(url)
 }
 async function approve() {
   if (busy.value || !current.value) return
@@ -109,6 +123,7 @@ onMounted(loadRuns)
           <select id="hc-kind" v-model="form.kind" class="input">
             <option value="repair">Repair: add what is missing, fix what disagrees</option>
             <option value="change_ip">Change hotspot IP range</option>
+            <option value="new_script">New hotspot: show a script to paste by hand</option>
           </select></div>
         <div class="field"><label for="hc-if">Hotspot interface</label><input id="hc-if" v-model="form.interface" class="input" maxlength="64" required /></div>
         <div class="field"><label for="hc-srv">Hotspot server name</label><input id="hc-srv" v-model="form.server" class="input" maxlength="64" required /></div>
@@ -119,10 +134,19 @@ onMounted(loadRuns)
         <div class="field"><label for="hc-first">Pool first address</label><input id="hc-first" v-model="form.pool_first" class="input mono" required /></div>
         <div class="field"><label for="hc-last">Pool last address</label><input id="hc-last" v-model="form.pool_last" class="input mono" required /></div>
         <div class="dialog-actions span-2">
-          <button class="btn" type="submit" :disabled="busy">{{ busy ? 'Working…' : 'Preview changes' }}</button>
+          <button class="btn" type="submit" :disabled="busy">{{ busy ? 'Working…' : form.kind === 'new_script' ? 'Show script' : 'Preview changes' }}</button>
           <button class="btn btn-outline" type="button" :disabled="busy" @click="emit('close')">Close</button>
         </div>
       </form>
+
+      <section v-if="script" class="stack" aria-label="Setup script">
+        <p class="hint">Text only: nothing was sent to the router. Back up the router first, read every line, then paste it yourself. No password or secret is in it.</p>
+        <textarea class="input mono" rows="18" readonly :value="script" aria-label="Setup script text"></textarea>
+        <div class="dialog-actions">
+          <button class="btn" type="button" @click="copyScript">Copy</button>
+          <button class="btn btn-outline" type="button" @click="downloadScript">Download .rsc</button>
+        </div>
+      </section>
 
       <section v-if="current" class="stack" aria-label="Preview">
         <h3>Preview: {{ current.kind === 'repair' ? 'repair' : 'change IP range' }}

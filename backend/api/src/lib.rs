@@ -573,6 +573,10 @@ pub fn app(state: AppState) -> Router {
             post(routes::router_plans::copy_plans),
         )
         .route(
+            "/routers/{id}/hotspot-setup-script",
+            post(routes::router_changes::setup_script),
+        )
+        .route(
             "/routers/{id}/hotspot-changes",
             get(routes::router_changes::list).post(routes::router_changes::preview),
         )

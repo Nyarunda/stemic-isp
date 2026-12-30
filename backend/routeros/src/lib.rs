@@ -48,6 +48,7 @@ pub mod reachability;
 pub mod readonly;
 pub mod response;
 pub mod rest;
+pub mod setup_script;
 pub mod tls;
 pub mod transport;
 pub mod write;
