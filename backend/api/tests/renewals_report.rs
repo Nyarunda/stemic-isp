@@ -285,3 +285,84 @@ async fn usage_lists_capped_customers_per_isp() {
         StatusCode::FORBIDDEN
     );
 }
+
+#[tokio::test]
+async fn daily_collections_add_up_to_the_billing_report_and_validate() {
+    let Some(app) = common::setup().await else {
+        return;
+    };
+    let isp = isp(&app).await;
+    let other = self::isp(&app).await;
+    let customer = customer(&app, &isp).await;
+    let paid = call(
+        &app,
+        Method::POST,
+        &format!("/api/customers/{customer}/payments"),
+        &isp.admin,
+        json!({"amount_minor": 50_000, "method": "cash", "idempotency_key": unique("k")}),
+    )
+    .await;
+    assert_eq!(paid.status, StatusCode::CREATED, "{:?}", paid.body);
+
+    let range = "from=2020-01-01&to=2099-12-31";
+    assert_eq!(
+        app.get(&format!("/api/reports/billing/daily?{range}"), &isp.admin)
+            .await
+            .status,
+        StatusCode::BAD_REQUEST
+    );
+    let early = app
+        .get(
+            "/api/reports/billing/daily?from=2025-01-01&to=2025-01-03",
+            &isp.admin,
+        )
+        .await;
+    assert_eq!(early.status, StatusCode::OK, "{:?}", early.body);
+    assert_eq!(early.body.as_array().unwrap().len(), 3);
+
+    // The days in a year-long window up to today add up to the same cash as the main report.
+    let now = today(&app).await;
+    let from = format!("{}-01-01", &now[..4]);
+    let q = format!("from={from}&to={now}");
+    let daily = app
+        .get(&format!("/api/reports/billing/daily?{q}"), &isp.admin)
+        .await;
+    assert_eq!(daily.status, StatusCode::OK, "{:?}", daily.body);
+    let cash: i64 = daily
+        .body
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|d| d["cash_minor"].as_i64().unwrap())
+        .sum();
+    let main = app
+        .get(&format!("/api/reports/billing?{q}"), &isp.admin)
+        .await;
+    assert_eq!(cash, main.body["cash_minor"].as_i64().unwrap());
+    assert_eq!(cash, 50_000);
+
+    let theirs = app
+        .get(&format!("/api/reports/billing/daily?{q}"), &other.admin)
+        .await;
+    let sum: i64 = theirs
+        .body
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|d| d["cash_minor"].as_i64().unwrap())
+        .sum();
+    assert_eq!(sum, 0);
+    assert_eq!(
+        app.get(&format!("/api/reports/billing/daily?{q}"), &isp.viewer)
+            .await
+            .status,
+        StatusCode::FORBIDDEN
+    );
+}
+
+async fn today(app: &TestApp) -> String {
+    sqlx::query_scalar("SELECT to_char(now() AT TIME ZONE 'Africa/Nairobi', 'YYYY-MM-DD')")
+        .fetch_one(&app.app_pool)
+        .await
+        .unwrap()
+}

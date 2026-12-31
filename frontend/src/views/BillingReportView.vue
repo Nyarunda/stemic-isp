@@ -2,7 +2,7 @@
 import TabBar from '../components/TabBar.vue'
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { api, formatKes, type BillingReport, type HotspotPlanSales, type MpesaReport, type VoucherReport } from '../api'
+import { api, formatKes, type BillingReport, type DailyCollection, type HotspotPlanSales, type MpesaReport, type VoucherReport } from '../api'
 import { session } from '../session'
 
 function isoDay(date: Date): string {
@@ -14,9 +14,9 @@ function isoDay(date: Date): string {
 
 const route = useRoute()
 const router = useRouter()
-type Tab = 'billing' | 'hotspot' | 'vouchers' | 'mpesa'
+type Tab = 'billing' | 'daily' | 'hotspot' | 'vouchers' | 'mpesa'
 const tabs: { key: Tab; label: string }[] = [
-  { key: 'billing', label: 'Billing' }, { key: 'hotspot', label: 'Hotspot sales' },
+  { key: 'billing', label: 'Billing' }, { key: 'daily', label: 'Daily collections' }, { key: 'hotspot', label: 'Hotspot sales' },
   { key: 'vouchers', label: 'Agent vouchers' }, { key: 'mpesa', label: 'M-Pesa' },
 ]
 const tab = computed<Tab>(() => tabs.find((t) => t.key === route.query.tab)?.key ?? 'billing')
@@ -29,6 +29,10 @@ const from = ref(isoDay(new Date(now.getFullYear(), now.getMonth(), 1)))
 const to = ref(isoDay(now))
 const report = ref<BillingReport | null>(null)
 const hotspot = ref<HotspotPlanSales[]>([])
+const daily = ref<DailyCollection[]>([])
+const dayTotal = (d: DailyCollection) => d.cash_minor + d.mpesa_minor + d.bank_minor
+const dailyMax = computed(() => Math.max(1, ...daily.value.map(dayTotal)))
+const dailySum = computed(() => daily.value.reduce((s, d) => ({ cash: s.cash + d.cash_minor, mpesa: s.mpesa + d.mpesa_minor, bank: s.bank + d.bank_minor }), { cash: 0, mpesa: 0, bank: 0 }))
 const vouchers = ref<VoucherReport | null>(null)
 const hotspotTotal = computed(() => hotspot.value.reduce((sum, row) => ({
   passes: sum.passes + row.passes, gross: sum.gross + row.gross_minor, net: sum.net + row.net_minor, tax: sum.tax + row.tax_minor,
@@ -43,17 +47,19 @@ async function load() {
   error.value = ''
   try {
     const range = `from=${from.value}&to=${to.value}`
-    const [result, sold, voucherReport, mpesaReport] = await Promise.all([
+    const [result, sold, voucherReport, mpesaReport, dailyRows] = await Promise.all([
       api<BillingReport>('GET', `/reports/billing?${range}`),
       api<HotspotPlanSales[]>('GET', `/reports/billing/hotspot-by-plan?${range}`),
       api<VoucherReport>('GET', `/reports/billing/vouchers?${range}`),
       api<MpesaReport>('GET', `/reports/mpesa?${range}&environment=${environment.value}`),
+      api<DailyCollection[]>('GET', `/reports/billing/daily?${range}`),
     ])
-    if (generation === current) { report.value = result; hotspot.value = sold; vouchers.value = voucherReport; mpesa.value = mpesaReport }
+    if (generation === current) { report.value = result; hotspot.value = sold; vouchers.value = voucherReport; mpesa.value = mpesaReport; daily.value = dailyRows }
   } catch (e) {
     if (generation === current) {
       report.value = null
       hotspot.value = []
+      daily.value = []
       vouchers.value = null
       mpesa.value = null
       error.value = e instanceof Error ? e.message : String(e)
@@ -88,7 +94,7 @@ watch(environment, () => { void load() })
       <TabBar :tabs="tabs" :model-value="tab" label="Reports" @update:model-value="(k) => setTab(k as Tab)" />
       <div class="bar-actions">
         <select v-if="tab === 'mpesa'" v-model="environment" class="input" aria-label="M-Pesa environment"><option value="production">Production</option><option value="sandbox">Sandbox</option></select>
-        <a class="btn btn-outline btn-sm" :href="exportHref" download>Download CSV</a>
+        <a v-if="tab !== 'daily'" class="btn btn-outline btn-sm" :href="exportHref" download>Download CSV</a>
       </div>
     </div>
     <div v-if="report && tab === 'billing'" class="card card-flush">
@@ -104,6 +110,27 @@ watch(environment, () => { void load() })
             <tr><th scope="row">Invoices issued</th><td>{{ report.invoices_issued }}</td></tr>
             <tr><th scope="row">Held in customer wallets (now)</th><td>{{ formatKes(report.wallet_liability_minor) }}</td></tr>
             <tr><th scope="row">Unpaid invoices (now)</th><td>{{ report.outstanding_invoices }} · {{ formatKes(report.outstanding_minor) }}</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+    <div v-if="report && tab === 'daily'" class="card card-flush">
+      <div class="card-header">
+        <h2>Daily collections</h2>
+        <p class="description">Money received each day, by where it went, after reversals. The bar shows the day's total against the busiest day.</p>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Day</th><th>Cash</th><th>M-Pesa</th><th>Bank</th><th>Total</th><th><span class="sr-only">Share of busiest day</span></th></tr></thead>
+          <tbody>
+            <tr v-for="d in daily" :key="d.day">
+              <td>{{ d.day }}</td><td>{{ formatKes(d.cash_minor) }}</td><td>{{ formatKes(d.mpesa_minor) }}</td><td>{{ formatKes(d.bank_minor) }}</td>
+              <td>{{ formatKes(dayTotal(d)) }}</td>
+              <td class="daily-bar"><span :style="{ width: Math.max(0, Math.round((dayTotal(d) / dailyMax) * 100)) + '%' }"></span></td>
+            </tr>
+            <tr v-if="daily.length">
+              <th scope="row">Total</th><th>{{ formatKes(dailySum.cash) }}</th><th>{{ formatKes(dailySum.mpesa) }}</th><th>{{ formatKes(dailySum.bank) }}</th><th>{{ formatKes(dailySum.cash + dailySum.mpesa + dailySum.bank) }}</th><th></th>
+            </tr>
           </tbody>
         </table>
       </div>
@@ -188,4 +215,6 @@ watch(environment, () => { void load() })
 .stack { display: flex; flex-direction: column; gap: 10px; }
 .bar { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; border-bottom: 1px solid var(--border); }
 .bar-actions { display: flex; gap: 8px; align-items: center; padding-bottom: 4px; }
+.daily-bar { width: 22%; min-width: 80px; }
+.daily-bar span { display: block; height: 8px; background: var(--primary, #2563eb); border-radius: 4px; }
 </style>
