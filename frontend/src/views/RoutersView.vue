@@ -4,6 +4,7 @@ import AppDialog from '../components/AppDialog.vue'
 import HotspotChangesDialog from '../components/HotspotChangesDialog.vue'
 import CopyPlansDialog from '../components/CopyPlansDialog.vue'
 import RouterHealthDialog from '../components/RouterHealthDialog.vue'
+import RouterScriptDialog from '../components/RouterScriptDialog.vue'
 import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { api, formatTime, type RouterHealth, type RouterHealthStatus, type RouterInventory } from '../api'
 import { can, session } from '../session'
@@ -213,6 +214,7 @@ const canWrites = computed(() => can('routers.writes'))
 const writes = ref<{ row: RouterInventory; state: WriteState } | null>(null)
 const hotspot = ref<RouterInventory | null>(null)
 const healthTools = ref<RouterInventory | null>(null)
+const scripts = ref<RouterInventory | null>(null)
 const copyPlans = ref<RouterInventory | null>(null)
 const canPlans = computed(() => can('plans.manage'))
 async function openWrites(row: RouterInventory) {
@@ -302,6 +304,7 @@ onUnmounted(() => { generation++; clearForm() })
       </div>
     </AppDialog>
 
+    <RouterScriptDialog v-if="scripts" :router-id="scripts.id" :router-name="scripts.name" @close="scripts = null" />
     <RouterHealthDialog v-if="healthTools" :router-id="healthTools.id" :router-name="healthTools.name" @close="healthTools = null" />
     <CopyPlansDialog v-if="copyPlans" :target-id="copyPlans.id" :target-name="copyPlans.name" :routers="rows" @close="copyPlans = null" />
     <HotspotChangesDialog v-if="hotspot" :router-id="hotspot.id" :router-name="hotspot.name" @close="hotspot = null" />
@@ -338,6 +341,7 @@ onUnmounted(() => { generation++; clearForm() })
               <td v-if="canManage">
                 <div v-if="!row.retired_at" class="actions">
                   <button class="btn btn-outline btn-sm" type="button" :disabled="busy" @click="healthTools = row">Health</button>
+                  <button class="btn btn-outline btn-sm" type="button" :disabled="busy" @click="scripts = row">Scripts</button>
                   <button class="btn btn-outline btn-sm" type="button" :disabled="busy" @click="openForm('edit', row)">Edit</button>
                   <button v-if="canCredentials" class="btn btn-outline btn-sm" type="button" :disabled="busy" @click="openForm('credentials', row)">Credentials</button>
                   <button v-if="canWrites" class="btn btn-outline btn-sm" type="button" :disabled="busy" @click="openWrites(row)">Writes</button>
