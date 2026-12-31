@@ -502,6 +502,7 @@ pub fn app(state: AppState) -> Router {
             post(portal::mock_pay),
         )
         .route("/reports/billing", get(reports::billing_report))
+        .route("/reports/billing/daily", get(reports::daily_collections))
         .route(
             "/reports/billing/hotspot-by-plan",
             get(reports::hotspot_by_plan),

@@ -129,6 +129,53 @@ pub async fn billing_report(
     Ok(Json(report))
 }
 
+/// Money received on one day (the ISP's own day), by where it went, net of reversals.
+#[derive(Serialize, sqlx::FromRow)]
+pub struct DailyCollection {
+    pub day: String,
+    pub cash_minor: i64,
+    pub mpesa_minor: i64,
+    pub bank_minor: i64,
+}
+
+const DAILY_SQL: &str = "\
+WITH tz AS (SELECT coalesce((SELECT time_zone FROM isp.service_settings WHERE tenant_id = $1), \
+                            'Africa/Nairobi') AS z), \
+     days AS (SELECT d::date AS day FROM tz, \
+                generate_series($2::text::date, $3::text::date, interval '1 day') AS d), \
+     got AS (SELECT (j.posted_at AT TIME ZONE tz.z)::date AS day, x.code, \
+                    sum(l.debit_minor - l.credit_minor)::bigint AS net \
+               FROM isp.journal_lines l \
+               JOIN isp.journal_entries j ON j.tenant_id = l.tenant_id AND j.id = l.entry_id \
+               JOIN isp.accounts x ON x.tenant_id = l.tenant_id AND x.id = l.account_id \
+              CROSS JOIN tz \
+              WHERE l.tenant_id = $1 AND x.code IN ('1010', '1020', '1030') \
+                AND (j.posted_at AT TIME ZONE tz.z)::date BETWEEN $2::text::date AND $3::text::date \
+              GROUP BY 1, 2) \
+SELECT to_char(days.day, 'YYYY-MM-DD') AS day, \
+       coalesce((SELECT net FROM got WHERE got.day = days.day AND code = '1010'), 0)::bigint AS cash_minor, \
+       coalesce((SELECT net FROM got WHERE got.day = days.day AND code = '1020'), 0)::bigint AS mpesa_minor, \
+       coalesce((SELECT net FROM got WHERE got.day = days.day AND code = '1030'), 0)::bigint AS bank_minor \
+  FROM days ORDER BY days.day";
+
+pub async fn daily_collections(
+    State(state): State<AppState>,
+    ctx: AuthContext,
+    Query(query): Query<ReportQuery>,
+) -> ApiResult<Json<Vec<DailyCollection>>> {
+    let tenant = ctx.require_tenant(Permission::BillingRead)?;
+    check_range(&query)?;
+    let mut tx = db::begin_scoped(&state.pool, &ctx.tenant_scope(tenant)).await?;
+    let rows = sqlx::query_as::<_, DailyCollection>(DAILY_SQL)
+        .bind(tenant.tenant_id)
+        .bind(&query.from)
+        .bind(&query.to)
+        .fetch_all(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(Json(rows))
+}
+
 #[derive(Serialize, sqlx::FromRow)]
 pub struct HotspotPlanSales {
     pub plan_id: uuid::Uuid,
