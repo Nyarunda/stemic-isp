@@ -145,6 +145,30 @@ pub async fn surface(state: &AppState, headers: &HeaderMap) -> ApiResult<Surface
     })
 }
 
+/// Is this a name Stemic serves: the admin or support address, or an ISP address on file?
+/// Used by the web server to decide whether it may ask for a certificate for that name.
+pub async fn is_ours(state: &AppState, raw: &str) -> ApiResult<bool> {
+    let plan = &state.config.hosts;
+    if !plan.enforced() {
+        return Ok(false);
+    }
+    let Some(host) = normalise(raw) else {
+        return Ok(false);
+    };
+    if plan.admin.as_deref() == Some(host.as_str())
+        || plan.support.as_deref() == Some(host.as_str())
+    {
+        return Ok(true);
+    }
+    let mut tx = crate::db::begin_scoped(&state.pool, &crate::db::Scope::system_worker()).await?;
+    let found: Option<Uuid> = sqlx::query_scalar("SELECT tenant_id FROM isp.tenant_for_host($1)")
+        .bind(&host)
+        .fetch_optional(&mut *tx)
+        .await?;
+    tx.rollback().await?;
+    Ok(found.is_some())
+}
+
 /// May this person sign in on this kind of address?
 /// Platform staff use the admin and support addresses only; ISP staff use their own ISP's address only.
 pub fn may_sign_in(surface: &Surface, platform_staff: bool, member_of: &[Uuid]) -> bool {

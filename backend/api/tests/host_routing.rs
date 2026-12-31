@@ -371,3 +371,52 @@ async fn an_isp_is_told_its_own_address_for_the_links_it_hands_out() {
     assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
     assert!(r.body["origin"].is_null());
 }
+
+#[tokio::test]
+async fn the_web_server_may_ask_for_certificates_only_for_names_we_serve() {
+    let Some(app) = common::setup().await else {
+        return;
+    };
+    let router = strict(&app);
+    let platform_email = app.create_platform_admin().await;
+    let platform = app.login_with_mfa(&platform_email, None).await.0;
+    let (tenant, _owner_email) = app.create_isp(&platform).await;
+    let label = unique("oxy").replace('_', "-");
+    let host = format!("{label}.stemic.test");
+
+    let ask = |domain: String| {
+        let router = router.clone();
+        async move {
+            send(
+                &router,
+                Method::GET,
+                &format!("/api/internal/tls-ask?domain={domain}"),
+                "api:8787",
+                common::ORIGIN,
+                None,
+                Value::Null,
+            )
+            .await
+            .0
+        }
+    };
+    assert_eq!(ask("admin.stemic.test".into()).await, StatusCode::OK);
+    assert_eq!(ask("support.stemic.test".into()).await, StatusCode::OK);
+    // A name nobody has been given, and nonsense, are refused.
+    assert_eq!(ask(host.clone()).await, StatusCode::NOT_FOUND);
+    assert_eq!(ask("evil.example.org".into()).await, StatusCode::NOT_FOUND);
+    assert_eq!(ask("not%20a%20host".into()).await, StatusCode::NOT_FOUND);
+
+    let (s, b) = send(
+        &router,
+        Method::POST,
+        &format!("/api/platform/tenants/{tenant}/hosts"),
+        "admin.stemic.test",
+        common::ORIGIN,
+        Some(&platform),
+        json!({"label": label, "base_domain": "stemic.test"}),
+    )
+    .await;
+    assert_eq!(s, StatusCode::CREATED, "{b:?}");
+    assert_eq!(ask(host).await, StatusCode::OK);
+}

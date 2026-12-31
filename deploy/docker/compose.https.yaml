@@ -1,0 +1,13 @@
+# Stemic takes ports 80 and 443 itself and gets its own certificates. Add this file with
+# COMPOSE_FILE=compose.yaml:compose.https.yaml in .env (make-env.sh does this).
+services:
+  web:
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    environment:
+      ACME_EMAIL: ${ACME_EMAIL:?set ACME_EMAIL in .env}
+    volumes:
+      - caddy_data:/data
+      - caddy_config:/config

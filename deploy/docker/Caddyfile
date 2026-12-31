@@ -1,13 +1,22 @@
 {
-	# Certificates and HTTPS are done by the proxy in front of this container.
-	auto_https off
+	email {$ACME_EMAIL}
+	# A certificate is only ever requested for a name Stemic serves: the admin and support
+	# addresses and every ISP address on file. The API answers 200 or 404.
+	on_demand_tls {
+		ask http://api:8787/api/internal/tls-ask
+	}
 	servers {
-		# Believe X-Forwarded-For from the proxy in front (private addresses only).
+		# Clients reach this server directly; only private addresses are believed about X-Forwarded-For.
 		trusted_proxies static private_ranges
 	}
 }
 
-:80 {
+# Port 80 redirects to HTTPS by itself.
+https:// {
+	tls {
+		on_demand
+	}
+
 	header {
 		X-Content-Type-Options nosniff
 		X-Frame-Options DENY
@@ -16,11 +25,16 @@
 		Content-Security-Policy "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
 	}
 
+	# Only routers' RADIUS server and this server's own proxy use these; the internet does not.
+	@internal path /api/internal/*
+	handle @internal {
+		respond 404
+	}
+
 	handle /api/* {
 		request_body {
 			max_size 1MB
 		}
-		# Host is passed unchanged; X-Forwarded-For carries the real client address.
 		reverse_proxy api:8787
 	}
 
