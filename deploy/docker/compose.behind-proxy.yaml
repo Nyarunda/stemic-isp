@@ -1,0 +1,12 @@
+# For a server where another proxy already owns ports 80 and 443 and does HTTPS. No ports are published;
+# the proxy reaches this container by the name "stemic-web" on its own network (PROXY_NETWORK in .env).
+# Use COMPOSE_FILE=compose.yaml:compose.behind-proxy.yaml in .env.
+services:
+  web:
+    command: caddy run --config /etc/caddy/Caddyfile.plain --adapter caddyfile
+    networks: [internal, proxy]
+
+networks:
+  proxy:
+    external: true
+    name: ${PROXY_NETWORK:?set PROXY_NETWORK in .env}

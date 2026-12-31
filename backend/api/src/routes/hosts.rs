@@ -200,3 +200,21 @@ pub async fn remove(
     tx.commit().await?;
     Ok(StatusCode::NO_CONTENT)
 }
+
+#[derive(serde::Deserialize)]
+pub struct AskQuery {
+    pub domain: String,
+}
+
+/// Asked by the web server before it gets a certificate for a name: 200 if the name is ours,
+/// 404 if not. It says nothing else, and the public side of the web server does not forward it.
+pub async fn tls_ask(
+    State(state): State<AppState>,
+    axum::extract::Query(query): axum::extract::Query<AskQuery>,
+) -> ApiResult<axum::http::StatusCode> {
+    if crate::host::is_ours(&state, &query.domain).await? {
+        Ok(axum::http::StatusCode::OK)
+    } else {
+        Ok(axum::http::StatusCode::NOT_FOUND)
+    }
+}

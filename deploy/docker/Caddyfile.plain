@@ -1,0 +1,32 @@
+{
+	# Certificates and HTTPS are done by the proxy in front of this container.
+	auto_https off
+	servers {
+		# Believe X-Forwarded-For from the proxy in front (private addresses only).
+		trusted_proxies static private_ranges
+	}
+}
+
+:80 {
+	header {
+		X-Content-Type-Options nosniff
+		X-Frame-Options DENY
+		Referrer-Policy same-origin
+		Strict-Transport-Security "max-age=31536000"
+		Content-Security-Policy "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
+	}
+
+	handle /api/* {
+		request_body {
+			max_size 1MB
+		}
+		# Host is passed unchanged; X-Forwarded-For carries the real client address.
+		reverse_proxy api:8787
+	}
+
+	handle {
+		root * /srv
+		try_files {path} /index.html
+		file_server
+	}
+}

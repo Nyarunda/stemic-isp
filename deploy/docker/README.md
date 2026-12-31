@@ -1,26 +1,24 @@
 # Run Stemic ISP on a server with Docker
 
 Four containers: **db** (PostgreSQL), **migrate** (applies database updates then exits), **api**, and
-**web** (serves the app and forwards `/api`, plain HTTP). None publishes a port. HTTPS comes from the
-proxy already on the server (below). Nothing here starts FreeRADIUS, touches a router, enables live M-Pesa or
-turns on pretend payments. Router changes stay off (the setting is not set), M-Pesa stays sandbox-only.
+**web** (serves the app, gets HTTPS certificates by itself, and forwards `/api`). Nothing here starts
+FreeRADIUS, touches a router, enables live M-Pesa or turns on pretend payments. Router changes stay off (the
+setting is not set), M-Pesa stays sandbox-only.
 
 This has been written and checked for syntax only. **It has not been run.** Read it, run it yourself,
 and tell me what fails.
 
 ## Before you start
-- A server with Docker and the compose plugin.
-- DNS: `admin.` and `support.` pointing at the server (done for stemicbilling.net, DNS only).
-- This server already runs another system whose Caddy owns ports 80/443. Stemic goes **behind that
-  Caddy**; it does not take the ports. Find that proxy's network name:
-  `docker inspect docker-https-1 --format '{{json .NetworkSettings.Networks}}'` (the name is the key).
+- A server with Docker and the compose plugin, and **ports 80 and 443 free** (nothing else listening:
+  `ss -ltnp | grep -E ':(80|443) '` prints nothing).
+- DNS: `admin.`, `support.` and each ISP's name pointing at this server's address, DNS only (not proxied).
+- A real `ACME_EMAIL` (Let's Encrypt sends expiry notices there).
 
 ## First run
 ```
 git clone https://github.com/Nyarunda/stemic-isp /opt/stemic
 cd /opt/stemic/deploy/docker
-BASE_DOMAIN=stemicbilling.net ACME_EMAIL=you@example.com ./make-env.sh
-nano .env            # set PROXY_NETWORK=<the network name above>
+BASE_DOMAIN=stemicbilling.net ACME_EMAIL=you@yourdomain.com ./make-env.sh
 ```
 **Copy the `ISP_MASTER_KEYS=` line to a safe place off this server now.** Without it, saved router logins
 cannot be opened after a restore.
@@ -30,20 +28,18 @@ docker compose up -d --build
 docker compose ps                # db healthy, migrate Exited (0), api and web Up
 ```
 
-## Connect HTTPS (edit the existing proxy's Caddyfile)
-Add these two blocks **above** the catch-all `https://` block in the proxy's Caddyfile, then reload it:
-```
-admin.stemicbilling.net, support.stemicbilling.net {
-	reverse_proxy stemic-web:80
-}
-```
-```
-docker exec <proxy container> caddy validate --config /etc/caddy/Caddyfile
-docker exec <proxy container> caddy reload   --config /etc/caddy/Caddyfile
-```
-Caddy gets certificates for those two names by itself. Check `https://admin.stemicbilling.net/health`.
-Customer addresses such as `oxywifi.stemicbilling.net` need a wildcard certificate (DNS challenge) or an
-approval endpoint; add them when the first ISP needs one. `/portal/<slug>` works without them.
+## HTTPS
+Nothing to edit. Caddy asks the API "is this name ours?" before it requests a certificate, and the API says
+yes only for `admin.`, `support.` and addresses added to an ISP under Web addresses. Any other name is refused,
+so strangers cannot make the server request certificates. The first visit to a new address takes a few
+seconds while its certificate is issued. Check `https://admin.stemicbilling.net/api/health`.
+`/api/internal/*` is not reachable from the internet.
+
+### Moving from another proxy (like the ERP's Caddy)
+1. Stop that proxy (it frees ports 80/443). Stemic's addresses are down until step 3.
+2. Add `COMPOSE_FILE=compose.yaml:compose.https.yaml` to `.env` (new installs get it from `make-env.sh`) and remove `PROXY_NETWORK`.
+3. `git pull`, then `docker compose up -d --build`.
+If you ever need Stemic behind another proxy instead, use `compose.behind-proxy.yaml` (read its header).
 
 Then create the first platform administrator (the password is typed, not shown, and not saved):
 ```

@@ -65,8 +65,8 @@ services:
         condition: service_completed_successfully
     networks: [internal]
 
-  # Plain HTTP only, no published ports. The HTTPS proxy in front reaches it by the name "stemic-web"
-  # over the shared proxy network (PROXY_NETWORK in .env, see README.md).
+  # Serves the app. Which addresses and certificates it uses is in compose.https.yaml
+  # (this server holds ports 80 and 443) or compose.behind-proxy.yaml (another proxy does HTTPS).
   web:
     build:
       context: ../..
@@ -75,17 +75,13 @@ services:
     container_name: stemic-web
     restart: unless-stopped
     depends_on: [api]
-    networks: [internal, proxy]
+    networks: [internal]
 
 networks:
   internal:
     ipam:
       config:
         - subnet: 172.28.0.0/24
-  # The network the existing HTTPS proxy is on. Not created here.
-  proxy:
-    external: true
-    name: ${PROXY_NETWORK:?set PROXY_NETWORK in .env (see README.md)}
 
 volumes:
   pgdata:

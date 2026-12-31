@@ -636,6 +636,7 @@ pub fn app(state: AppState) -> Router {
             post(mpesa_callbacks::stk_result)
                 .layer(DefaultBodyLimit::max(crate::mpesa_c2b::MAX_BODY_BYTES)),
         )
+        .route("/api/internal/tls-ask", get(routes::hosts::tls_ask))
         .route(
             "/api/internal/radius/account",
             post(routes::radius_service::account).layer(DefaultBodyLimit::max(4096)),
