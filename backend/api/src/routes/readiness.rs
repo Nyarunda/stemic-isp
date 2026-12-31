@@ -122,6 +122,23 @@ pub(crate) async fn evaluate(
     .fetch_one(&mut *tx)
     .await?;
 
+    // (routers with a plan assigned, routers with a tunnel key on file, RADIUS or hotspot sessions seen in the last day)
+    let (assigned, tunnelled, heard): (i64, i64, i64) = sqlx::query_as(
+        "SELECT (SELECT count(DISTINCT pr.router_id) FROM isp.plan_routers pr \
+                   JOIN isp.routers r ON r.tenant_id = pr.tenant_id AND r.id = pr.router_id \
+                  WHERE pr.tenant_id = $1 AND r.retired_at IS NULL), \
+                (SELECT count(DISTINCT w.router_id) FROM isp.wireguard_peers w \
+                   JOIN isp.routers r ON r.tenant_id = w.tenant_id AND r.id = w.router_id \
+                  WHERE w.tenant_id = $1 AND w.revoked_at IS NULL AND r.retired_at IS NULL), \
+                (SELECT (SELECT count(*) FROM isp.radius_sessions WHERE tenant_id = $1 \
+                            AND updated_at > now() - interval '1 day') \
+                      + (SELECT count(*) FROM isp.hotspot_sessions WHERE tenant_id = $1 \
+                            AND updated_at > now() - interval '1 day'))",
+    )
+    .bind(t)
+    .fetch_one(&mut *tx)
+    .await?;
+
     let (sms_on, sms_sender, sms_cap, sms_today, sms_failed) = sms;
     let sms_key = has(SECRET_NAME);
     let (env, enabled, destination) = mpesa.clone().unwrap_or(("sandbox".into(), false, false));
@@ -335,6 +352,44 @@ pub(crate) async fn evaluate(
             ready_if(routers >= 1 && healthy == routers),
             &checks_note,
             "/network/incidents",
+        ),
+        item(
+            "router_plans",
+            "Network",
+            "Plans on a router",
+            ready_if(assigned >= 1),
+            if assigned >= 1 {
+                "At least one router has a plan assigned."
+            } else {
+                "Assign a plan to a router (Plans, Routers) so customers on it can be served."
+            },
+            "/plans",
+        ),
+        item(
+            "tunnel",
+            "Network",
+            "Router tunnel",
+            ready_if(routers >= 1 && tunnelled >= routers),
+            if routers == 0 {
+                "Add a router first."
+            } else if tunnelled >= routers {
+                "Every router has a tunnel key on file. This does not show the tunnel is up."
+            } else {
+                "Register each router's tunnel key on its Routers page."
+            },
+            "/routers",
+        ),
+        item(
+            "radius",
+            "Network",
+            "RADIUS answering",
+            ready_if(heard >= 1),
+            if heard >= 1 {
+                "A login or usage report reached RADIUS in the last day."
+            } else {
+                "Nothing has reached RADIUS in the last day. Start it and connect a test router."
+            },
+            "/online",
         ),
         item(
             "router_control",

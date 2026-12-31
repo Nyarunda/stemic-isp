@@ -38,6 +38,9 @@ async fn the_checklist_follows_the_setup_and_never_unblocks_live_money_or_router
     assert_eq!(before.body["stage"], "setup");
     assert_eq!(status(&before.body, "plans"), "attention");
     assert_eq!(status(&before.body, "routers"), "attention");
+    for key in ["router_plans", "tunnel", "radius"] {
+        assert_eq!(status(&before.body, key), "attention", "{key}");
+    }
     assert_eq!(status(&before.body, "mpesa_sandbox"), "attention");
     assert_eq!(status(&before.body, "mpesa_live"), "blocked");
     assert_eq!(status(&before.body, "router_control"), "blocked");
