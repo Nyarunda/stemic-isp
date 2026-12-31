@@ -546,3 +546,54 @@ pub async fn maintenance_script(
         .map_err(|_| bad("the network must be a private address range such as 100.96.0.0/16"))?;
     Ok(Json(json!({ "preview_only": true, "text": text })))
 }
+
+#[derive(Deserialize)]
+pub struct ManagementRequest {
+    /// `prepare` (make the router's own tunnel key) or `connect` (after the public key is registered).
+    pub stage: String,
+}
+
+/// The two-step script that brings a router under Stemic's management over the tunnel. Text only: no router is
+/// contacted, nothing is stored, and no secret or private key is included.
+pub async fn management_script(
+    State(state): State<AppState>,
+    ctx: AuthContext,
+    Path(id): Path<Uuid>,
+    Json(request): Json<ManagementRequest>,
+) -> ApiResult<Json<Value>> {
+    use isp_routeros::setup_script::{management_script as build, Stage};
+    let tenant = ctx.require_tenant(Permission::RoutersRead)?;
+    let stage = match request.stage.as_str() {
+        "prepare" => Stage::Prepare,
+        "connect" => Stage::Connect,
+        _ => return Err(bad("stage must be prepare or connect")),
+    };
+    let mut tx = db::begin_scoped(&state.pool, &ctx.tenant_scope(tenant)).await?;
+    let router: Option<(i32,)> = sqlx::query_as(
+        "SELECT api_port FROM isp.routers WHERE tenant_id = $1 AND id = $2 AND retired_at IS NULL",
+    )
+    .bind(tenant.tenant_id)
+    .bind(id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some((api_port,)) = router else {
+        return Err(ApiError::NotFound);
+    };
+    let tunnel: Option<String> = sqlx::query_scalar(
+        "SELECT host(tunnel_ip) FROM isp.wireguard_peers WHERE tenant_id = $1 AND router_id = $2 AND revoked_at IS NULL",
+    )
+    .bind(tenant.tenant_id)
+    .bind(id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    let tunnel_ip = tunnel.and_then(|t| t.parse::<Ipv4Addr>().ok());
+    if stage == Stage::Connect && tunnel_ip.is_none() {
+        return Err(ApiError::Conflict(
+            "register this router's public key first".into(),
+        ));
+    }
+    let port = u16::try_from(api_port).map_err(|_| bad("the router's API port is not valid"))?;
+    let text = build(stage, tunnel_ip, port).map_err(|_| bad("the script could not be built"))?;
+    Ok(Json(json!({ "preview_only": true, "text": text })))
+}

@@ -582,6 +582,10 @@ pub fn app(state: AppState) -> Router {
             post(routes::router_changes::setup_script),
         )
         .route(
+            "/routers/{id}/management-script",
+            post(routes::router_changes::management_script),
+        )
+        .route(
             "/routers/{id}/maintenance-script",
             post(routes::router_changes::maintenance_script),
         )

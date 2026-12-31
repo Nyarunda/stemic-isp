@@ -8,7 +8,7 @@ import { notify } from '../ui'
 const props = defineProps<{ routerId: string; routerName: string }>()
 defineEmits<{ close: [] }>()
 
-const kind = ref<'backup' | 'harden_services' | 'reboot'>('backup')
+const kind = ref<'backup' | 'harden_services' | 'reboot' | 'prepare' | 'connect'>('prepare')
 const allowedFrom = ref('100.96.0.0/16')
 const script = ref('')
 const busy = ref(false)
@@ -18,11 +18,16 @@ const needsNetwork = computed(() => kind.value === 'harden_services')
 async function show() {
   busy.value = true; message.value = ''; script.value = ''
   try {
-    const body: { kind: string; allowed_from?: string } = { kind: kind.value }
-    if (needsNetwork.value) body.allowed_from = allowedFrom.value.trim()
-    script.value = (await api<{ text: string }>('POST', '/routers/' + props.routerId + '/maintenance-script', body)).text
+    if (kind.value === 'prepare' || kind.value === 'connect') {
+      script.value = (await api<{ text: string }>('POST', '/routers/' + props.routerId + '/management-script', { stage: kind.value })).text
+    } else {
+      const body: { kind: string; allowed_from?: string } = { kind: kind.value }
+      if (needsNetwork.value) body.allowed_from = allowedFrom.value.trim()
+      script.value = (await api<{ text: string }>('POST', '/routers/' + props.routerId + '/maintenance-script', body)).text
+    }
   } catch {
-    message.value = needsNetwork.value ? 'Enter a private network such as 100.96.0.0/16.' : 'Could not build the script.'
+    message.value = kind.value === 'connect' ? 'Register this router\'s public key first (step 1), then try again.'
+      : needsNetwork.value ? 'Enter a private network such as 100.96.0.0/16.' : 'Could not build the script.'
   } finally { busy.value = false }
 }
 async function copy() {
@@ -43,6 +48,8 @@ function download() {
       <form class="dialog-form" aria-label="Script" @submit.prevent="show">
         <div class="field"><label for="script-kind">Script</label>
           <select id="script-kind" v-model="kind" class="input">
+            <option value="prepare">Management access, step 1: make the tunnel key</option>
+            <option value="connect">Management access, step 2: connect (after the key is registered)</option>
             <option value="backup">Backup and export before changes</option>
             <option value="harden_services">Close unused management services</option>
             <option value="reboot">Restart the router</option>
