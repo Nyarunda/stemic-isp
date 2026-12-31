@@ -74,3 +74,18 @@ add the name under `api: environment:` in `compose.yaml` and run `docker compose
   platform administrator is created from the command line, so you can still sign in.
 - `TRUSTED_PROXIES` is the private network Caddy sits on, so client addresses in logs and rate limits are real.
 - RADIUS (hotspot logins) is a separate step and stays frozen until the lab review is done.
+
+## RADIUS (for routers, over the tunnel)
+Do this only after the tunnel is up (`wireguard/README.md`) and you have decided the lab freeze allows a test
+router. It answers one question for the API ("may this login in?") and keeps usage counters; it never changes a router.
+```
+cp radius/clients.conf.example radius/clients.conf
+nano radius/clients.conf            # one block per router: its tunnel address and its own long secret
+nano .env                           # change COMPOSE_FILE to compose.yaml:compose.https.yaml:compose.radius.yaml
+docker compose up -d --build radius
+docker compose logs --tail 20 radius
+```
+It listens on 100.96.0.1 UDP 1812 and 1813 only (the tunnel must be up before it starts, or Docker cannot bind that address). Monthly (PPPoE) customers' logins reach it as PAP, so the router's
+PPP profile must send PAP; sessions that use CHAP cannot be checked by this setup. Then follow
+`docs/freeradius-single-router-test.md` from step 4. `RADIUS_AUTH_TOKEN` is already in `.env`; do not paste it anywhere.
+
