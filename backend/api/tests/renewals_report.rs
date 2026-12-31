@@ -366,3 +366,103 @@ async fn today(app: &TestApp) -> String {
         .await
         .unwrap()
 }
+
+#[tokio::test]
+async fn leads_are_recorded_followed_up_and_stay_per_isp() {
+    let Some(app) = common::setup().await else {
+        return;
+    };
+    let isp = isp(&app).await;
+    let other = self::isp(&app).await;
+    let made = call(
+        &app,
+        Method::POST,
+        "/api/leads",
+        &isp.admin,
+        json!({"name": "Otieno", "phone": phone(), "area": "Kasarani", "interest": "10 Mbps home",
+               "source": "walk_in", "follow_up_on": "2030-01-05", "note": "Wants a quote"}),
+    )
+    .await;
+    assert_eq!(made.status, StatusCode::CREATED, "{:?}", made.body);
+    assert_eq!(made.body["status"], "new");
+    let id = made.body["id"].as_str().unwrap().to_string();
+
+    for bad in [
+        json!({"name": "", "phone": phone()}),
+        json!({"name": "A", "phone": "abc"}),
+        json!({"name": "A", "phone": phone(), "source": "tv"}),
+        json!({"name": "A", "phone": phone(), "follow_up_on": "not-a-date"}),
+    ] {
+        let r = call(&app, Method::POST, "/api/leads", &isp.admin, bad).await;
+        assert_eq!(r.status, StatusCode::BAD_REQUEST, "{:?}", r.body);
+    }
+
+    let moved = call(
+        &app,
+        Method::PUT,
+        &format!("/api/leads/{id}"),
+        &isp.admin,
+        json!({"status": "contacted", "follow_up_on": "", "note": "Called, will visit"}),
+    )
+    .await;
+    assert_eq!(moved.status, StatusCode::OK, "{:?}", moved.body);
+    assert_eq!(moved.body["status"], "contacted");
+    assert!(moved.body["follow_up_on"].is_null());
+    let bad = call(
+        &app,
+        Method::PUT,
+        &format!("/api/leads/{id}"),
+        &isp.admin,
+        json!({"status": "dancing"}),
+    )
+    .await;
+    assert_eq!(bad.status, StatusCode::BAD_REQUEST);
+
+    // Support can read but not change; a viewer cannot add; another ISP sees nothing and cannot touch it.
+    let seen = app.get("/api/leads", &isp.support).await;
+    assert_eq!(seen.status, StatusCode::OK);
+    assert_eq!(seen.body.as_array().unwrap().len(), 1);
+    let denied = call(
+        &app,
+        Method::POST,
+        "/api/leads",
+        &isp.support,
+        json!({"name": "X", "phone": phone()}),
+    )
+    .await;
+    assert_eq!(denied.status, StatusCode::FORBIDDEN);
+    let by_viewer = call(
+        &app,
+        Method::POST,
+        "/api/leads",
+        &isp.viewer,
+        json!({"name": "X", "phone": phone()}),
+    )
+    .await;
+    assert_eq!(by_viewer.status, StatusCode::FORBIDDEN);
+    assert!(app
+        .get("/api/leads", &other.admin)
+        .await
+        .body
+        .as_array()
+        .unwrap()
+        .is_empty());
+    let theirs = call(
+        &app,
+        Method::PUT,
+        &format!("/api/leads/{id}"),
+        &other.admin,
+        json!({"status": "won"}),
+    )
+    .await;
+    assert_eq!(theirs.status, StatusCode::NOT_FOUND);
+
+    // The audit trail names the action and source, never the phone number.
+    let leaked: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM isp.audit_log WHERE action LIKE 'leads.%' AND details::text LIKE '%07%'",
+    )
+    .fetch_one(&app.migrator_pool)
+    .await
+    .unwrap();
+    assert_eq!(leaked, 0);
+}

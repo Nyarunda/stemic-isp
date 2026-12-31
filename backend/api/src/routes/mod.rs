@@ -16,6 +16,7 @@ pub mod hotspot_trial;
 pub mod inventory;
 pub mod invitations;
 pub mod journal;
+pub mod leads;
 pub mod mpesa;
 pub mod mpesa_callbacks;
 pub mod mpesa_receipts;
