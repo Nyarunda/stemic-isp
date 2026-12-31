@@ -26,7 +26,8 @@ export async function api<T>(method: string, path: string, body?: unknown): Prom
     })
   } catch {
     notify('error', 'unreachable')
-    throw new ApiError(0, 'unreachable', 'Could not reach the server.')
+    // The toast is the whole message. No text here, so a page never repeats it as a line under the form.
+    throw new ApiError(0, 'unreachable', '')
   }
   if (response.status === 204) return undefined as T
   const payload: unknown = await response.json().catch(() => null)

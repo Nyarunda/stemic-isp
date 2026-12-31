@@ -24,7 +24,7 @@ async function submit() {
     const me = await loadSession()
     await router.push((me && nextStep(me)) ?? '/dashboard')
   } catch (e) {
-    error.value = e instanceof ApiError ? e.message : 'Could not reach the server.'
+    error.value = e instanceof ApiError ? e.message : ''
   } finally {
     current.value = ''
     next.value = ''
