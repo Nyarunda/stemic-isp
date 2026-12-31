@@ -51,6 +51,13 @@ read -rs -p "Admin password: " ISP_ADMIN_PASSWORD; echo; export ISP_ADMIN_PASSWO
 docker compose run --rm -e ISP_ADMIN_PASSWORD migrate isp-migrate create-platform-admin --email you@example.com --name "Your Name"
 unset ISP_ADMIN_PASSWORD
 ```
+To give an ISP its first owner while invitation email is off (the ISP must already exist with its web address):
+```
+read -rs -p "Owner password: " ISP_OWNER_PASSWORD; echo; export ISP_OWNER_PASSWORD
+docker compose run --rm -e ISP_OWNER_PASSWORD migrate isp-migrate create-isp-owner --slug oxywifi --email OWNER_EMAIL --name "OWNER NAME"
+unset ISP_OWNER_PASSWORD
+```
+
 Open `https://admin.stemicbilling.net`, sign in, set up two-step sign-in when asked, and check
 **Platform health**.
 
