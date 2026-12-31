@@ -17,12 +17,15 @@ interface Void {
   refund_minor: number | null; created_at: string; decided_at: string | null
 }
 interface Issued { batch: Batch; codes: string[] }
+interface BatchVoucher { id: string; last4: string; state: string; redeemed_at: string | null }
 
 const agents = ref<Agent[]>([])
 const plans = ref<Plan[]>([])
 const batches = ref<Batch[]>([])
 const current = ref<Agent | null>(null)
 const issued = ref<Issued | null>(null)
+const viewBatch = ref<Batch | null>(null)
+const batchVouchers = ref<BatchVoucher[]>([])
 const voids = ref<Void[]>([])
 const voidBatch = ref<Batch | null>(null)
 // Which form window is open: add agent, top up the float, or make a voucher batch.
@@ -214,6 +217,40 @@ async function createBatch() {
   }
 }
 
+async function openVouchers(batch: Batch) {
+  if (!current.value) return
+  try {
+    batchVouchers.value = await api<BatchVoucher[]>('GET', `/agents/${current.value.id}/batches/${batch.id}/vouchers`)
+    viewBatch.value = batch
+  } catch (e) {
+    error.value = message(e)
+  }
+}
+
+function esc(text: string) {
+  return text.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!)
+}
+
+// Prints one card per code from a clean window. The codes only ever exist in this page.
+function printCards() {
+  if (!issued.value) return
+  const b = issued.value.batch
+  const isp = esc(session.me?.active_tenant?.name ?? '')
+  const cards = issued.value.codes.map((c) => `<div class="card"><div class="isp">${isp}</div>
+    <div class="pass">${esc(b.plan_name)} · ${esc(formatDuration(b.duration_minutes))}</div>
+    <div class="code">${esc(c)}</div><div class="exp">Use before ${esc(formatTime(b.expires_at))}</div></div>`).join('')
+  const win = window.open('', '_blank')
+  if (!win) { error.value = 'Allow pop-ups to print the cards.'; return }
+  win.document.write(`<!doctype html><title>Voucher cards</title><style>
+    body{margin:12px;font-family:system-ui,sans-serif}
+    .grid{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
+    .card{border:1px dashed #555;padding:10px;text-align:center;break-inside:avoid}
+    .isp{font-weight:700;font-size:13px}.pass{font-size:12px;margin:4px 0}
+    .code{font:700 18px ui-monospace,monospace;letter-spacing:1px;margin:6px 0}.exp{font-size:10px;color:#444}
+    </style><div class="grid">${cards}</div><script>window.onload=function(){window.print()}<\/script>`)
+  win.document.close()
+}
+
 function download() {
   if (!issued.value) return
   const rows = ['code,plan,minutes,expires', ...issued.value.codes.map((c) =>
@@ -347,10 +384,27 @@ onMounted(load)
         </form>
       </AppDialog>
 
+      <AppDialog v-if="viewBatch" :title="`${viewBatch.plan_name} vouchers`" @close="viewBatch = null">
+        <div class="stack">
+          <p class="description">Codes are not kept, so only the last four characters show. The newest state of each voucher is listed.</p>
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th>Ends with</th><th>State</th><th>Redeemed</th></tr></thead>
+              <tbody>
+                <tr v-for="v in batchVouchers" :key="v.id">
+                  <td><code>…{{ v.last4 }}</code></td><td>{{ v.state }}</td><td>{{ v.redeemed_at ? formatTime(v.redeemed_at) : '' }}</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          <div class="dialog-actions"><button class="btn btn-outline" type="button" @click="viewBatch = null">Close</button></div>
+        </div>
+      </AppDialog>
+
       <AppDialog v-if="issued" title="Codes (shown once)" @close="issued = null">
         <div class="stack" role="status">
           <p class="description">Download them now. They cannot be shown again.</p>
-          <div class="actions"><button class="btn" type="button" @click="download">Download CSV</button></div>
+          <div class="actions"><button class="btn" type="button" @click="download">Download CSV</button><button class="btn btn-outline" type="button" @click="printCards">Print cards</button></div>
           <ul class="codes"><li v-for="code in issued.codes" :key="code">{{ code }}</li></ul>
           <div class="dialog-actions"><button class="btn btn-outline" type="button" @click="issued = null">Close</button></div>
         </div>
@@ -390,7 +444,7 @@ onMounted(load)
         <div class="card-header"><h2>Batches</h2></div>
         <div class="table-wrap">
           <table>
-            <thead><tr><th>Pass</th><th>Value each</th><th>Made</th><th>Unused</th><th>Redeemed</th><th>Expired</th><th>Voided</th><th>Expires</th><th v-if="canVoid"><span class="sr-only">Void</span></th></tr></thead>
+            <thead><tr><th>Pass</th><th>Value each</th><th>Made</th><th>Unused</th><th>Redeemed</th><th>Expired</th><th>Voided</th><th>Expires</th><th><span class="sr-only">Vouchers</span></th><th v-if="canVoid"><span class="sr-only">Void</span></th></tr></thead>
             <tbody>
               <tr v-for="batch in batches" :key="batch.id">
                 <td><div class="cell-primary">{{ batch.plan_name }}</div><div class="cell-secondary">{{ formatDuration(batch.duration_minutes) }}</div></td>
@@ -401,6 +455,7 @@ onMounted(load)
                 <td>{{ batch.expired }}</td>
                 <td>{{ batch.voided }}</td>
                 <td>{{ formatTime(batch.expires_at) }}</td>
+                <td><button class="btn btn-outline btn-sm" type="button" @click="openVouchers(batch)">List</button></td>
                 <td v-if="canVoid"><button class="btn btn-outline btn-sm" type="button" :disabled="!batch.issued" @click="startVoid(batch)">Void…</button></td>
               </tr>
             </tbody>

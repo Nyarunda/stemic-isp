@@ -685,6 +685,40 @@ pub async fn list_batches(
     Ok(Json(rows))
 }
 
+/// One voucher of a batch. Codes are stored only as hashes, so the list shows the last four
+/// characters and what happened to it. The phone that redeemed it is not shown.
+#[derive(Serialize, sqlx::FromRow)]
+pub struct BatchVoucher {
+    pub id: Uuid,
+    pub last4: String,
+    pub state: String,
+    pub redeemed_at: Option<String>,
+}
+
+pub async fn list_batch_vouchers(
+    State(state): State<AppState>,
+    ctx: AuthContext,
+    Path((agent, batch)): Path<(Uuid, Uuid)>,
+) -> ApiResult<Json<Vec<BatchVoucher>>> {
+    let tenant = ctx.require_tenant(Permission::VouchersRead)?;
+    let mut tx = db::begin_scoped(&state.pool, &ctx.tenant_scope(tenant)).await?;
+    let rows = sqlx::query_as::<_, BatchVoucher>(
+        "SELECT v.id, v.last4, v.state, \
+                to_char(v.redeemed_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS redeemed_at \
+         FROM isp.vouchers v JOIN isp.voucher_batches b \
+           ON b.tenant_id = v.tenant_id AND b.id = v.batch_id \
+         WHERE v.tenant_id = $1 AND b.agent_id = $2 AND v.batch_id = $3 \
+         ORDER BY v.created_at, v.id LIMIT 500",
+    )
+    .bind(tenant.tenant_id)
+    .bind(agent)
+    .bind(batch)
+    .fetch_all(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(Json(rows))
+}
+
 // ----- redemption (public) -----
 
 #[derive(Deserialize)]

@@ -472,6 +472,10 @@ pub fn app(state: AppState) -> Router {
             get(vouchers::list_batches).post(vouchers::create_batch),
         )
         .route(
+            "/agents/{id}/batches/{batch}/vouchers",
+            get(vouchers::list_batch_vouchers),
+        )
+        .route(
             "/agents/{id}/batches/{batch}/voids",
             post(voucher_voids::request_void),
         )
