@@ -256,6 +256,32 @@ async fn a_batch_is_paid_from_float_and_redeems_once_with_commission_and_books()
     assert_eq!(batches.body[0]["issued"], 2);
     assert_eq!(batches.body[0]["redeemed"], 1);
 
+    // The batch's own list shows last four characters and state, never a phone or a full code.
+    let batch_id = batches.body[0]["id"].as_str().unwrap().to_string();
+    let listed = app
+        .get(
+            &format!("/api/agents/{agent}/batches/{batch_id}/vouchers"),
+            &isp.admin,
+        )
+        .await;
+    assert_eq!(listed.status, StatusCode::OK, "{:?}", listed.body);
+    let rows = listed.body.as_array().unwrap();
+    assert_eq!(rows.len(), 3);
+    assert_eq!(rows.iter().filter(|r| r["state"] == "redeemed").count(), 1);
+    assert!(rows.iter().all(|r| r["last4"].as_str().unwrap().len() == 4));
+    assert!(rows
+        .iter()
+        .all(|r| r.get("phone").is_none() && r.get("redeemed_phone").is_none()));
+    assert_eq!(
+        app.get(
+            &format!("/api/agents/{agent}/batches/{batch_id}/vouchers"),
+            &isp.viewer
+        )
+        .await
+        .status,
+        StatusCode::FORBIDDEN
+    );
+
     // The statement lists every float line with a running balance, and the totals add up to the float.
     let statement = app
         .get(&format!("/api/agents/{agent}/statement"), &isp.admin)
