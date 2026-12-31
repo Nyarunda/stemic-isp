@@ -1,0 +1,10 @@
+# /etc/wireguard/wg0.conf on the server (the host, not a container). The private key stays on the host.
+# Routers dial in: each router is a [Peer] with the address Stemic gave it on its Routers page.
+[Interface]
+Address = 100.96.0.1/16
+ListenPort = 51820
+PrivateKey = REPLACE_WITH_SERVER_PRIVATE_KEY
+
+# [Peer]
+# PublicKey = THE_ROUTERS_PUBLIC_KEY
+# AllowedIPs = 100.96.0.2/32

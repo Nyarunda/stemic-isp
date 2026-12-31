@@ -1,0 +1,8 @@
+# One block per router, each with its own long random secret (openssl rand -base64 24).
+# Copy to clients.conf (not committed) and edit. The address is the router's tunnel address from its
+# page in Stemic (100.96.x.x), never a public address.
+client oxywifi-router-1 {
+    ipaddr = 100.96.0.2
+    secret = REPLACE_WITH_A_LONG_RANDOM_SECRET
+    nas_type = other
+}
