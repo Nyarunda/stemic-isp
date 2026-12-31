@@ -240,6 +240,11 @@ pub fn app(state: AppState) -> Router {
             "/inventory/movements",
             get(routes::inventory::movements).post(routes::inventory::record_movement),
         )
+        .route(
+            "/leads",
+            get(routes::leads::list).post(routes::leads::create),
+        )
+        .route("/leads/{id}", put(routes::leads::update))
         .route("/promises", get(routes::promises::list))
         .route("/promises/{id}/cancel", post(routes::promises::cancel))
         .route(

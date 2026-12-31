@@ -23,6 +23,7 @@ const router = createRouter({
         { path: 'tickets', component: () => import('./views/TicketsView.vue'), meta: { permission: 'tickets.read' } },
         { path: 'tickets/:id', component: () => import('./views/TicketDetailView.vue'), meta: { permission: 'tickets.read' } },
         { path: 'customers', component: () => import('./views/CustomersView.vue'), meta: { permission: 'customers.read' } },
+        { path: 'leads', component: () => import('./views/LeadsView.vue'), meta: { permission: 'customers.read' } },
         { path: 'customers/import', component: () => import('./views/CustomersImportView.vue'), meta: { permission: 'customers.read' } },
         { path: 'customers/:id/billing', component: () => import('./views/CustomerBillingView.vue'), meta: { permission: 'customers.read' } },
         { path: 'reports/billing', component: () => import('./views/BillingReportView.vue'), meta: { permission: 'billing.read' } },
