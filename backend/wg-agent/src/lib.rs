@@ -21,6 +21,8 @@ pub mod live_backend;
 #[cfg(target_os = "linux")]
 pub mod postgres_lock;
 pub mod reconciliation;
+#[cfg(unix)]
+pub mod report;
 #[cfg(target_os = "linux")]
 pub mod runtime;
 #[cfg(target_os = "linux")]
