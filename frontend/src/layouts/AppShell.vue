@@ -87,6 +87,7 @@ const groups = computed<{ label: string; items: NavItem[] }[]>(() => [
       { to: '/reports/usage', label: 'Data usage', show: can('billing.read') },
       { to: '/billing/compensations', label: 'Outage credits', show: can('billing.read') },
       { to: '/mpesa', label: 'M-Pesa receipts', show: can('billing.read') },
+      { to: '/mpesa/settings', label: 'M-Pesa settings', show: can('tenant.manage') },
       { to: '/mpesa/blocked', label: 'Blocked numbers', show: can('billing.read') },
       { to: '/sms', label: 'SMS notices', show: can('tenant.read') },
       { to: '/sms/campaigns', label: 'SMS campaigns', show: can('customers.read') },
