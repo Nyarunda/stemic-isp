@@ -16,7 +16,11 @@ type Settings = {
 const settings = ref<Settings | null>(null)
 const loading = ref(true)
 const busy = ref(false)
-const dialog = ref<'settings' | 'credentials' | null>(null)
+const dialog = ref<'settings' | 'credentials' | 'address' | null>(null)
+type Callbacks = { sandbox_token_set: boolean; production_token_set: boolean; allowed_ips: string[] }
+const callbacks = ref<Callbacks | null>(null)
+// The new address is kept only while the window is open: the server shows it once and never again.
+const newAddress = ref('')
 const form = reactive({ enabled: false, paybill: '', till: '', alert: '' })
 const secret = reactive({ consumer_key: '', consumer_secret: '', passkey: '' })
 
@@ -26,6 +30,44 @@ const digits = (v: string) => v === '' || /^\d{5,7}$/.test(v.trim())
 const formOk = computed(() => digits(form.paybill) && digits(form.till) && (!form.enabled || form.paybill.trim() !== '' || form.till.trim() !== ''))
 const secretOk = computed(() => [secret.consumer_key, secret.consumer_secret, secret.passkey].every((v) => /^\S{1,200}$/.test(v.trim())))
 
+async function loadCallbacks() {
+  if (!isOwner.value) return
+  try {
+    callbacks.value = await api<Callbacks>('GET', '/mpesa/callbacks')
+  } catch {
+    // api() already toasted.
+  }
+}
+async function createAddress() {
+  if (busy.value) return
+  if (callbacks.value?.sandbox_token_set && !window.confirm('Create a new testing address? The old one stops working, and Safaricom must be told the new one (Register).')) return
+  busy.value = true
+  try {
+    const made = await api<{ confirmation_path: string }>('POST', '/mpesa/callbacks/sandbox/token')
+    newAddress.value = window.location.origin + made.confirmation_path
+    dialog.value = 'address'
+    await loadCallbacks()
+  } catch {
+    // api() already toasted.
+  } finally {
+    busy.value = false
+  }
+}
+async function registerAddress() {
+  if (busy.value) return
+  busy.value = true
+  try {
+    await api('POST', '/mpesa/callbacks/sandbox/register')
+    notify('success', 'updated')
+  } catch {
+    // api() already toasted; the server's sentence says what was missing or refused.
+  } finally {
+    busy.value = false
+  }
+}
+async function copyAddress() {
+  try { await navigator.clipboard.writeText(newAddress.value); notify('success', 'copied') } catch { notify('error', 'copyFailed') }
+}
 async function load() {
   loading.value = true
   try {
@@ -44,6 +86,7 @@ function openSettings() {
 }
 function close() {
   dialog.value = null
+  newAddress.value = ''
   Object.assign(secret, { consumer_key: '', consumer_secret: '', passkey: '' })
 }
 async function saveSettings() {
@@ -82,7 +125,7 @@ async function saveCredentials() {
     busy.value = false
   }
 }
-onMounted(load)
+onMounted(async () => { await load(); await loadCallbacks() })
 </script>
 
 <template>
@@ -115,6 +158,36 @@ onMounted(load)
       <p v-else class="card-content hint">Ask the owner of this ISP to change these.</p>
     </div>
     <p v-else-if="loading" class="hint">Loading…</p>
+
+    <div v-if="settings && isOwner && callbacks" class="card">
+      <div class="card-header"><h2>Callback address (testing)</h2></div>
+      <div class="card-content stack">
+        <p class="hint">Safaricom sends payment confirmations to a private web address that Stemic creates for you. The address is shown once, so copy it right away. Testing sends nothing to customers and moves no real money.</p>
+        <dl class="facts">
+          <div><dt>Testing address</dt><dd><span class="badge" :class="callbacks.sandbox_token_set ? 'badge-success' : 'badge-outline'">{{ callbacks.sandbox_token_set ? 'Created (hidden)' : 'Not created' }}</span></dd></div>
+          <div><dt>Live address</dt><dd><span class="badge badge-outline">Not available yet</span></dd></div>
+          <div><dt>Allowed live addresses</dt><dd>{{ callbacks.allowed_ips.length ? callbacks.allowed_ips.length + ' saved' : 'None (needed only for live)' }}</dd></div>
+        </dl>
+        <p v-if="!settings.paybill_shortcode" class="hint">Save your Paybill number under Edit settings before you register.</p>
+        <div class="actions">
+          <button class="btn btn-outline" type="button" :disabled="busy" @click="createAddress">{{ callbacks.sandbox_token_set ? 'Create a new address' : 'Create address' }}</button>
+          <button class="btn" type="button" :disabled="busy || !callbacks.sandbox_token_set || !settings.paybill_shortcode" @click="registerAddress">Register with Safaricom (testing)</button>
+        </div>
+        <p class="hint">Live use needs Safaricom's approval and the list of addresses they send from. It is not available on this page.</p>
+      </div>
+    </div>
+
+    <AppDialog v-if="dialog === 'address'" wide title="Your testing address" :busy="busy" @close="close">
+      <div class="stack">
+        <p class="callout">Copy this now. It is shown once and Stemic cannot show it again. Treat it like a password: anyone with it can send fake payment notices in testing.</p>
+        <textarea class="input mono" rows="4" readonly :value="newAddress" aria-label="Testing callback address"></textarea>
+        <div class="actions">
+          <button class="btn" type="button" @click="copyAddress">Copy</button>
+          <button class="btn btn-outline" type="button" @click="close">I have copied it</button>
+        </div>
+        <p class="hint">Next, close this and click Register with Safaricom (testing).</p>
+      </div>
+    </AppDialog>
 
     <AppDialog v-if="dialog === 'settings'" wide title="M-Pesa settings" :busy="busy" @close="close">
       <form class="dialog-form" aria-label="M-Pesa settings" @submit.prevent="saveSettings">
