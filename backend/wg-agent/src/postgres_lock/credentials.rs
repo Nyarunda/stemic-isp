@@ -16,6 +16,7 @@ use crate::AgentError;
 struct Profile {
     variable: &'static str,
     path: &'static str,
+    file: &'static str,
     service: &'static str,
     role: &'static str,
     application: &'static str,
@@ -24,6 +25,7 @@ struct Profile {
 const AGENT: Profile = Profile {
     variable: "WG_AGENT_DATABASE_URL_FILE",
     path: "/run/credentials/isp-wg-agent.service/database-url",
+    file: "database-url",
     service: "isp-wg-agent.service",
     role: "isp_wg_agent",
     application: "isp-wg-agent",
@@ -32,9 +34,20 @@ const AGENT: Profile = Profile {
 const VERIFIER: Profile = Profile {
     variable: "WG_VERIFIER_DATABASE_URL_FILE",
     path: "/run/credentials/isp-wg-helper-lab.service/database-url",
+    file: "database-url",
     service: "isp-wg-helper-lab.service",
     role: "isp_wg_verifier",
     application: "isp-wg-helper-lab",
+};
+/// Read-only login that can run only the desired-state functions. Same service directory and CA as
+/// the lock login, a different file and role.
+const READER: Profile = Profile {
+    variable: "WG_READER_DATABASE_URL_FILE",
+    path: "/run/credentials/isp-wg-agent.service/reader-database-url",
+    file: "reader-database-url",
+    service: "isp-wg-agent.service",
+    role: "isp_wg_reader",
+    application: "isp-wg-agent-reader",
 };
 const MAX_BYTES: u64 = 4096;
 const MAX_CA_BYTES: u64 = 128 * 1024;
@@ -73,6 +86,10 @@ pub(super) fn load() -> Result<PgConnectOptions, AgentError> {
     load_profile(&AGENT)
 }
 
+pub(super) fn load_reader() -> Result<PgConnectOptions, AgentError> {
+    load_profile(&READER)
+}
+
 pub(super) fn load_verifier() -> Result<PgConnectOptions, AgentError> {
     load_profile(&VERIFIER)
 }
@@ -109,7 +126,7 @@ fn load_profile(profile: &Profile) -> Result<PgConnectOptions, AgentError> {
     let credentials = directory(&run, "credentials", uid, false)?;
     let service = directory(&credentials, profile.service, uid, true)?;
     let mut text = Zeroizing::new(String::new());
-    protected_file(&service, "database-url", uid, MAX_BYTES)?
+    protected_file(&service, profile.file, uid, MAX_BYTES)?
         .take(MAX_BYTES + 1)
         .read_to_string(&mut text)
         .map_err(|_| AgentError::InvalidCredentials)?;
@@ -281,5 +298,16 @@ mod tests {
         }
         // This only constructs options; it never connects.
         assert!(parse("postgres://isp_wg_agent:fake%21@db.example.test:5432/lab").is_ok());
+    }
+
+    #[test]
+    fn each_login_accepts_only_its_own_role() {
+        let reader = "postgres://isp_wg_reader:fake@db.example.test/lab";
+        let agent = "postgres://isp_wg_agent:fake@db.example.test/lab";
+        assert!(parse_profile(reader, &READER).is_ok());
+        assert!(parse_profile(agent, &READER).is_err());
+        assert!(parse_profile(reader, &AGENT).is_err());
+        assert_ne!(READER.path, AGENT.path);
+        assert_ne!(READER.variable, AGENT.variable);
     }
 }
