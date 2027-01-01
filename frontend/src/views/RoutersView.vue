@@ -41,7 +41,6 @@ const shownRows = computed(() => {
 const next = ref<string | null>(null)
 const busy = ref(false)
 const loading = ref(false)
-const error = ref('')
 const notice = ref('')
 const mode = ref<'register' | 'edit' | 'credentials' | null>(null)
 const selected = ref<RouterInventory | null>(null)
@@ -132,7 +131,6 @@ function clearForm() {
 async function load(append = false) {
   const current = ++generation
   loading.value = true
-  error.value = ''
   if (!append) {
     rows.value = []
     next.value = null
@@ -146,8 +144,8 @@ async function load(append = false) {
     next.value = result.length === 50 ? result[result.length - 1]!.id : null
     void loadHealth(result, current)
     if (!append) void loadIncidents()
-  } catch (e) {
-    if (generation === current) error.value = e instanceof Error ? e.message : String(e)
+  } catch {
+    // api() has already shown the toast.
   } finally {
     if (generation === current) loading.value = false
   }
@@ -168,7 +166,6 @@ async function save() {
   const current = generation
   const tenantId = session.me?.active_tenant?.id
   busy.value = true
-  error.value = ''
   notice.value = ''
   try {
     if (mode.value === 'register') {
@@ -186,8 +183,8 @@ async function save() {
     clearForm()
     notice.value = 'Inventory saved. No connection to the router was made.'
     await load()
-  } catch (e) {
-    if (session.me?.active_tenant?.id === tenantId) error.value = e instanceof Error ? e.message : String(e)
+  } catch {
+    // api() has already shown the toast; the form stays open so nothing typed is lost.
   } finally {
     connection.password = ''
     busy.value = false
@@ -197,15 +194,14 @@ async function retire(row: RouterInventory) {
   if (busy.value || !window.confirm('Retire ' + row.name + '? This changes inventory only; no router configuration is modified.')) return
   const tenantId = session.me?.active_tenant?.id
   busy.value = true
-  error.value = ''
   try {
     await api<RouterInventory>('POST', '/routers/' + row.id + '/retire', { revision: row.revision })
     if (session.me?.active_tenant?.id === tenantId) {
       notice.value = 'Router retired in inventory.'
       await load()
     }
-  } catch (e) {
-    if (session.me?.active_tenant?.id === tenantId) error.value = e instanceof Error ? e.message : String(e)
+  } catch {
+    // api() has already shown the toast.
   } finally {
     busy.value = false
   }
@@ -259,11 +255,9 @@ onUnmounted(() => { generation++; clearForm() })
       <button v-if="canCredentials" class="btn" type="button" :disabled="busy" @click="openForm('register')">Register router</button>
     </div>
     <p v-if="notice" class="notice" role="status">{{ notice }}</p>
-    <p v-if="error && !mode" class="error-text" role="alert">{{ error }}</p>
 
     <AppDialog v-if="mode" wide :title="mode === 'register' ? 'Register router' : mode === 'edit' ? 'Edit inventory' : 'Replace connection and credentials'" :busy="busy" @close="clearForm">
     <form class="dialog-form" aria-label="Router" @submit.prevent="save">
-      <p v-if="error" class="error-text span-2" role="alert">{{ error }}</p>
       <p class="callout span-2">Use a dedicated, least-privilege API user and a certificate fingerprint obtained through a trusted channel. Never use an internet-facing management endpoint.</p>
       <template v-if="mode !== 'credentials'">
         <h3 class="section span-2">Identity</h3>
