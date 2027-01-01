@@ -177,7 +177,7 @@ pub async fn setup_preview(
             }
         }
         "api_ssl" => {
-            let allowed = request.allowed_from.as_deref().unwrap_or("100.96.0.0/16");
+            let allowed = request.allowed_from.as_deref().unwrap_or("100.96.0.1/32");
             checks.push(check(
                 "A certificate fingerprint is on record",
                 fingerprint.len() == 64,
@@ -185,7 +185,7 @@ pub async fn setup_preview(
             ));
             steps.push(step(
                 "Paste the certificate commands",
-                "/certificate print detail shows stemic-api with the flag T",
+                "/certificate print where name~\"stemic\" shows stemic-ca with K, A and T and stemic-api with K and I; then create the stemic-api login yourself with your own password",
             ));
             steps.push(step(
                 "Copy the fingerprint",

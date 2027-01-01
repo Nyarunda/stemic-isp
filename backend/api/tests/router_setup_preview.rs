@@ -120,7 +120,9 @@ async fn previews_are_simulated_labelled_secretless_and_audited() {
         .await;
     let text = cert.body["script"].as_str().unwrap();
     assert!(
-        text.contains("/certificate sign stemic-api") && text.contains("certificate print detail")
+        text.contains("/certificate sign stemic-api ca=stemic-ca")
+            && text.contains("certificate print detail")
+            && text.contains("address=100.96.0.1/32")
     );
     let peer = app
         .post(&url, Some(&owner), json!({"kind": "wireguard_peer"}))
