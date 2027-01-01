@@ -60,6 +60,7 @@ Open `https://admin.stemicbilling.net`, sign in, set up two-step sign-in when as
 ## Everyday
 - Update: `git pull && docker compose up -d --build` (migrations run first, automatically).
 - Logs: `docker compose logs -f api`.
+- Backup from the screen: Platform health > Backups > "Back up now" records a request; `./backup-watch.sh` (schedule it every minute: `* * * * *  cd /opt/stemic/deploy/docker && ./backup-watch.sh >> /var/log/stemic-backup.log 2>&1`) carries it out by running `./backup.sh`. The app never runs a dump itself and has no access to the database owner or the dumps.
 - Backup: `./backup.sh` (schedule daily with cron, copy a recent file off the server). Each good run also records its time and size in `/var/lib/stemic-backup-status/last-backup`, which Platform health shows as "Recent database backup" (it warns after 36 hours; it does not prove a restore works or that a copy is off the server). Restore and the
   monthly restore check: `docs/operations.md`. Restoring needs the master key from your off-server copy.
 - Stop: `docker compose down` (the data volume stays; `down -v` would delete it, never use it).

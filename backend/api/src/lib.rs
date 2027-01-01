@@ -95,6 +95,10 @@ pub fn app(state: AppState) -> Router {
             get(routes::platform_health::readiness),
         )
         .route("/platform/health", get(routes::platform_health::health))
+        .route(
+            "/platform/backups",
+            get(routes::platform_backups::get).post(routes::platform_backups::request),
+        )
         .route("/host", get(routes::hosts::whoami))
         .route("/address", get(routes::hosts::mine))
         .route("/online", get(routes::online::list))
