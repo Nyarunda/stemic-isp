@@ -3,11 +3,15 @@ FROM debian:bookworm-slim
 RUN apt-get update \
  && apt-get install -y --no-install-recommends freeradius freeradius-rest ca-certificates \
  && rm -rf /var/lib/apt/lists/*
-RUN rm -f /etc/freeradius/sites-enabled/* /etc/freeradius/mods-enabled/stemic_rest
-COPY deploy/docker/radius/stemic_rest /etc/freeradius/mods-available/stemic_rest
-COPY deploy/docker/radius/site-stemic /etc/freeradius/sites-available/stemic
-RUN ln -s ../mods-available/stemic_rest /etc/freeradius/mods-enabled/stemic_rest \
- && ln -s ../sites-available/stemic /etc/freeradius/sites-enabled/stemic
+# Only the modules our site uses stay enabled (the defaults such as eap need sections we do not have).
+# Debian keeps the configuration under /etc/freeradius/3.0. Fail the build here if that ever moves.
+RUN test -d /etc/freeradius/3.0/mods-enabled && test -d /etc/freeradius/3.0/sites-enabled \
+ && rm -f /etc/freeradius/3.0/sites-enabled/* \
+ && find /etc/freeradius/3.0/mods-enabled -mindepth 1 ! -name always ! -name attr_filter -delete
+COPY deploy/docker/radius/stemic_rest /etc/freeradius/3.0/mods-available/stemic_rest
+COPY deploy/docker/radius/site-stemic /etc/freeradius/3.0/sites-available/stemic
+RUN ln -s ../mods-available/stemic_rest /etc/freeradius/3.0/mods-enabled/stemic_rest \
+ && ln -s ../sites-available/stemic /etc/freeradius/3.0/sites-enabled/stemic
 COPY deploy/docker/radius/entrypoint.sh /entrypoint.sh
 RUN chmod 0755 /entrypoint.sh
 EXPOSE 1812/udp 1813/udp

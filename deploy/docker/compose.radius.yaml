@@ -13,7 +13,7 @@ services:
     environment:
       RADIUS_AUTH_TOKEN: ${RADIUS_AUTH_TOKEN:?run ./make-env.sh first}
     volumes:
-      - ./radius/clients.conf:/etc/freeradius/clients.conf:ro
+      - ./radius/clients.conf:/etc/freeradius/3.0/clients.conf:ro
     ports:
       - "${RADIUS_TUNNEL_IP:-100.96.0.1}:1812:1812/udp"
       - "${RADIUS_TUNNEL_IP:-100.96.0.1}:1813:1813/udp"
