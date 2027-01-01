@@ -1,0 +1,7 @@
+[Unit]
+Description=Match WireGuard peers to the routers registered in Stemic
+After=docker.service wg-quick@wg0.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/stemic-wg-sync

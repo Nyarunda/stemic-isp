@@ -1,8 +1,10 @@
-# One block per router, each with its own long random secret (openssl rand -base64 24).
-# Copy to clients.conf (not committed) and edit. The address is the router's tunnel address from its
-# page in Stemic (100.96.x.x), never a public address.
-client oxywifi-router-1 {
-    ipaddr = 100.96.0.2
+# One entry for every router on the tunnel. Only a router that holds a registered WireGuard key can send
+# packets from its tunnel address, so the tunnel already proves which router is calling; one shared
+# secret for the tunnel network means adding a router needs no edit here.
+# Copy to clients.conf (not committed) and replace the secret with a long random one
+# (the README command does it). It is also the secret in each router's RADIUS settings.
+client tunnel {
+    ipaddr = 100.96.0.0/16
     secret = REPLACE_WITH_A_LONG_RANDOM_SECRET
     nas_type = other
 }

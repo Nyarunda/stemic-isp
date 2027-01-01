@@ -80,7 +80,7 @@ Do this only after the tunnel is up (`wireguard/README.md`) and you have decided
 router. It answers one question for the API ("may this login in?") and keeps usage counters; it never changes a router.
 ```
 cp radius/clients.conf.example radius/clients.conf
-nano radius/clients.conf            # one block per router: its tunnel address and its own long secret
+sed -i "s|REPLACE_WITH_A_LONG_RANDOM_SECRET|$(openssl rand -base64 24)|" radius/clients.conf   # one entry covers every router on the tunnel
 nano .env                           # change COMPOSE_FILE to compose.yaml:compose.https.yaml:compose.radius.yaml
 docker compose up -d --build radius
 docker compose logs --tail 20 radius

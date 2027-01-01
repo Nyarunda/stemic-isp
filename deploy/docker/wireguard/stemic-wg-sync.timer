@@ -1,0 +1,10 @@
+[Unit]
+Description=Every minute, match WireGuard peers to Stemic's router list
+
+[Timer]
+OnBootSec=30
+OnUnitActiveSec=60
+AccuracySec=5
+
+[Install]
+WantedBy=timers.target
