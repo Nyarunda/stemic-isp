@@ -1,14 +1,18 @@
 //! Bounded, dry-run reconciliation controller. Only injected snapshots.
-//! No executor, kernel mutation, network I/O or database writes.
+//! `apply_cycle` can change the interface only through a `HostApply` implementation and only with an
+//! `Activation` token; otherwise (and by default) it is the same dry run as `cycle`.
 
+use std::net::IpAddr;
 use std::time::{Duration, Instant};
 
 use isp_domain::wireguard::{
-    reconcile, DesiredPeer, ObservedPeer, Plan, MAX_ALLOWED_IPS, MAX_BATCH, MAX_PEERS,
+    reconcile, DesiredPeer, ObservedPeer, Plan, PublicKey, MAX_ALLOWED_IPS, MAX_BATCH, MAX_PEERS,
 };
 use tokio::time::timeout;
 
-use crate::{AgentError, DryRun, DryRunSummary, LockBackend, Operation, CALL_DEADLINE};
+use crate::{
+    AgentError, DryRun, DryRunSummary, LockBackend, Operation, OperationKind, CALL_DEADLINE,
+};
 
 const MAX_SNAPSHOT_AGE: Duration = Duration::from_secs(5);
 
@@ -38,6 +42,10 @@ pub enum ReconcileError {
     Timeout,
     Lock(AgentError),
     Stopped,
+    /// The host refused or failed an operation. Nothing is retried.
+    Host,
+    /// After applying, the interface did not show the expected result.
+    Verification,
 }
 
 impl DesiredSnapshot {
@@ -118,6 +126,48 @@ pub struct BatchPreview {
     pub operations: usize,
 }
 
+/// The host side of live mode: three typed operations and a public-only observation.
+pub struct HostFault;
+
+pub trait HostApply {
+    fn add(&mut self, peer: &DesiredPeer) -> Result<(), HostFault>;
+    fn remove(&mut self, key: &PublicKey) -> Result<(), HostFault>;
+    fn observe(&mut self) -> Result<Vec<ObservedPeer>, HostFault>;
+}
+
+/// Live changes need this token. It can only be made from the exact confirmation text, which the
+/// executable may pass only after the independent review and the owner's written activation.
+pub struct Activation(());
+
+impl Activation {
+    pub const PHRASE: &'static str = "LIVE-AFTER-REVIEW-AND-OWNER-AUTHORISATION";
+
+    pub fn confirm(text: &str) -> Option<Self> {
+        (text == Self::PHRASE).then_some(Self(()))
+    }
+}
+
+pub enum ApplyMode {
+    /// Plan and check locks, but change nothing. This is the default.
+    DryRun,
+    Live(Activation),
+}
+
+/// Counts only: no keys, addresses or commands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ApplyOutcome {
+    pub preview: BatchPreview,
+    pub applied: usize,
+    pub verified: bool,
+}
+
+struct Planned {
+    preview: BatchPreview,
+    operations: Vec<Operation>,
+    desired: DesiredSnapshot,
+    observed: ObservedSnapshot,
+}
+
 pub struct Reconciliation<B: LockBackend, S: SnapshotSource> {
     run: DryRun<B>,
     source: S,
@@ -161,14 +211,14 @@ impl<B: LockBackend, S: SnapshotSource> Reconciliation<B, S> {
             return Err(ReconcileError::Stopped);
         }
         self.stopped = true;
-        let result = self.cycle_inner().await?;
+        let result = self.cycle_inner().await?.preview;
         self.last_sequence = result.observation_sequence;
         self.last_revision = result.revision;
         self.stopped = false;
         Ok(result)
     }
 
-    async fn cycle_inner(&mut self) -> Result<BatchPreview, ReconcileError> {
+    async fn cycle_inner(&mut self) -> Result<Planned, ReconcileError> {
         self.run
             .preview(&Operation::show())
             .await
@@ -239,11 +289,81 @@ impl<B: LockBackend, S: SnapshotSource> Reconciliation<B, S> {
             .await
             .map_err(ReconcileError::Lock)?;
         self.check_revision(&desired, &observed).await?;
-        Ok(BatchPreview {
+        let preview = BatchPreview {
             revision: desired.revision,
             observation_sequence: observed.sequence,
             kind,
             operations: operations.len(),
+        };
+        Ok(Planned {
+            preview,
+            operations,
+            desired,
+            observed,
+        })
+    }
+
+    /// One cycle that may change the interface. Dry-run mode does exactly what `cycle` does. In live
+    /// mode each operation is preceded by a revision, freshness, lock and interface check, removals are
+    /// a separate cycle from additions, the result is observed again, and any failure or surprise stops
+    /// the controller. Nothing is retried.
+    pub async fn apply_cycle<H: HostApply>(
+        &mut self,
+        host: &mut H,
+        mode: &ApplyMode,
+    ) -> Result<ApplyOutcome, ReconcileError> {
+        if self.stopped {
+            return Err(ReconcileError::Stopped);
+        }
+        self.stopped = true;
+        let planned = self.cycle_inner().await?;
+        let mut applied = 0usize;
+        let mut verified = false;
+        if matches!(mode, ApplyMode::Live(_)) {
+            for operation in &planned.operations {
+                self.check_revision(&planned.desired, &planned.observed)
+                    .await?;
+                self.run
+                    .preview(operation)
+                    .await
+                    .map_err(ReconcileError::Lock)?;
+                match &operation.0 {
+                    OperationKind::Add(peer) => host.add(peer),
+                    OperationKind::Remove(key) => host.remove(key),
+                    OperationKind::Show => Ok(()),
+                }
+                .map_err(|_| ReconcileError::Host)?;
+                applied += 1;
+            }
+            if applied > 0 {
+                self.run
+                    .preview(&Operation::show())
+                    .await
+                    .map_err(ReconcileError::Lock)?;
+                let after = host.observe().map_err(|_| ReconcileError::Host)?;
+                for operation in &planned.operations {
+                    let ok = match &operation.0 {
+                        OperationKind::Remove(key) => !after.iter().any(|p| p.public_key == *key),
+                        OperationKind::Add(peer) => after.iter().any(|p| {
+                            p.public_key == peer.public_key
+                                && p.allowed_ips == [(IpAddr::V4(peer.tunnel_ip), 32)]
+                        }),
+                        OperationKind::Show => true,
+                    };
+                    if !ok {
+                        return Err(ReconcileError::Verification);
+                    }
+                }
+                verified = true;
+            }
+        }
+        self.last_sequence = planned.preview.observation_sequence;
+        self.last_revision = planned.preview.revision;
+        self.stopped = false;
+        Ok(ApplyOutcome {
+            preview: planned.preview,
+            applied,
+            verified,
         })
     }
 
@@ -600,5 +720,145 @@ mod tests {
             .is_err());
         assert_eq!(loop_.cycle().await, Err(ReconcileError::Stopped));
         assert_eq!(loop_.shutdown().await, Ok(()));
+    }
+
+    struct MockHost {
+        state: Vec<ObservedPeer>,
+        calls: Vec<&'static str>,
+        fail_at: Option<usize>,
+        ignore_removes: bool,
+        lose_lock: Option<Rc<Cell<bool>>>,
+    }
+
+    impl MockHost {
+        fn new(state: Vec<ObservedPeer>) -> Self {
+            Self {
+                state,
+                calls: Vec::new(),
+                fail_at: None,
+                ignore_removes: false,
+                lose_lock: None,
+            }
+        }
+        fn step(&mut self, name: &'static str) -> Result<(), HostFault> {
+            if self.fail_at == Some(self.calls.len()) {
+                return Err(HostFault);
+            }
+            self.calls.push(name);
+            if let Some(lock) = &self.lose_lock {
+                lock.set(false);
+            }
+            Ok(())
+        }
+    }
+
+    impl HostApply for MockHost {
+        fn add(&mut self, peer: &DesiredPeer) -> Result<(), HostFault> {
+            self.step("add")?;
+            self.state.push(observed(peer));
+            Ok(())
+        }
+        fn remove(&mut self, key: &PublicKey) -> Result<(), HostFault> {
+            self.step("remove")?;
+            if !self.ignore_removes {
+                self.state.retain(|p| p.public_key != *key);
+            }
+            Ok(())
+        }
+        fn observe(&mut self) -> Result<Vec<ObservedPeer>, HostFault> {
+            Ok(self.state.clone())
+        }
+    }
+
+    fn live() -> ApplyMode {
+        let Some(token) = Activation::confirm(Activation::PHRASE) else {
+            panic!("phrase");
+        };
+        ApplyMode::Live(token)
+    }
+
+    fn removal_source() -> Source {
+        Source {
+            desired: vec![desired(2, 3)],
+            revision: 1,
+            observations: VecDeque::from([
+                (1, vec![observed(&desired(1, 2)), observed(&desired(3, 4))]),
+                (2, vec![]),
+            ]),
+            ..Source::default()
+        }
+    }
+
+    #[tokio::test]
+    async fn dry_run_changes_nothing_and_activation_needs_the_exact_phrase() {
+        assert!(Activation::confirm("yes").is_none());
+        assert!(Activation::confirm("").is_none());
+        let (mut loop_, _) = controller(removal_source()).await;
+        let mut host = MockHost::new(vec![]);
+        let out = loop_.apply_cycle(&mut host, &ApplyMode::DryRun).await;
+        assert_eq!(
+            out.map(|o| (o.preview.kind, o.applied, o.verified)),
+            Ok((BatchKind::Remove, 0, false))
+        );
+        assert!(host.calls.is_empty());
+    }
+
+    #[tokio::test]
+    async fn live_removals_are_applied_then_verified() {
+        let (mut loop_, _) = controller(removal_source()).await;
+        let mut host = MockHost::new(vec![observed(&desired(1, 2)), observed(&desired(3, 4))]);
+        let out = loop_.apply_cycle(&mut host, &live()).await;
+        assert_eq!(out.map(|o| (o.applied, o.verified)), Ok((2, true)));
+        assert_eq!(host.calls, ["remove", "remove"]);
+        assert!(host.state.is_empty());
+        // additions are a separate, later cycle
+        let out = loop_.apply_cycle(&mut host, &live()).await;
+        assert_eq!(
+            out.map(|o| (o.preview.kind, o.applied, o.verified)),
+            Ok((BatchKind::Add, 1, true))
+        );
+        assert_eq!(host.calls, ["remove", "remove", "add"]);
+    }
+
+    #[tokio::test]
+    async fn a_lost_lock_stops_before_the_next_change() {
+        let (mut loop_, active) = controller(removal_source()).await;
+        let mut host = MockHost::new(vec![observed(&desired(1, 2)), observed(&desired(3, 4))]);
+        host.lose_lock = Some(active);
+        let out = loop_.apply_cycle(&mut host, &live()).await;
+        assert_eq!(out, Err(ReconcileError::Lock(AgentError::LockLost)));
+        assert_eq!(host.calls.len(), 1);
+        assert_eq!(
+            loop_.apply_cycle(&mut host, &live()).await,
+            Err(ReconcileError::Stopped)
+        );
+    }
+
+    #[tokio::test]
+    async fn a_host_failure_or_unexpected_result_stops_without_retry() {
+        let (mut loop_, _) = controller(removal_source()).await;
+        let mut host = MockHost::new(vec![observed(&desired(1, 2)), observed(&desired(3, 4))]);
+        host.fail_at = Some(1);
+        assert_eq!(
+            loop_.apply_cycle(&mut host, &live()).await,
+            Err(ReconcileError::Host)
+        );
+        assert_eq!(host.calls.len(), 1);
+        assert_eq!(
+            loop_.apply_cycle(&mut host, &live()).await,
+            Err(ReconcileError::Stopped)
+        );
+
+        let (mut loop_, _) = controller(removal_source()).await;
+        let mut host = MockHost::new(vec![observed(&desired(1, 2)), observed(&desired(3, 4))]);
+        host.ignore_removes = true;
+        assert_eq!(
+            loop_.apply_cycle(&mut host, &live()).await,
+            Err(ReconcileError::Verification)
+        );
+        assert_eq!(
+            loop_.apply_cycle(&mut host, &live()).await,
+            Err(ReconcileError::Stopped)
+        );
     }
 }

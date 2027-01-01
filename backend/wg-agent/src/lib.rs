@@ -223,9 +223,9 @@ impl OwnershipRecord {
 /// Fixed typed operations. Construction checks peer shape, not tenant
 /// authorization; the future adapter must accept only trusted planner output
 /// from a fresh desired snapshot. This increment only previews operations.
-pub struct Operation(OperationKind);
+pub struct Operation(pub(crate) OperationKind);
 
-enum OperationKind {
+pub(crate) enum OperationKind {
     Show,
     Add(DesiredPeer),
     Remove(PublicKey),

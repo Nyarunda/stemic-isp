@@ -273,6 +273,18 @@ impl WgHost {
     }
 }
 
+impl crate::reconciliation::HostApply for WgHost {
+    fn add(&mut self, peer: &DesiredPeer) -> Result<(), crate::reconciliation::HostFault> {
+        WgHost::add(self, peer).map_err(|_| crate::reconciliation::HostFault)
+    }
+    fn remove(&mut self, key: &PublicKey) -> Result<(), crate::reconciliation::HostFault> {
+        WgHost::remove(self, key).map_err(|_| crate::reconciliation::HostFault)
+    }
+    fn observe(&mut self) -> Result<Vec<ObservedPeer>, crate::reconciliation::HostFault> {
+        WgHost::observe(self).map_err(|_| crate::reconciliation::HostFault)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
