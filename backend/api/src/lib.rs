@@ -645,6 +645,11 @@ pub fn app(state: AppState) -> Router {
                 .layer(DefaultBodyLimit::max(crate::mpesa_c2b::MAX_BODY_BYTES)),
         )
         .route(
+            "/api/public/pay-callbacks/{tenant_id}/{token}/validation",
+            post(mpesa_callbacks::validation)
+                .layer(DefaultBodyLimit::max(crate::mpesa_c2b::MAX_BODY_BYTES)),
+        )
+        .route(
             "/api/public/pay-callbacks/{tenant_id}/{token}/stk/{request_id}",
             post(mpesa_callbacks::stk_result)
                 .layer(DefaultBodyLimit::max(crate::mpesa_c2b::MAX_BODY_BYTES)),

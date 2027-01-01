@@ -76,14 +76,16 @@ pub mod contract {
         })
     }
 
-    /// Only the confirmation address is registered: this system has no
-    /// validation endpoint, and a payment must never be stored before it is
-    /// complete.
-    pub fn register_body(shortcode: &str, confirmation_url: &str) -> Value {
+    /// Safaricom's register call takes both addresses. The validation address
+    /// only ever answers "accepted" and stores nothing (a payment is stored only
+    /// by the confirmation, after it is complete), and `ResponseType` is
+    /// `Completed`, so a payment is never held back waiting for it.
+    pub fn register_body(shortcode: &str, confirmation_url: &str, validation_url: &str) -> Value {
         json!({
             "ShortCode": shortcode,
             "ResponseType": "Completed",
             "ConfirmationURL": confirmation_url,
+            "ValidationURL": validation_url,
         })
     }
 }
@@ -580,7 +582,8 @@ impl DarajaTransport for HttpTransport {
     ) -> BoxFuture<'a, Result<(), TransportError>> {
         Box::pin(async move {
             let url = format!("{}{}", self.config.public_base, request.confirmation_path);
-            let body = contract::register_body(&request.shortcode, &url);
+            let validation = url.trim_end_matches("/confirmation").to_string() + "/validation";
+            let body = contract::register_body(&request.shortcode, &url, &validation);
             self.post(
                 request.tenant_id,
                 &request.environment,

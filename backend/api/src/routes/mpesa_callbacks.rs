@@ -442,6 +442,19 @@ async fn admit(
     Ok(environment)
 }
 
+/// Safaricom asks for a validation address when URLs are registered. This one
+/// checks the same secret and source rules as the confirmation address, stores
+/// nothing, and always answers "accepted".
+pub async fn validation(
+    State(state): State<AppState>,
+    meta: ClientMeta,
+    Path((tenant_id, token)): Path<(Uuid, String)>,
+    body: Bytes,
+) -> ApiResult<Json<Value>> {
+    admit(&state, &meta, tenant_id, &token, body.len()).await?;
+    Ok(Json(contract::acknowledgement()))
+}
+
 pub async fn confirmation(
     State(state): State<AppState>,
     meta: ClientMeta,
