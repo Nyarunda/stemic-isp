@@ -24,12 +24,37 @@ pub enum HostError {
     Timeout,
     Failed,
     BadOutput,
+    /// The interface is not the one this agent was set up to own. Nothing is changed.
+    NotOwned,
+}
+
+/// What the agent was set up to own. Checked before every change; the agent never adopts an interface.
+pub struct Ownership {
+    pub expected_key: PublicKey,
+    pub expected_index: u32,
+    /// Namespace link text such as `net:[4026532000]`, as read from the agent's own namespace link.
+    pub expected_netns: String,
+    pub sys_root: PathBuf,
+    pub netns_link: PathBuf,
+}
+
+impl Ownership {
+    pub fn system(expected_key: PublicKey, expected_index: u32, expected_netns: &str) -> Self {
+        Self {
+            expected_key,
+            expected_index,
+            expected_netns: expected_netns.to_string(),
+            sys_root: PathBuf::from("/sys"),
+            netns_link: PathBuf::from("/proc/self/ns/net"),
+        }
+    }
 }
 
 pub struct WgHost {
     program: PathBuf,
     iface: String,
     deadline: Duration,
+    ownership: Ownership,
 }
 
 fn valid_iface(name: &str) -> bool {
@@ -93,15 +118,55 @@ pub fn decode_key(text: &str) -> Option<PublicKey> {
 
 impl WgHost {
     /// `program` must be an absolute path to `wg`; `iface` is the one configured interface name.
-    pub fn new(program: &Path, iface: &str, deadline: Duration) -> Result<Self, HostError> {
-        if !program.is_absolute() || !valid_iface(iface) || deadline.is_zero() {
+    pub fn new(
+        program: &Path,
+        iface: &str,
+        deadline: Duration,
+        ownership: Ownership,
+    ) -> Result<Self, HostError> {
+        if !program.is_absolute()
+            || !valid_iface(iface)
+            || deadline.is_zero()
+            || ownership.expected_key == [0; 32]
+            || ownership.expected_index == 0
+            || !ownership.sys_root.is_absolute()
+        {
             return Err(HostError::InvalidConfig);
         }
         Ok(Self {
             program: program.to_path_buf(),
             iface: iface.to_string(),
             deadline,
+            ownership,
         })
+    }
+
+    /// Confirms the interface is the owned one: this namespace, the pinned index, type wireguard and the
+    /// expected public key. Any difference, or anything unreadable, is `NotOwned`.
+    pub fn verify(&self) -> Result<(), HostError> {
+        let o = &self.ownership;
+        let ns = std::fs::read_link(&o.netns_link).map_err(|_| HostError::NotOwned)?;
+        if ns.to_string_lossy() != o.expected_netns {
+            return Err(HostError::NotOwned);
+        }
+        let dir = o.sys_root.join("class/net").join(&self.iface);
+        let index =
+            std::fs::read_to_string(dir.join("ifindex")).map_err(|_| HostError::NotOwned)?;
+        if index.trim().parse::<u32>().ok() != Some(o.expected_index) {
+            return Err(HostError::NotOwned);
+        }
+        let uevent =
+            std::fs::read_to_string(dir.join("uevent")).map_err(|_| HostError::NotOwned)?;
+        if !uevent.lines().any(|l| l == "DEVTYPE=wireguard") {
+            return Err(HostError::NotOwned);
+        }
+        let text = self
+            .run(&["show", &self.iface, "public-key"])
+            .map_err(|_| HostError::NotOwned)?;
+        if decode_key(text.trim()) != Some(o.expected_key) {
+            return Err(HostError::NotOwned);
+        }
+        Ok(())
     }
 
     fn run(&self, args: &[&str]) -> Result<String, HostError> {
@@ -149,6 +214,7 @@ impl WgHost {
     /// Public keys and allowed addresses of every peer on the interface. Anything unexpected is an error,
     /// never an empty list.
     pub fn observe(&self) -> Result<Vec<ObservedPeer>, HostError> {
+        self.verify()?;
         let text = self.run(&["show", &self.iface, "allowed-ips"])?;
         let mut peers = Vec::new();
         for line in text.lines() {
@@ -189,6 +255,7 @@ impl WgHost {
         {
             return Err(HostError::InvalidArgument);
         }
+        self.verify()?;
         let key = encode_key(&peer.public_key);
         let allowed = format!("{}/32", peer.tunnel_ip);
         self.run(&["set", &self.iface, "peer", &key, "allowed-ips", &allowed])
@@ -199,6 +266,7 @@ impl WgHost {
         if *key == [0; 32] {
             return Err(HostError::InvalidArgument);
         }
+        self.verify()?;
         let key = encode_key(key);
         self.run(&["set", &self.iface, "peer", &key, "remove"])
             .map(|_| ())
@@ -226,11 +294,68 @@ mod tests {
         let log = dir.join("args.txt");
         fs::write(
             &program,
-            format!("#!/bin/sh\necho \"$@\" >> '{}'\n{body}\n", log.display()),
+            format!(
+                "#!/bin/sh\nif [ \"$3\" = public-key ]; then echo '{}'; exit 0; fi\necho \"$@\" >> '{}'\n{body}\n",
+                encode_key(&key(9)),
+                log.display()
+            ),
         )
         .unwrap();
         fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
         (program, log)
+    }
+
+    fn ownership_for(program: &Path) -> Ownership {
+        let dir = program.parent().unwrap();
+        let net = dir.join("sys/class/net/wg0");
+        fs::create_dir_all(&net).unwrap();
+        fs::write(net.join("ifindex"), "7\n").unwrap();
+        fs::write(net.join("uevent"), "DEVTYPE=wireguard\nINTERFACE=wg0\n").unwrap();
+        let _ = fs::remove_file(dir.join("ns"));
+        std::os::unix::fs::symlink("net:[42]", dir.join("ns")).unwrap();
+        Ownership {
+            expected_key: key(9),
+            expected_index: 7,
+            expected_netns: "net:[42]".to_string(),
+            sys_root: dir.join("sys"),
+            netns_link: dir.join("ns"),
+        }
+    }
+
+    fn owned_host(program: &Path, deadline: Duration) -> WgHost {
+        WgHost::new(program, "wg0", deadline, ownership_for(program)).unwrap()
+    }
+
+    #[test]
+    fn a_different_interface_is_never_touched() {
+        let (program, log) = stub("owner", "exit 0");
+        let d = Duration::from_secs(5);
+        let peer = DesiredPeer {
+            public_key: key(3),
+            tunnel_ip: Ipv4Addr::new(100, 96, 1, 9),
+        };
+        assert!(owned_host(&program, d).add(&peer).is_ok());
+        for change in ["index", "type", "namespace", "key"] {
+            let mut o = ownership_for(&program);
+            match change {
+                "index" => o.expected_index = 8,
+                "type" => {
+                    fs::write(o.sys_root.join("class/net/wg0/uevent"), "DEVTYPE=bridge\n").unwrap()
+                }
+                "namespace" => o.expected_netns = "net:[43]".into(),
+                _ => o.expected_key = key(10),
+            }
+            let h = WgHost::new(&program, "wg0", d, o).unwrap();
+            assert_eq!(h.add(&peer), Err(HostError::NotOwned), "{change}");
+            assert_eq!(h.remove(&key(3)), Err(HostError::NotOwned), "{change}");
+            assert_eq!(h.observe(), Err(HostError::NotOwned), "{change}");
+        }
+        let mut o = ownership_for(&program);
+        o.sys_root = program.parent().unwrap().join("missing");
+        let h = WgHost::new(&program, "wg0", d, o).unwrap();
+        assert_eq!(h.remove(&key(3)), Err(HostError::NotOwned));
+        // only the one good add reached the program
+        assert_eq!(fs::read_to_string(&log).unwrap().lines().count(), 1);
     }
 
     #[test]
@@ -247,16 +372,31 @@ mod tests {
     #[test]
     fn config_must_be_absolute_and_interface_simple() {
         let d = Duration::from_secs(1);
-        assert!(WgHost::new(Path::new("wg"), "wg0", d).is_err());
-        assert!(WgHost::new(Path::new("/usr/bin/wg"), "wg0; rm", d).is_err());
-        assert!(WgHost::new(Path::new("/usr/bin/wg"), "", d).is_err());
-        assert!(WgHost::new(Path::new("/usr/bin/wg"), "wg0", d).is_ok());
+        let o = || Ownership::system(key(9), 7, "net:[42]");
+        assert!(WgHost::new(Path::new("wg"), "wg0", d, o()).is_err());
+        assert!(WgHost::new(Path::new("/usr/bin/wg"), "wg0; rm", d, o()).is_err());
+        assert!(WgHost::new(Path::new("/usr/bin/wg"), "", d, o()).is_err());
+        assert!(WgHost::new(
+            Path::new("/usr/bin/wg"),
+            "wg0",
+            d,
+            Ownership::system([0; 32], 7, "n")
+        )
+        .is_err());
+        assert!(WgHost::new(
+            Path::new("/usr/bin/wg"),
+            "wg0",
+            d,
+            Ownership::system(key(9), 0, "n")
+        )
+        .is_err());
+        assert!(WgHost::new(Path::new("/usr/bin/wg"), "wg0", d, o()).is_ok());
     }
 
     #[test]
     fn add_and_remove_use_fixed_typed_arguments() {
         let (program, log) = stub("args", "exit 0");
-        let host = WgHost::new(&program, "wg0", Duration::from_secs(5)).unwrap();
+        let host = owned_host(&program, Duration::from_secs(5));
         let k = key(3);
         host.add(&DesiredPeer {
             public_key: k,
@@ -279,7 +419,7 @@ mod tests {
     #[test]
     fn addresses_outside_the_overlay_never_reach_the_program() {
         let (program, log) = stub("bad", "exit 0");
-        let host = WgHost::new(&program, "wg0", Duration::from_secs(5)).unwrap();
+        let host = owned_host(&program, Duration::from_secs(5));
         for ip in [
             Ipv4Addr::new(10, 0, 0, 5),
             Ipv4Addr::new(100, 96, 0, 1),
@@ -309,7 +449,7 @@ mod tests {
             encode_key(&k2)
         );
         let (program, log) = stub("obs", &body);
-        let host = WgHost::new(&program, "wg0", Duration::from_secs(5)).unwrap();
+        let host = owned_host(&program, Duration::from_secs(5));
         let peers = host.observe().unwrap();
         assert_eq!(peers.len(), 2);
         assert_eq!(peers[0].public_key, k1);
@@ -324,17 +464,17 @@ mod tests {
         );
 
         let (program, _) = stub("garbage", "echo 'not a peer line'");
-        let host = WgHost::new(&program, "wg0", Duration::from_secs(5)).unwrap();
+        let host = owned_host(&program, Duration::from_secs(5));
         assert_eq!(host.observe(), Err(HostError::BadOutput));
         let (program, _) = stub("fail", "exit 1");
-        let host = WgHost::new(&program, "wg0", Duration::from_secs(5)).unwrap();
+        let host = owned_host(&program, Duration::from_secs(5));
         assert_eq!(host.observe(), Err(HostError::Failed));
     }
 
     #[test]
     fn a_program_that_hangs_is_stopped_at_the_deadline() {
         let (program, _) = stub("hang", "sleep 30");
-        let host = WgHost::new(&program, "wg0", Duration::from_millis(200)).unwrap();
+        let host = owned_host(&program, Duration::from_millis(200));
         let started = Instant::now();
         assert_eq!(host.observe(), Err(HostError::Timeout));
         assert!(started.elapsed() < Duration::from_secs(5));
