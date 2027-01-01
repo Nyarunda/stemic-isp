@@ -23,14 +23,17 @@ report "applied" back to Stemic (`docs/wg-agent-reporting-gate.md`).
 ## Steps
 
 1. **Build** the agent: `cargo build --release --locked -p isp-wg-agent`, and copy
-   `target/release/isp-wg-agent` to `/usr/local/libexec/isp-wg-agent` (root-owned, mode 0755).
+   `target/release/isp-wg-agent` to `/usr/local/libexec/isp-wg-agent` (root-owned, mode 0755). The binary comes from the normal Rust build; the unit file does not build it, and
+   `systemd-analyze verify` will warn that it is missing until you copy it.
 2. **User:** `useradd --system --no-create-home --shell /usr/sbin/nologin isp-wg-agent`.
-3. **Interface and namespace** (owner, by hand, under the lab rules): create namespace `stemic-mgmt`, the
+3. **Interface and namespace** (owner, by hand, under the lab rules). Do not reuse `wg0`: the agent refuses it at
+   startup (exit 4), so create a new one first. Create namespace `stemic-mgmt`, the
    interface `wg-stemic` inside it with its own private key and the listen port, and the addressing of the
    overlay (`100.96.0.1/16`). The private key stays on the host and is never given to the agent or to Stemic.
 4. **Database logins:** review and run `provision-logins.sql.example` as a database administrator, with the
    passwords supplied as variables.
-5. **Credentials:** put three files in `/etc/isp-wg-agent/credentials/`, owned by root, mode 0400:
+5. **Credentials:** put three files in `/etc/isp-wg-agent/credentials/`, owned by root, mode exactly 0400 (the loader rejects 0600 or anything else, and group- or
+   world-writable parent directories; systemd's copy for the service is 0400 as well):
    `database-url` (`postgres://isp_wg_agent:...@host:5432/isp`), `reader-database-url`
    (`postgres://isp_wg_reader:...@host:5432/isp`) and `ca.pem` (the CA that signed the database certificate).
    The URLs must have no query string; TLS is always `verify-full`. Do not put any of this in `agent.env`.
