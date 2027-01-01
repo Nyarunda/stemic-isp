@@ -1,0 +1,67 @@
+# Stemic WireGuard peer agent. Files only: installing and starting this is gated on the independent review
+# and the owner's written authorisation (see README.md). Without WG_AGENT_LIVE it only plans and checks;
+# it never changes the interface.
+[Unit]
+Description=Stemic WireGuard peer agent (dry run unless activated)
+Documentation=file:///opt/stemic/deploy/wg-agent/README.md
+After=network-online.target
+Wants=network-online.target
+ConditionPathExists=/etc/isp-wg-agent/agent.env
+StartLimitIntervalSec=600
+StartLimitBurst=5
+
+[Service]
+Type=simple
+User=isp-wg-agent
+Group=isp-wg-agent
+ExecStart=/usr/local/libexec/isp-wg-agent
+# Non-secret settings only (program, interface, expected key, index, namespace, interval, and, after
+# authorisation, WG_AGENT_LIVE).
+EnvironmentFile=/etc/isp-wg-agent/agent.env
+Environment=WG_AGENT_DATABASE_URL_FILE=/run/credentials/isp-wg-agent.service/database-url
+Environment=WG_READER_DATABASE_URL_FILE=/run/credentials/isp-wg-agent.service/reader-database-url
+# Secrets arrive as systemd credentials: root-owned sources, 0400 copies for this service only.
+LoadCredential=database-url:/etc/isp-wg-agent/credentials/database-url
+LoadCredential=reader-database-url:/etc/isp-wg-agent/credentials/reader-database-url
+LoadCredential=ca.pem:/etc/isp-wg-agent/credentials/ca.pem
+# The host lock lives in /run/isp-wg-agent (tmpfs, owner-only).
+RuntimeDirectory=isp-wg-agent
+RuntimeDirectoryMode=0700
+# The owned interface lives in its own management namespace; the agent joins it and nothing else.
+NetworkNamespacePath=/run/netns/stemic-mgmt
+
+# One capability, no way to gain more.
+CapabilityBoundingSet=CAP_NET_ADMIN
+AmbientCapabilities=CAP_NET_ADMIN
+NoNewPrivileges=yes
+UMask=0077
+
+# A restart is a fresh start with fresh locks and fresh snapshots. Bad settings (exit 2) are not retried.
+Restart=on-failure
+RestartSec=30
+RestartPreventExitStatus=2
+
+# Sandbox.
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectClock=yes
+ProtectControlGroups=yes
+ProtectHostname=yes
+ProcSubset=pid
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+# The reviewer may tighten the syscall filter further.
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,18 @@
+-- Database side of the WireGuard agent. Run by the owner as a database administrator, AFTER the independent
+-- review and the owner's written authorisation. Passwords are supplied as psql variables, never written here:
+--   psql -d isp -v reader_pw="$(...)" -v agent_pw="$(...)" -f provision-logins.sql
+-- Replace isp with your database name. Nothing in the application or CI runs this file.
+
+CREATE ROLE isp_wg_reader LOGIN PASSWORD :'reader_pw' NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT;
+CREATE ROLE isp_wg_agent  LOGIN PASSWORD :'agent_pw'  NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT;
+
+GRANT CONNECT ON DATABASE isp TO isp_wg_reader, isp_wg_agent;
+GRANT USAGE ON SCHEMA isp TO isp_wg_reader;
+
+-- The reader may run exactly two functions and read no table.
+GRANT EXECUTE ON FUNCTION isp.wg_reader_desired_snapshot() TO isp_wg_reader;
+GRANT EXECUTE ON FUNCTION isp.wg_reader_desired_revision() TO isp_wg_reader;
+
+-- isp_wg_agent takes only the session advisory lock, which needs no grant beyond CONNECT.
+-- Epoch issuance, the verifier login (isp_wg_verifier) and reporting grants are NOT created here: they are
+-- withheld until the fencing helper integration is reviewed (see docs/wg-agent-reporting-gate.md).
