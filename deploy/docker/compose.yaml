@@ -61,6 +61,10 @@ services:
       # people by email is off for now. Manual delivery is local-only by design and refused here.
       # Safe defaults. Nothing here switches on live M-Pesa or any router change.
       PORTAL_MOCK_PAYMENTS: "false"
+      # M-Pesa sandbox calls. Empty means off (the API then says it is not set up to call
+      # Safaricom). The live address is deliberately not passed through here.
+      PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-}
+      DARAJA_SANDBOX_BASE_URL: ${DARAJA_SANDBOX_BASE_URL:-}
       RUST_LOG: info
     volumes:
       - ${BACKUP_STATUS_DIR:-/var/lib/stemic-backup-status}:/backup-status:ro
