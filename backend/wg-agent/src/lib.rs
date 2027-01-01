@@ -1,7 +1,7 @@
 //! Lab-only dry-run lock and ownership policy.
 //! Linux lock-only adapters are available but not wired into the executable.
-//! No interface observation, process or router network adapter exists.
-//! This crate cannot apply a WireGuard change or open a router connection.
+//! `wg_host` is a typed adapter for the owned interface (show, add one /32, remove); it is not wired into the
+//! executable, which still only prints its dry-run banner. No router network adapter exists.
 #![forbid(unsafe_code)]
 
 pub mod fencing;
@@ -15,6 +15,8 @@ pub mod host_lock;
 pub mod postgres_lock;
 pub mod reconciliation;
 pub mod watchdog;
+#[cfg(unix)]
+pub mod wg_host;
 
 use std::time::Duration;
 
