@@ -175,6 +175,14 @@ async fn the_report_matches_what_was_billed_and_netted_for_refunds() {
     assert_eq!(open.body["outstanding_invoices"], 1);
     assert_eq!(open.body["outstanding_minor"], 100_000);
     assert_eq!(open.body["invoices_issued"], 1);
+    // The dashboard's "unpaid" card counts the same invoices the report calls outstanding.
+    let card = app.get("/api/dashboard/summary", &isp.support).await;
+    assert_eq!(
+        card.body["payments"]["unpaid_invoices"], 1,
+        "{:?}",
+        card.body
+    );
+    assert_eq!(card.body["payments"]["unpaid_minor"], 100_000);
     assert_eq!(open.body["revenue_minor"], 0);
 
     let paid = pay(&app, &isp, customer, 150_000).await;
@@ -184,6 +192,8 @@ async fn the_report_matches_what_was_billed_and_netted_for_refunds() {
     assert_eq!(r.body["cash_minor"], 150_000);
     assert_eq!(r.body["wallet_liability_minor"], 50_000);
     assert_eq!(r.body["outstanding_invoices"], 0);
+    let card = app.get("/api/dashboard/summary", &isp.support).await;
+    assert_eq!(card.body["payments"]["unpaid_invoices"], 0);
     assert_eq!(r.body["refunds_minor"], 0);
 
     // A reversal of the payment nets revenue and cash back out.

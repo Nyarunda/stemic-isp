@@ -83,7 +83,7 @@ onMounted(async () => {
       <RouterLink v-if="summary.customers" to="/customers" class="card kpi link" aria-label="Customers">
         <div class="card-header"><span class="description">Customers</span></div>
         <div class="card-content kpi-value">{{ summary.customers.active.toLocaleString() }}<span class="unit"> active</span></div>
-        <div class="card-content muted small">{{ summary.customers.total.toLocaleString() }} total · {{ summary.customers.suspended }} suspended · {{ summary.customers.new_7_days }} new this week</div>
+        <div class="card-content muted small">{{ summary.customers.total.toLocaleString() }} total · {{ summary.customers.suspended }} suspended · {{ summary.customers.new_7_days }} new this week · {{ summary.customers.new_this_month }} new this month</div>
       </RouterLink>
       <RouterLink v-if="summary.tickets" to="/tickets" class="card kpi link" aria-label="Support tickets">
         <div class="card-header"><span class="description">Open tickets</span></div>
@@ -109,6 +109,11 @@ onMounted(async () => {
         <div class="card-header"><span class="description">Renewals due</span></div>
         <div class="card-content kpi-value">{{ summary.customers.renewals_due_5_days.toLocaleString() }}</div>
         <div class="card-content muted small">Paid period ends in the next 5 days</div>
+      </RouterLink>
+      <RouterLink v-if="summary.payments" to="/reports/billing" class="card kpi link" aria-label="Unpaid invoices">
+        <div class="card-header"><span class="description">Unpaid invoices</span></div>
+        <div class="card-content kpi-value">{{ summary.payments.unpaid_invoices.toLocaleString() }}</div>
+        <div class="card-content muted small">{{ formatKes(summary.payments.unpaid_minor) }} waiting to be paid</div>
       </RouterLink>
       <RouterLink v-if="summary.routers" to="/routers" class="card kpi link" aria-label="Routers">
         <div class="card-header"><span class="description">Routers</span></div>

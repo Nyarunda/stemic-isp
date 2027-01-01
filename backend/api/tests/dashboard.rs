@@ -61,6 +61,9 @@ async fn summary_counts_and_hides_sections_by_permission() {
     assert_eq!(summary.body["customers"]["total"], 1);
     assert_eq!(summary.body["customers"]["active"], 1);
     assert_eq!(summary.body["customers"]["new_7_days"], 1);
+    assert_eq!(summary.body["customers"]["new_this_month"], 1);
+    assert_eq!(summary.body["payments"]["unpaid_invoices"], 0);
+    assert_eq!(summary.body["payments"]["unpaid_minor"], 0);
     assert_eq!(summary.body["tickets"]["open"], 1);
     assert_eq!(summary.body["tickets"]["unassigned"], 1);
     assert_eq!(

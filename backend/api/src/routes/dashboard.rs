@@ -24,16 +24,18 @@ pub async fn summary(State(state): State<AppState>, ctx: AuthContext) -> ApiResu
     let mut out = Map::new();
 
     if can(Permission::CustomersRead) {
-        let (total, active, suspended, closed, new_week): (i64, i64, i64, i64, i64) =
+        let (total, active, suspended, closed, new_week, new_month): (i64, i64, i64, i64, i64, i64) =
             sqlx::query_as(
                 "SELECT count(*), \
                         count(*) FILTER (WHERE status = 'active'), \
                         count(*) FILTER (WHERE status = 'suspended'), \
                         count(*) FILTER (WHERE status = 'closed'), \
-                        count(*) FILTER (WHERE created_at > now() - interval '7 days') \
+                        count(*) FILTER (WHERE created_at > now() - interval '7 days'), \
+                        count(*) FILTER (WHERE (created_at AT TIME ZONE $2) >= date_trunc('month', now() AT TIME ZONE $2)) \
                    FROM isp.customers WHERE tenant_id = $1",
             )
             .bind(tenant.tenant_id)
+            .bind(BUSINESS_TZ)
             .fetch_one(&mut *tx)
             .await?;
         // Active customers whose paid period has ended, or who have never had one.
@@ -62,7 +64,7 @@ pub async fn summary(State(state): State<AppState>, ctx: AuthContext) -> ApiResu
         out.insert(
             "customers".into(),
             json!({ "total": total, "active": active, "suspended": suspended,
-                    "closed": closed, "new_7_days": new_week, "no_pass": no_pass,
+                    "closed": closed, "new_7_days": new_week, "new_this_month": new_month, "no_pass": no_pass,
                     "renewals_due_5_days": renewals_due }),
         );
     }
@@ -150,6 +152,18 @@ pub async fn summary(State(state): State<AppState>, ctx: AuthContext) -> ApiResu
         } else {
             None
         };
+        // Invoices nobody has settled (same rule as the billing report's "outstanding"): count and gross amount.
+        let (unpaid_invoices, unpaid_minor): (i64, i64) = sqlx::query_as(
+            "SELECT count(*)::bigint, coalesce(sum(i.gross_minor), 0)::bigint FROM isp.invoices i \
+              WHERE i.tenant_id = $1 AND i.voided_at IS NULL \
+                AND NOT EXISTS (SELECT 1 FROM isp.invoice_settlements t \
+                                 WHERE t.tenant_id = i.tenant_id AND t.invoice_id = i.id \
+                                   AND NOT EXISTS (SELECT 1 FROM isp.settlement_reversals r \
+                                                    WHERE r.tenant_id = t.tenant_id AND r.settlement_id = t.id))",
+        )
+        .bind(tenant.tenant_id)
+        .fetch_one(&mut *tx)
+        .await?;
         let total: i64 = rows.iter().map(|r| r.1).sum();
         let today = rows.last().map_or(0, |r| r.1);
         let days: Vec<Value> = rows
@@ -158,7 +172,7 @@ pub async fn summary(State(state): State<AppState>, ctx: AuthContext) -> ApiResu
             .collect();
         out.insert(
             "payments".into(),
-            json!({ "days": days, "today_minor": today, "total_minor": total, "month_minor": month, "expenses_month_minor": expenses_month, "currency": "KES" }),
+            json!({ "days": days, "today_minor": today, "total_minor": total, "month_minor": month, "expenses_month_minor": expenses_month, "unpaid_invoices": unpaid_invoices, "unpaid_minor": unpaid_minor, "currency": "KES" }),
         );
     }
 
