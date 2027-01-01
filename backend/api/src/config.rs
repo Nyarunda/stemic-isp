@@ -41,6 +41,9 @@ pub struct Config {
     pub router_writes_enabled: bool,
     /// SHA-256 of the token FreeRADIUS must present. Unset: no RADIUS authorization endpoint.
     pub radius_token_sha256: Option<[u8; 32]>,
+    /// File the backup script writes after each verified backup (`BACKUP_STATUS_FILE`, absolute path). Unset: the
+    /// platform health page says backup status is not set up.
+    pub backup_status_file: Option<std::path::PathBuf>,
     /// Separate addresses for platform admin, platform support and each ISP. Off unless set.
     pub hosts: crate::host::HostPlan,
 }
@@ -160,6 +163,12 @@ impl Config {
             Ok(_) => return Err(ConfigError::Invalid("RADIUS_AUTH_TOKEN")),
             Err(_) => None,
         };
+        let backup_status_file = match env::var("BACKUP_STATUS_FILE") {
+            Ok(path) if path.is_empty() => None,
+            Ok(path) if std::path::Path::new(&path).is_absolute() => Some(path.into()),
+            Ok(_) => return Err(ConfigError::Invalid("BACKUP_STATUS_FILE")),
+            Err(_) => None,
+        };
         Ok(Self {
             database_url: required("DATABASE_URL")?,
             bind,
@@ -175,6 +184,7 @@ impl Config {
             portal_mock_payments,
             router_writes_enabled,
             radius_token_sha256,
+            backup_status_file,
             hosts: crate::host::HostPlan::from_env().map_err(ConfigError::Invalid)?,
             session_idle: Duration::minutes(optional_number("SESSION_IDLE_MINUTES", 30_i64)?),
             session_absolute: Duration::hours(optional_number("SESSION_ABSOLUTE_HOURS", 12_i64)?),

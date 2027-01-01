@@ -113,6 +113,7 @@ async fn setup_full(
         portal_mock_payments: true,
         router_writes_enabled: false,
         radius_token_sha256: Some(<[u8; 32]>::from(Sha256::digest(RADIUS_TOKEN.as_bytes()))),
+        backup_status_file: None,
         hosts: Default::default(),
     };
     let state = AppState::new(app_pool.clone(), config);
