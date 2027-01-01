@@ -4,6 +4,7 @@
 //! executable, which still only prints its dry-run banner. No router network adapter exists.
 #![forbid(unsafe_code)]
 
+pub mod desired_rows;
 pub mod fencing;
 #[cfg(target_os = "linux")]
 pub mod fencing_journal;
