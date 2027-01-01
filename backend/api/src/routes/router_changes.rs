@@ -59,7 +59,7 @@ fn name(value: &str) -> ApiResult<()> {
         .map_err(|_| bad("a name is not valid"))
 }
 
-fn wanted_from(request: &WantedRequest) -> ApiResult<Wanted> {
+pub(crate) fn wanted_from(request: &WantedRequest) -> ApiResult<Wanted> {
     for n in [
         &request.interface,
         &request.server,

@@ -258,6 +258,66 @@ pub fn management_script(
     Ok(s)
 }
 
+/// The API certificate and the secure API service, as text to paste. The router makes the certificate and keeps its
+/// private key; Stemic only ever learns the fingerprint, which you copy from the last command's output.
+pub fn certificate_script(api_port: u16, allowed_from: &str) -> Result<String, ScriptError> {
+    let network = private_network(allowed_from)?;
+    Ok(format!(
+        "# Stemic ISP: API certificate and secure API (TEXT ONLY, nothing has been applied)\n\
+         # Read every line, then paste it yourself, after a backup:  /system backup save name=before-stemic\n\
+         # The router makes the certificate and keeps its private key. Nothing secret is in this file.\n\
+         /certificate add name=stemic-api common-name=stemic-api days-valid=3650 key-usage=digital-signature,key-encipherment,tls-server\n\
+         /certificate sign stemic-api\n\
+         # Wait until the next command shows the flag T (trusted) and no K error; it can take a few seconds.\n\
+         /ip service set api-ssl certificate=stemic-api disabled=no port={api_port} address={network}\n\
+         # Read the fingerprint. Copy the 64 letters and digits after fingerprint= into Stemic (the router's Connection).\n\
+         /certificate print detail where name=stemic-api\n\
+         # Check: /ip service print where name=api-ssl   (not disabled, the certificate is stemic-api)\n"
+    ))
+}
+
+/// Where a speed profile lives on the router.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RateKind {
+    /// A PPPoE customer profile.
+    Pppoe,
+    /// A hotspot user profile.
+    Hotspot,
+}
+
+/// A speed profile for one plan, as text. The router reads `rate-limit` as upload/download from the customer's side.
+/// RADIUS sends the same limits per customer; this profile is only the default on the router.
+pub fn rate_profile_script(
+    kind: RateKind,
+    profile: &str,
+    down_kbps: u32,
+    up_kbps: u32,
+) -> Result<String, ScriptError> {
+    let profile = name(profile)?;
+    if down_kbps == 0 || up_kbps == 0 {
+        return Err(ScriptError::BadName);
+    }
+    let mut s = String::from(
+        "# Stemic ISP: speed profile (TEXT ONLY, nothing has been applied)\n\
+         # Read every line, then paste it yourself. No password or secret is in this file.\n",
+    );
+    match kind {
+        RateKind::Pppoe => s.push_str(&format!(
+            "/ppp profile add name={} rate-limit={up_kbps}k/{down_kbps}k\n\
+             # PPPoE server: the interface below must be the customer-facing one on YOUR router. The line fails until you\n\
+             # replace REPLACE_CUSTOMER_INTERFACE, which is deliberate. Customers must use PAP so RADIUS can check them.\n\
+             /interface pppoe-server server add service-name=stemic interface=REPLACE_CUSTOMER_INTERFACE default-profile={} authentication=pap disabled=no\n",
+            profile.as_str(),
+            profile.as_str()
+        )),
+        RateKind::Hotspot => s.push_str(&format!(
+            "/ip hotspot user profile add name={} rate-limit={up_kbps}k/{down_kbps}k\n",
+            profile.as_str()
+        )),
+    }
+    Ok(s)
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
@@ -403,5 +463,29 @@ mod tests {
             w.server = bad.into();
             assert_eq!(hotspot_script(&w), Err(ScriptError::BadName), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn certificate_script_keeps_the_key_on_the_router_and_reads_the_fingerprint() {
+        let text = certificate_script(8729, "100.96.0.0/16").unwrap();
+        assert!(text.contains("/certificate sign stemic-api"));
+        assert!(text.contains(
+            "api-ssl certificate=stemic-api disabled=no port=8729 address=100.96.0.0/16"
+        ));
+        assert!(text.contains("/certificate print detail where name=stemic-api"));
+        assert!(!text.to_lowercase().contains("private-key") && !text.contains("password"));
+        assert!(certificate_script(8729, "8.8.8.0/24").is_err());
+        assert!(certificate_script(8729, "100.96.0.0/16\n/system reset-configuration").is_err());
+    }
+
+    #[test]
+    fn speed_profiles_use_upload_then_download_and_reject_bad_input() {
+        let p = rate_profile_script(RateKind::Pppoe, "plan-10mbps", 10_000, 5_000).unwrap();
+        assert!(p.contains("/ppp profile add name=plan-10mbps rate-limit=5000k/10000k"));
+        assert!(p.contains("REPLACE_CUSTOMER_INTERFACE") && p.contains("authentication=pap"));
+        let h = rate_profile_script(RateKind::Hotspot, "plan-30min", 2_000, 1_000).unwrap();
+        assert!(h.contains("/ip hotspot user profile add name=plan-30min rate-limit=1000k/2000k"));
+        assert!(rate_profile_script(RateKind::Hotspot, "bad name; /x", 1, 1).is_err());
+        assert!(rate_profile_script(RateKind::Hotspot, "ok", 0, 1).is_err());
     }
 }

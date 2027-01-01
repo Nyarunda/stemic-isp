@@ -43,6 +43,7 @@ pub mod reports;
 pub mod reversal;
 pub mod router_changes;
 pub mod router_plans;
+pub mod router_setup_preview;
 pub mod router_writes;
 pub mod routers;
 pub mod settlement;
