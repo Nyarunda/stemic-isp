@@ -28,7 +28,7 @@ const labels: Record<Kind, string> = {
 const kind = ref<Kind>('api_ssl')
 const plans = ref<Plan[]>([])
 const planId = ref('')
-const allowedFrom = ref('100.96.0.0/16')
+const allowedFrom = ref('100.96.0.1/32')
 const radiusAddress = ref('')
 const wanted = reactive({
   interface: 'bridge-hs', server: 'hs1', profile: 'hs-profile', pool: 'hs-pool',

@@ -244,10 +244,8 @@ pub fn management_script(
                  # then paste. Until you replace them the peer line fails, which is deliberate.\n\
                  /ip address add address={ip}/32 interface=stemic-wg comment=stemic\n\
                  /interface wireguard peers add interface=stemic-wg public-key=REPLACE_SERVER_PUBLIC_KEY endpoint-address=REPLACE_SERVER_ADDRESS endpoint-port=51820 allowed-address=100.96.0.1/32 persistent-keepalive=25s comment=stemic\n\
-                 # A read-only login for Stemic (no write, no reboot, no password changes). Run the next line, then\n\
-                 # set its password yourself when RouterOS asks, and save the same login in Stemic under Credentials.\n\
-                 /user group add name=stemic-read policy=read,api,test,!local,!telnet,!ssh,!ftp,!reboot,!write,!policy,!winbox,!password,!web,!sniff,!sensitive,!romon\n\
-                 /user add name=stemic-api group=stemic-read\n\
+                 # The read-only login stemic-api and its group come from the certificate step, with a password you type\n\
+                 # yourself. Nothing is created here, so no login can be left with an empty password.\n\
                  # Let only the tunnel reach API-SSL, and accept it above any drop rule you already have.\n\
                  /ip service set api-ssl disabled=no port={api_port} address=100.96.0.1/32\n\
                  /ip firewall filter add chain=input src-address=100.96.0.1 protocol=tcp dst-port={api_port} action=accept place-before=0 comment=stemic\n\
@@ -263,14 +261,21 @@ pub fn management_script(
 pub fn certificate_script(api_port: u16, allowed_from: &str) -> Result<String, ScriptError> {
     let network = private_network(allowed_from)?;
     Ok(format!(
-        "# Stemic ISP: API certificate and secure API (TEXT ONLY, nothing has been applied)\n\
-         # Read every line, then paste it yourself, after a backup:  /system backup save name=before-stemic\n\
-         # The router makes the certificate and keeps its private key. Nothing secret is in this file.\n\
+        "# Stemic ISP: API certificate, read-only group and secure API (TEXT ONLY, nothing has been applied)\n\
+         # Read every line, then paste it yourself, one line at a time, after a backup:  /system backup save name=before-stemic\n\
+         # The router makes both certificates and keeps their private keys. Nothing secret is in this file.\n\
+         # RouterOS 7.25 will not sign a server certificate without an authority, so a small local one is made first.\n\
+         /certificate add name=stemic-ca common-name=stemic-ca days-valid=3650 key-usage=key-cert-sign,crl-sign\n\
+         /certificate sign stemic-ca\n\
          /certificate add name=stemic-api common-name=stemic-api days-valid=3650 key-usage=digital-signature,key-encipherment,tls-server\n\
-         /certificate sign stemic-api\n\
-         # Wait until the next command shows the flag T (trusted) and no K error; it can take a few seconds.\n\
+         /certificate sign stemic-api ca=stemic-ca\n\
+         # Check: /certificate print where name~\"stemic\"   (stemic-ca shows K, A and T; stemic-api shows K and I)\n\
+         /user group add name=stemic-read policy=read,api\n\
+         # The login is made by you, with your own password typed in the same command, so it is never created empty.\n\
+         # Type this line yourself and add the password argument with your own value at the end:\n\
+         #   /user add name=stemic-api group=stemic-read address=100.96.0.1/32\n\
          /ip service set api-ssl certificate=stemic-api disabled=no port={api_port} address={network}\n\
-         # Read the fingerprint. Copy the 64 letters and digits after fingerprint= into Stemic (the router's Connection).\n\
+         # Read the fingerprint of stemic-api (not stemic-ca). Copy the 64 letters and digits after fingerprint= into Stemic.\n\
          /certificate print detail where name=stemic-api\n\
          # Check: /ip service print where name=api-ssl   (not disabled, the certificate is stemic-api)\n"
     ))
@@ -426,10 +431,11 @@ mod tests {
         assert!(two.contains("/ip address add address=100.96.0.7/32 interface=stemic-wg"));
         assert!(
             two.contains("REPLACE_SERVER_PUBLIC_KEY")
-                && two.contains("!write")
                 && two.contains("dst-port=8729")
+                && two.contains("address=100.96.0.1/32")
         );
         for text in [&one, &two] {
+            assert!(!text.contains("/user add") && !text.contains("policy=read,api,test"));
             let lower = text.to_lowercase();
             for word in ["password=", "secret=", "token", "private-key"] {
                 assert!(!lower.contains(word), "{word}");
@@ -467,13 +473,20 @@ mod tests {
 
     #[test]
     fn certificate_script_keeps_the_key_on_the_router_and_reads_the_fingerprint() {
-        let text = certificate_script(8729, "100.96.0.0/16").unwrap();
-        assert!(text.contains("/certificate sign stemic-api"));
+        let text = certificate_script(8729, "100.96.0.1/32").unwrap();
+        assert!(text.contains("/certificate sign stemic-ca"));
+        assert!(text.contains("/certificate sign stemic-api ca=stemic-ca"));
+        assert!(text.contains("/user group add name=stemic-read policy=read,api\n"));
         assert!(text.contains(
-            "api-ssl certificate=stemic-api disabled=no port=8729 address=100.96.0.0/16"
+            "api-ssl certificate=stemic-api disabled=no port=8729 address=100.96.0.1/32"
         ));
         assert!(text.contains("/certificate print detail where name=stemic-api"));
-        assert!(!text.to_lowercase().contains("private-key") && !text.contains("password"));
+        // The login is only described in a comment, so pasting the text can never create one with an empty password.
+        for l in text.lines().filter(|l| !l.starts_with('#')) {
+            assert!(!l.contains("/user add"), "{l}");
+        }
+        let lower = text.to_lowercase();
+        assert!(!lower.contains("private-key") && !lower.contains("password="));
         assert!(certificate_script(8729, "8.8.8.0/24").is_err());
         assert!(certificate_script(8729, "100.96.0.0/16\n/system reset-configuration").is_err());
     }
