@@ -20,5 +20,12 @@ rest stemic_rest {
         header = "Content-Type: application/json"
         timeout = 2
     }
-    pool { start = 1  min = 1  max = 8  spare = 2  uses = 0  retry_delay = 5 }
+    pool {
+        start = 1
+        min = 1
+        max = 8
+        spare = 2
+        uses = 0
+        retry_delay = 5
+    }
 }
