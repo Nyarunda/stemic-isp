@@ -2480,3 +2480,37 @@ async fn the_mpesa_report_and_csv_export_agree_and_stay_private() {
         assert!(!body.is_empty());
     }
 }
+
+#[tokio::test]
+async fn the_validation_address_accepts_without_storing_and_keeps_the_secret_rule() {
+    let Some(app) = common::setup().await else {
+        return;
+    };
+    let isp = isp(&app, true).await;
+    let path = new_token(&app, &isp.owner, "sandbox").await;
+    let base = path.trim_end_matches("/confirmation").to_string();
+
+    let (status, body) = callback(
+        &app,
+        &format!("{base}/validation"),
+        "198.51.100.7",
+        confirmation("VAL1", "100.00", "A"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["ResultCode"], 0);
+
+    let wrong = base.replacen(
+        base.rsplit('/').next().unwrap_or_default(),
+        &"0".repeat(64),
+        1,
+    );
+    let (status, _) = callback(
+        &app,
+        &format!("{wrong}/validation"),
+        "198.51.100.7",
+        confirmation("VAL2", "100.00", "A"),
+    )
+    .await;
+    assert_ne!(status, StatusCode::OK);
+}

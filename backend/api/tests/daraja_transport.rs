@@ -230,6 +230,14 @@ async fn registering_sends_one_authenticated_request_and_caches_the_token() {
             isp.tenant
         )
     );
+    assert_eq!(
+        body["ValidationURL"],
+        format!(
+            "https://isp.example/api/public/pay-callbacks/{}/SECRETPATH/validation",
+            isp.tenant
+        )
+    );
+    assert_eq!(body["ResponseType"], "Completed");
     // The token is reused, not fetched again.
     assert_eq!(
         code(client.register_urls(&register(&isp, "sandbox")).await),

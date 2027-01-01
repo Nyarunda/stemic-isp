@@ -418,3 +418,11 @@ role only by default.
 
 The earlier options D1 to D6 are answered above. Recommended choices were
 adopted with the stricter controls shown.
+
+## Sandbox finding: the validation address
+
+Registering only the confirmation address was refused by the Safaricom sandbox (status 400, with the
+C2B test shortcode). Registration now also sends a validation address,
+`.../{token}/validation`. It follows the same secret and source rules as the confirmation address,
+stores nothing, and always answers "accepted". `ResponseType` stays `Completed`, so a payment is never
+held back waiting for it, and only the confirmation address ever stores a receipt.
