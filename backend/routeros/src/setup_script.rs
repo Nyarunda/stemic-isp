@@ -244,6 +244,9 @@ pub fn management_script(
                  # then paste. Until you replace them the peer line fails, which is deliberate.\n\
                  /ip address add address={ip}/32 interface=stemic-wg comment=stemic\n\
                  /interface wireguard peers add interface=stemic-wg public-key=REPLACE_SERVER_PUBLIC_KEY endpoint-address=REPLACE_SERVER_ADDRESS endpoint-port=51820 allowed-address=100.96.0.1/32 persistent-keepalive=25s comment=stemic\n\
+                 # The router needs a route to the server through the tunnel, or its replies leave by the internet and are lost.\n\
+                 # Without this line the server answers the handshake but a ping or the secure API times out.\n\
+                 /ip route add dst-address=100.96.0.1/32 gateway=stemic-wg comment=stemic\n\
                  # The read-only login stemic-api and its group come from the certificate step, with a password you type\n\
                  # yourself. Nothing is created here, so no login can be left with an empty password.\n\
                  # Let only the tunnel reach API-SSL, and accept it above any drop rule you already have.\n\
@@ -433,6 +436,7 @@ mod tests {
             two.contains("REPLACE_SERVER_PUBLIC_KEY")
                 && two.contains("dst-port=8729")
                 && two.contains("address=100.96.0.1/32")
+                && two.contains("/ip route add dst-address=100.96.0.1/32 gateway=stemic-wg")
         );
         for text in [&one, &two] {
             assert!(!text.contains("/user add") && !text.contains("policy=read,api,test"));
