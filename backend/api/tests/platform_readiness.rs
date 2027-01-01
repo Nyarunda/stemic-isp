@@ -43,7 +43,7 @@ async fn platform_staff_see_each_isps_gaps_and_the_deployment_checks() {
         .map(|i| i["key"].as_str().unwrap())
         .collect();
     for key in [
-        "database", "schema", "cookies", "origin", "mock_pay", "radius",
+        "database", "schema", "cookies", "origin", "mock_pay", "radius", "backup",
     ] {
         assert!(keys.contains(&key), "{key}");
     }
@@ -58,6 +58,9 @@ async fn platform_staff_see_each_isps_gaps_and_the_deployment_checks() {
     };
     assert_eq!(item("database"), "ok");
     assert_eq!(item("schema"), "ok");
+    // No status file is configured in tests, so the page must say so instead of claiming a backup exists.
+    assert_eq!(item("backup"), "attention");
+    assert!(h.body["backup"].is_null());
     // The test server uses pretend payments over plain HTTP, and the check says so.
     assert_eq!(item("mock_pay"), "attention");
     assert_eq!(item("cookies"), "attention");

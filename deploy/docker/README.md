@@ -32,7 +32,7 @@ docker compose ps                # db healthy, migrate Exited (0), api and web U
 Nothing to edit. Caddy asks the API "is this name ours?" before it requests a certificate, and the API says
 yes only for `admin.`, `support.` and addresses added to an ISP under Web addresses. Any other name is refused,
 so strangers cannot make the server request certificates. The first visit to a new address takes a few
-seconds while its certificate is issued. Check `https://admin.stemicbilling.net/api/health`.
+seconds while its certificate is issued. Check `https://admin.stemicbilling.net/api/health/ready`.
 `/api/internal/*` is not reachable from the internet.
 
 ### Moving from another proxy (like the ERP's Caddy)
@@ -60,7 +60,7 @@ Open `https://admin.stemicbilling.net`, sign in, set up two-step sign-in when as
 ## Everyday
 - Update: `git pull && docker compose up -d --build` (migrations run first, automatically).
 - Logs: `docker compose logs -f api`.
-- Backup: `./backup.sh` (schedule daily with cron, copy a recent file off the server). Restore and the
+- Backup: `./backup.sh` (schedule daily with cron, copy a recent file off the server). Each good run also records its time and size in `/var/lib/stemic-backup-status/last-backup`, which Platform health shows as "Recent database backup" (it warns after 36 hours; it does not prove a restore works or that a copy is off the server). Restore and the
   monthly restore check: `docs/operations.md`. Restoring needs the master key from your off-server copy.
 - Stop: `docker compose down` (the data volume stays; `down -v` would delete it, never use it).
 
