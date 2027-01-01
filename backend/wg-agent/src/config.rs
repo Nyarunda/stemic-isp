@@ -23,6 +23,7 @@ pub struct AgentConfig {
     pub iface: String,
     pub ownership: Ownership,
     pub mode: ApplyMode,
+    pub interval: Duration,
 }
 
 impl AgentConfig {
@@ -45,11 +46,21 @@ impl AgentConfig {
                 ApplyMode::Live(Activation::confirm(text).ok_or(ConfigError::LiveRefused)?)
             }
         };
+        let interval = match get("WG_AGENT_INTERVAL_SECS") {
+            None => Duration::from_secs(15),
+            Some(text) => text
+                .parse::<u64>()
+                .ok()
+                .filter(|secs| (5..=3600).contains(secs))
+                .map(Duration::from_secs)
+                .ok_or(ConfigError::Invalid("WG_AGENT_INTERVAL_SECS"))?,
+        };
         let config = Self {
             program,
             iface,
             ownership: Ownership::system(key, index, netns),
             mode,
+            interval,
         };
         // Reject anything the adapter itself would refuse, before any work starts.
         config.host().map(|_| ())?;
@@ -135,6 +146,8 @@ mod tests {
             ("WG_AGENT_IFINDEX", "seven"),
             ("WG_AGENT_PROGRAM", "wg"),
             ("WG_AGENT_IFACE", "wg0; reboot"),
+            ("WG_AGENT_INTERVAL_SECS", "1"),
+            ("WG_AGENT_INTERVAL_SECS", "soon"),
         ] {
             let mut pairs = base(&key);
             pairs.retain(|(k, _)| *k != name);

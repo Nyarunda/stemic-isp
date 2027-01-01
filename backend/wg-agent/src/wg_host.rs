@@ -8,11 +8,14 @@
 
 use std::io::Read;
 use std::net::{IpAddr, Ipv4Addr};
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use isp_domain::wireguard::{DesiredPeer, ObservedPeer, PublicKey, MAX_ALLOWED_IPS, MAX_PEERS};
+
+use crate::{InterfaceIdentity, InterfaceKind, NamespaceIdentity};
 
 const MAX_OUTPUT: u64 = 16 * 1024 * 1024;
 
@@ -138,6 +141,45 @@ impl WgHost {
             iface: iface.to_string(),
             deadline,
             ownership,
+        })
+    }
+
+    pub fn iface(&self) -> &str {
+        &self.iface
+    }
+
+    /// What is really there right now, read from the system, not from settings: the agent's namespace
+    /// (device and inode), the interface index and type, and its public key. Comparing it with the
+    /// ownership record is the caller's job. Anything unreadable is an error.
+    pub fn identity(&self) -> Result<InterfaceIdentity, HostError> {
+        let o = &self.ownership;
+        let ns = std::fs::metadata(&o.netns_link).map_err(|_| HostError::NotOwned)?;
+        let dir = o.sys_root.join("class/net").join(&self.iface);
+        let index: u32 = std::fs::read_to_string(dir.join("ifindex"))
+            .map_err(|_| HostError::NotOwned)?
+            .trim()
+            .parse()
+            .map_err(|_| HostError::NotOwned)?;
+        let uevent =
+            std::fs::read_to_string(dir.join("uevent")).map_err(|_| HostError::NotOwned)?;
+        let kind = if uevent.lines().any(|l| l == "DEVTYPE=wireguard") {
+            InterfaceKind::WireGuard
+        } else {
+            InterfaceKind::Other
+        };
+        let text = self
+            .run(&["show", &self.iface, "public-key"])
+            .map_err(|_| HostError::NotOwned)?;
+        let public_key = decode_key(text.trim()).ok_or(HostError::NotOwned)?;
+        Ok(InterfaceIdentity {
+            name: self.iface.clone(),
+            namespace: NamespaceIdentity {
+                device: ns.dev(),
+                inode: ns.ino(),
+            },
+            index,
+            kind,
+            public_key,
         })
     }
 
@@ -490,5 +532,25 @@ mod tests {
         let started = Instant::now();
         assert_eq!(host.observe(), Err(HostError::Timeout));
         assert!(started.elapsed() < Duration::from_secs(5));
+    }
+
+    #[test]
+    fn identity_reports_what_is_really_there() {
+        let (program, _) = stub("ident", "exit 0");
+        let mut o = ownership_for(&program);
+        // the real link points into the kernel's namespace filesystem; any existing path has a device and inode
+        o.netns_link = program.parent().unwrap().to_path_buf();
+        let host = WgHost::new(&program, "wg0", Duration::from_secs(5), o).unwrap();
+        let id = host.identity().unwrap();
+        assert_eq!(id.name, "wg0");
+        assert_eq!(id.index, 7);
+        assert_eq!(id.public_key, key(9));
+        assert!(id.kind == InterfaceKind::WireGuard);
+        assert!(id.namespace.inode != 0);
+        let dir = program.parent().unwrap();
+        fs::write(dir.join("sys/class/net/wg0/uevent"), "DEVTYPE=bridge\n").unwrap();
+        assert!(host.identity().unwrap().kind == InterfaceKind::Other);
+        fs::remove_file(dir.join("sys/class/net/wg0/ifindex")).unwrap();
+        assert_eq!(host.identity().err(), Some(HostError::NotOwned));
     }
 }
