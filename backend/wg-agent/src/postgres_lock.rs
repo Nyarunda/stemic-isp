@@ -18,6 +18,8 @@ use crate::{
 };
 
 mod credentials;
+mod desired_reader;
+pub use desired_reader::PgDesiredReader;
 pub mod epoch_verifier;
 
 const VERIFY_SQL: &str = r#"

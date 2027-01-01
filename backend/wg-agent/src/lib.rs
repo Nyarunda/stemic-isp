@@ -19,6 +19,8 @@ pub mod host_lock;
 #[cfg(target_os = "linux")]
 pub mod postgres_lock;
 pub mod reconciliation;
+#[cfg(target_os = "linux")]
+pub mod source;
 pub mod watchdog;
 #[cfg(unix)]
 pub mod wg_host;
