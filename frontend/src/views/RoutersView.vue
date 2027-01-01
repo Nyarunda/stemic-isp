@@ -6,6 +6,7 @@ import CopyPlansDialog from '../components/CopyPlansDialog.vue'
 import RouterHealthDialog from '../components/RouterHealthDialog.vue'
 import RouterPreviewDialog from '../components/RouterPreviewDialog.vue'
 import RouterScriptDialog from '../components/RouterScriptDialog.vue'
+import RouterTunnelDialog from '../components/RouterTunnelDialog.vue'
 import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { api, formatTime, type RouterHealth, type RouterHealthStatus, type RouterInventory } from '../api'
 import { can, session } from '../session'
@@ -217,6 +218,7 @@ const hotspot = ref<RouterInventory | null>(null)
 const healthTools = ref<RouterInventory | null>(null)
 const scripts = ref<RouterInventory | null>(null)
 const preview = ref<RouterInventory | null>(null)
+const tunnel = ref<RouterInventory | null>(null)
 const copyPlans = ref<RouterInventory | null>(null)
 const canPlans = computed(() => can('plans.manage'))
 async function openWrites(row: RouterInventory) {
@@ -307,6 +309,7 @@ onUnmounted(() => { generation++; clearForm() })
     </AppDialog>
 
     <RouterPreviewDialog v-if="preview" :router-id="preview.id" :router-name="preview.name" @close="preview = null" />
+    <RouterTunnelDialog v-if="tunnel" :router-id="tunnel.id" :router-name="tunnel.name" @close="tunnel = null" />
     <RouterScriptDialog v-if="scripts" :router-id="scripts.id" :router-name="scripts.name" @close="scripts = null" />
     <RouterHealthDialog v-if="healthTools" :router-id="healthTools.id" :router-name="healthTools.name" @close="healthTools = null" />
     <CopyPlansDialog v-if="copyPlans" :target-id="copyPlans.id" :target-name="copyPlans.name" :routers="rows" @close="copyPlans = null" />
@@ -344,6 +347,7 @@ onUnmounted(() => { generation++; clearForm() })
               <td v-if="canManage">
                 <div v-if="!row.retired_at" class="actions">
                   <button class="btn btn-outline btn-sm" type="button" :disabled="busy" @click="healthTools = row">Health</button>
+                  <button v-if="canCredentials" class="btn btn-outline btn-sm" type="button" :disabled="busy" @click="tunnel = row">Tunnel</button>
                   <button class="btn btn-outline btn-sm" type="button" :disabled="busy" @click="scripts = row">Scripts</button>
                   <button class="btn btn-outline btn-sm" type="button" :disabled="busy" @click="preview = row">Preview</button>
                   <button class="btn btn-outline btn-sm" type="button" :disabled="busy" @click="openForm('edit', row)">Edit</button>
