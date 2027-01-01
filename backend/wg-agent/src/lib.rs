@@ -17,8 +17,12 @@ pub mod helper_ipc;
 #[cfg(target_os = "linux")]
 pub mod host_lock;
 #[cfg(target_os = "linux")]
+pub mod live_backend;
+#[cfg(target_os = "linux")]
 pub mod postgres_lock;
 pub mod reconciliation;
+#[cfg(target_os = "linux")]
+pub mod runtime;
 #[cfg(target_os = "linux")]
 pub mod source;
 pub mod watchdog;

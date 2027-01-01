@@ -1,6 +1,6 @@
-//! Agent entry point. Configuration and audit are wired; the database connection and the lock backend
-//! are not, so this binary validates its settings, reports its mode and stops. It never changes a
-//! host, and it is in dry-run mode unless `WG_AGENT_LIVE` holds the exact activation phrase.
+//! Agent entry point: validates settings, then runs the cycle loop. It is in dry-run mode, which never
+//! changes the interface, unless `WG_AGENT_LIVE` holds the exact activation phrase. Exit codes: 0 stopped by
+//! a termination signal, 1 a cycle failed, 2 bad settings, 4 startup failed.
 
 #[cfg(unix)]
 fn main() {
@@ -29,8 +29,31 @@ fn main() {
         }
     };
     println!("{}", audit::start(config.is_live()));
-    println!("event=not_running reason=database_and_lock_backend_not_wired");
-    std::process::exit(3);
+    #[cfg(target_os = "linux")]
+    {
+        use isp_wg_agent::runtime::{run, RunEnd};
+        let Ok(runtime) = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+        else {
+            eprintln!("event=refused reason=runtime_unavailable");
+            std::process::exit(2);
+        };
+        let code = match runtime.block_on(run(&config)) {
+            RunEnd::Shutdown => 0,
+            RunEnd::Stopped(_) => 1,
+            RunEnd::Startup(_) => {
+                println!("event=stopped reason=startup_failed");
+                4
+            }
+        };
+        std::process::exit(code);
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        println!("event=not_running reason=linux_only");
+        std::process::exit(3);
+    }
 }
 
 #[cfg(not(unix))]
