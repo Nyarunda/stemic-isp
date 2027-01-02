@@ -267,7 +267,9 @@ pub async fn register_urls(
     )
     .await?;
     let shortcode: Option<String> =
-        sqlx::query_scalar("SELECT paybill_shortcode FROM isp.mpesa_settings WHERE tenant_id = $1")
+        sqlx::query_scalar(
+            "SELECT COALESCE(paybill_shortcode, till_number) FROM isp.mpesa_settings WHERE tenant_id = $1",
+        )
             .bind(tenant.tenant_id)
             .fetch_optional(&mut *tx)
             .await?
@@ -284,7 +286,9 @@ pub async fn register_urls(
     // Nothing is held open while Safaricom is called.
     tx.rollback().await?;
     let Some(shortcode) = shortcode else {
-        return Err(ApiError::Conflict("save your paybill number first".into()));
+        return Err(ApiError::Conflict(
+            "save your paybill or till number first".into(),
+        ));
     };
     let Some(token) = token else {
         return Err(ApiError::Conflict(
@@ -590,8 +594,8 @@ pub async fn stk_result(
     let shortcode = match &known {
         Some((_, shortcode, _)) => shortcode.clone(),
         None => sqlx::query_scalar::<_, String>(
-            "SELECT paybill_shortcode FROM isp.mpesa_settings WHERE tenant_id=$1
-             AND environment='sandbox' AND paybill_shortcode IS NOT NULL",
+            "SELECT COALESCE(paybill_shortcode, till_number) FROM isp.mpesa_settings WHERE tenant_id=$1
+             AND environment='sandbox' AND (paybill_shortcode IS NOT NULL OR till_number IS NOT NULL)",
         )
         .bind(tenant_id)
         .fetch_optional(&mut *tx)

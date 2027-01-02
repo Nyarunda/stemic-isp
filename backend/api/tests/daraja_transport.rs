@@ -539,6 +539,7 @@ async fn stk_transport_sandbox_only_and_single_attempt_on_failure() {
         environment: "production".into(),
         request_id: Uuid::new_v4(),
         shortcode: "123456".into(),
+        buy_goods: false,
         phone: "254712345678".into(),
         amount_minor: 10000,
     };
@@ -555,15 +556,25 @@ async fn stk_transport_sandbox_only_and_single_attempt_on_failure() {
     let body: Value = serde_json::from_str(&call.body).unwrap();
     assert_eq!(body["Amount"], 100);
     assert_eq!(body["PhoneNumber"], request.phone);
+    assert_eq!(body["TransactionType"], "CustomerPayBillOnline");
+    assert_eq!(body["PartyB"], "123456");
     assert_eq!(
         body["AccountReference"],
         &request.request_id.simple().to_string()[..12]
     );
     assert_eq!(mock.count("POST", path), 1);
+    // A till is paid with the Buy Goods transaction type.
+    request.buy_goods = true;
+    request.request_id = Uuid::new_v4();
+    client.send_stk_push(&request).await.unwrap();
+    let till_body: Value = serde_json::from_str(&mock.last(path).body).unwrap();
+    assert_eq!(till_body["TransactionType"], "CustomerBuyGoodsOnline");
+    assert_eq!(till_body["PartyB"], "123456");
+    assert_eq!(mock.count("POST", path), 2);
     mock.set(Mode::ServerError);
     assert!(matches!(
         client.send_stk_push(&request).await,
         Err(TransportError::Failed(code)) if code == "stk_http_failure"
     ));
-    assert_eq!(mock.count("POST", path), 2);
+    assert_eq!(mock.count("POST", path), 3);
 }

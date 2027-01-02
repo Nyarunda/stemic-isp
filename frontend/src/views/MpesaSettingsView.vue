@@ -168,10 +168,10 @@ onMounted(async () => { await load(); await loadCallbacks() })
           <div><dt>Live address</dt><dd><span class="badge badge-outline">Not available yet</span></dd></div>
           <div><dt>Allowed live addresses</dt><dd>{{ callbacks.allowed_ips.length ? callbacks.allowed_ips.length + ' saved' : 'None (needed only for live)' }}</dd></div>
         </dl>
-        <p v-if="!settings.paybill_shortcode" class="hint">Save your Paybill number under Edit settings before you register.</p>
+        <p v-if="!settings.paybill_shortcode && !settings.till_number" class="hint">Save your Paybill or Till number under Edit settings before you register.</p>
         <div class="actions">
           <button class="btn btn-outline" type="button" :disabled="busy" @click="createAddress">{{ callbacks.sandbox_token_set ? 'Create a new address' : 'Create address' }}</button>
-          <button class="btn" type="button" :disabled="busy || !callbacks.sandbox_token_set || !settings.paybill_shortcode" @click="registerAddress">Register with Safaricom (testing)</button>
+          <button class="btn" type="button" :disabled="busy || !callbacks.sandbox_token_set || !(settings.paybill_shortcode || settings.till_number)" @click="registerAddress">Register with Safaricom (testing)</button>
         </div>
         <p class="hint">Live use needs Safaricom's approval and the list of addresses they send from. It is not available on this page.</p>
       </div>

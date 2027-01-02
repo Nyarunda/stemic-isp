@@ -90,6 +90,8 @@ pub struct StkRequest {
     pub environment: String,
     pub request_id: Uuid,
     pub shortcode: String,
+    /// True when the ISP's number is a till (Buy Goods), false for a paybill.
+    pub buy_goods: bool,
     pub phone: String,
     pub amount_minor: i64,
 }

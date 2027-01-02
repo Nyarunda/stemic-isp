@@ -676,9 +676,12 @@ pub async fn pay(
             "a payment prompt cannot be sent to this number; pay by paybill instead".into(),
         ));
     }
-    let shortcode: String = sqlx::query_scalar(
-        "SELECT paybill_shortcode FROM isp.mpesa_settings WHERE tenant_id = $1
-         AND enabled AND environment = 'sandbox' AND paybill_shortcode IS NOT NULL",
+    // A paybill is used when set, otherwise the till (Buy Goods).
+    let (shortcode, buy_goods): (String, bool) = sqlx::query_as(
+        "SELECT COALESCE(paybill_shortcode, till_number), paybill_shortcode IS NULL
+           FROM isp.mpesa_settings WHERE tenant_id = $1
+         AND enabled AND environment = 'sandbox'
+         AND (paybill_shortcode IS NOT NULL OR till_number IS NOT NULL)",
     )
     .bind(tenant_id)
     .fetch_optional(&mut *tx)
@@ -751,6 +754,7 @@ pub async fn pay(
             environment: "sandbox".into(),
             request_id: inserted.id,
             shortcode,
+            buy_goods,
             phone: row.0.trim_start_matches('+').to_owned(),
             amount_minor: row.1,
         })

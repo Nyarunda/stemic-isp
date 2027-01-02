@@ -546,7 +546,11 @@ impl DarajaTransport for HttpTransport {
                 "BusinessShortCode": request.shortcode,
                 "Password": password,
                 "Timestamp": timestamp,
-                "TransactionType": "CustomerPayBillOnline",
+                "TransactionType": if request.buy_goods {
+                    "CustomerBuyGoodsOnline"
+                } else {
+                    "CustomerPayBillOnline"
+                },
                 "Amount": request.amount_minor / 100,
                 "PartyA": request.phone,
                 "PartyB": request.shortcode,
