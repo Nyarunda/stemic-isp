@@ -272,6 +272,9 @@ pub struct PassOffer {
     pub duration_minutes: i32,
     /// What the customer pays, tax included.
     pub price_minor: i64,
+    /// The speeds the pass gives, in kilobits a second.
+    pub down_kbps: i32,
+    pub up_kbps: i32,
 }
 
 #[derive(Serialize)]
@@ -294,7 +297,8 @@ pub async fn public_page(
     // The page has no use for the switch, and staff-only fields stay private.
     settings.enabled = true;
     let plans = sqlx::query_as::<_, PassOffer>(
-        "SELECT p.id, p.name, p.duration_minutes, a.gross_minor AS price_minor \
+        "SELECT p.id, p.name, p.duration_minutes, a.gross_minor AS price_minor, \
+                p.down_kbps, p.up_kbps \
            FROM isp.service_plans p \
            JOIN isp.service_settings ss ON ss.tenant_id = p.tenant_id AND ss.hotspot_enabled \
           CROSS JOIN LATERAL isp.invoice_amounts(p.price_minor, ss.tax_mode, ss.tax_rate_bp) a \
