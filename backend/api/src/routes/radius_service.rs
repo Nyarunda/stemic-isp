@@ -231,7 +231,7 @@ pub async fn account(
             "INSERT INTO isp.radius_sessions \
                  (tenant_id, session_id, customer_id, input_octets, output_octets, session_seconds, closed, router_id) \
              VALUES ($1, $2, $3, $4, $5, $6, $7, $8) \
-             ON CONFLICT (tenant_id, session_id) DO UPDATE SET \
+             ON CONFLICT (tenant_id, router_id, session_id) DO UPDATE SET \
                  updated_at = now(), \
                  input_octets = greatest(isp.radius_sessions.input_octets, EXCLUDED.input_octets), \
                  output_octets = greatest(isp.radius_sessions.output_octets, EXCLUDED.output_octets), \
@@ -371,7 +371,7 @@ async fn record_hotspot(
         "INSERT INTO isp.hotspot_sessions \
              (tenant_id, session_id, router_id, device, input_octets, output_octets, session_seconds, closed) \
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8) \
-         ON CONFLICT (tenant_id, session_id) DO UPDATE SET \
+         ON CONFLICT (tenant_id, router_id, session_id) DO UPDATE SET \
              updated_at = now(), \
              input_octets = greatest(isp.hotspot_sessions.input_octets, EXCLUDED.input_octets), \
              output_octets = greatest(isp.hotspot_sessions.output_octets, EXCLUDED.output_octets), \

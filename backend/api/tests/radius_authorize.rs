@@ -763,3 +763,51 @@ async fn a_pass_can_be_used_on_as_many_devices_as_the_isp_allows_sharing_one_end
     }
     assert_eq!(grants(&app, isp.tenant).await, 2);
 }
+
+#[tokio::test]
+async fn the_same_session_id_on_two_routers_stays_two_sessions_and_is_never_ended_by_guess() {
+    let Some(app) = common::setup().await else {
+        return;
+    };
+    let (mine, slug, plan, agent) = setup_isp(&app).await;
+    let first = nas_for(&app, &mine.owner, mine.tenant).await;
+    let second = nas_for(&app, &mine.owner, mine.tenant).await;
+    let code = redeemed_code(&app, &mine, &slug, plan, agent).await;
+    let mac = "AA:BB:CC:00:11:33";
+    let (s, _) = ask(&app, Some(RADIUS_TOKEN), login(&first, &code, mac)).await;
+    assert_eq!(s, StatusCode::OK);
+    for (nas, octets) in [(&first, 10), (&second, 99)] {
+        let s = account_hotspot(
+            &app,
+            json!({"status": "Start", "session_id": "dup-1", "username": code,
+                   "nas_identifier": nas, "calling_station_id": mac,
+                   "input_octets": octets, "output_octets": 0, "session_seconds": 1}),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK);
+    }
+    let rows: i64 = scoped_scalar(
+        &app,
+        &mine,
+        "SELECT count(*) FROM isp.hotspot_sessions WHERE tenant_id = $1 AND session_id = 'dup-1'",
+    )
+    .await;
+    assert_eq!(rows, 2, "each router keeps its own session");
+    let biggest: i64 = scoped_scalar(
+        &app,
+        &mine,
+        "SELECT max(input_octets) FROM isp.hotspot_sessions \
+          WHERE tenant_id = $1 AND session_id = 'dup-1'",
+    )
+    .await;
+    assert_eq!(biggest, 99);
+    let ended = call(
+        &app,
+        Method::POST,
+        "/api/online/dup-1/end",
+        &mine.admin,
+        json!({}),
+    )
+    .await;
+    assert_eq!(ended.status, StatusCode::BAD_REQUEST, "{:?}", ended.body);
+}
