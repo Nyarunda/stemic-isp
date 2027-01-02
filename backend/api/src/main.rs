@@ -49,7 +49,14 @@ async fn main() -> Result<(), Box<dyn Error>> {
                 daraja,
                 pool.clone(),
                 state.config.keyring.clone(),
-                None,
+                // Reads the owner's stored initiator login and certificate when a status
+                // question is sent. Nothing sends one yet; production stays refused.
+                Some(std::sync::Arc::new(
+                    isp_api::mpesa_sealer::StoredSealer::new(
+                        pool.clone(),
+                        state.config.keyring.clone(),
+                    ),
+                )),
             )?;
             state.daraja = std::sync::Arc::new(transport);
             tracing::info!("Safaricom client configured (sandbox calls only)");

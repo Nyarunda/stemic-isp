@@ -59,6 +59,9 @@ pub struct CredentialsSet {
     /// Whether the initiator login (used to ask Safaricom about a payment) is stored.
     pub initiator_sandbox: bool,
     pub initiator_production: bool,
+    /// Whether Safaricom's public certificate is stored for each environment.
+    pub certificate_sandbox: bool,
+    pub certificate_production: bool,
 }
 
 #[derive(Serialize)]
@@ -95,11 +98,18 @@ async fn load(conn: &mut sqlx::PgConnection, tenant_id: Uuid) -> ApiResult<(Row,
             .iter()
             .any(|s| s.name == initiator_secret_name(environment))
     };
+    let has_certificate = |environment: &str| {
+        names
+            .iter()
+            .any(|s| s.name == crate::mpesa_sealer::certificate_secret_name(environment))
+    };
     let credentials = CredentialsSet {
         sandbox: has("sandbox"),
         production: has("production"),
         initiator_sandbox: has_initiator("sandbox"),
         initiator_production: has_initiator("production"),
+        certificate_sandbox: has_certificate("sandbox"),
+        certificate_production: has_certificate("production"),
     };
     Ok((row, credentials))
 }
@@ -249,6 +259,63 @@ pub struct PutCredentials {
     pub consumer_key: String,
     pub consumer_secret: String,
     pub passkey: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PutCertificate {
+    pub certificate: String,
+}
+
+/// Stores Safaricom's public certificate for one environment (sandbox and production
+/// differ). It is public, but kept with the other M-Pesa secrets so one place holds
+/// everything the verification step needs. Checked for shape before it is saved.
+pub async fn put_certificate(
+    State(state): State<AppState>,
+    meta: ClientMeta,
+    ctx: AuthContext,
+    Path(environment): Path<String>,
+    Json(request): Json<PutCertificate>,
+) -> ApiResult<StatusCode> {
+    let tenant = ctx.require_tenant(Permission::TenantManage)?;
+    if tenant.role_key != "owner" {
+        return Err(ApiError::Forbidden);
+    }
+    if !ENVIRONMENTS.contains(&environment.as_str()) {
+        return Err(ApiError::NotFound);
+    }
+    let pem = request.certificate.trim();
+    if crate::mpesa_sealer::public_key_from_pem(pem).is_err() {
+        return Err(bad("that is not a readable RSA certificate in PEM form"));
+    }
+    let mut tx = db::begin_scoped(&state.pool, &ctx.tenant_scope(tenant)).await?;
+    auth::revalidate_tenant_mutation(
+        &mut tx,
+        &ctx,
+        tenant.tenant_id,
+        Permission::TenantManage,
+        true,
+    )
+    .await?;
+    secrets_store::put(
+        &mut tx,
+        &state.config.keyring,
+        tenant.tenant_id,
+        &crate::mpesa_sealer::certificate_secret_name(&environment),
+        pem.as_bytes(),
+    )
+    .await?;
+    audit::record(
+        &mut tx,
+        &AuditEvent::new("mpesa.certificate.put", Outcome::Success)
+            .tenant(tenant.tenant_id)
+            .actor(ctx.user_id)
+            .ip(meta.ip.as_deref())
+            .details(json!({ "environment": environment })),
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 #[derive(Deserialize)]
