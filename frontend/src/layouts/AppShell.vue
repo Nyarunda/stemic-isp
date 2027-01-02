@@ -69,32 +69,38 @@ interface NavItem { to: string; label: string; show: boolean }
 const groups = computed<{ label: string; items: NavItem[] }[]>(() => [
   {
     label: 'Overview',
-    items: [{ to: '/dashboard', label: 'Dashboard', show: !!me.value?.active_tenant || canPlatform('platform.tenants.read') }],
-  },
-  {
-    label: 'Business',
     items: [
+      { to: '/dashboard', label: 'Dashboard', show: !!me.value?.active_tenant || canPlatform('platform.tenants.read') },
       { to: '/readiness', label: 'Go-live checklist', show: can('tenant.manage') },
       { to: '/data-checks', label: 'Data checks', show: can('tenant.manage') },
+    ],
+  },
+  {
+    label: 'Customers',
+    items: [
       { to: '/customers', label: 'Customers', show: can('customers.read') },
       { to: '/customers?status=no_pass', label: 'No active pass', show: can('customers.read') },
       { to: '/leads', label: 'Leads', show: can('customers.read') },
-      { to: '/tickets', label: 'Support tickets', show: can('tickets.read') },
-      { to: '/plans', label: 'Plans and services', show: can('plans.read') },
-      { to: '/agents', label: 'Agents and vouchers', show: can('vouchers.read') },
+    ],
+  },
+  {
+    label: 'Billing',
+    items: [
+      { to: '/mpesa', label: 'M-Pesa receipts', show: can('billing.read') },
+      { to: '/mpesa/blocked', label: 'Blocked numbers', show: can('billing.read') },
       { to: '/billing/promises', label: 'Pay later', show: can('billing.read') },
       { to: '/reports/renewals', label: 'Renewals', show: can('billing.read') },
       { to: '/reports/usage', label: 'Data usage', show: can('billing.read') },
       { to: '/billing/compensations', label: 'Outage credits', show: can('billing.read') },
-      { to: '/mpesa', label: 'M-Pesa receipts', show: can('billing.read') },
-      { to: '/mpesa/settings', label: 'M-Pesa settings', show: can('tenant.manage') },
-      { to: '/mpesa/blocked', label: 'Blocked numbers', show: can('billing.read') },
-      { to: '/sms', label: 'SMS notices', show: can('tenant.read') },
-      { to: '/sms/campaigns', label: 'SMS campaigns', show: can('customers.read') },
-      { to: '/support-settings', label: 'Customer support page', show: can('tickets.read') },
-      { to: '/portal-settings', label: 'Hotspot portal', show: can('tenant.read') },
-      { to: '/reports/billing', label: 'Reports', show: can('billing.read') },
       { to: '/billing/settings', label: 'Billing settings', show: can('billing.read') },
+    ],
+  },
+  {
+    label: 'Services',
+    items: [
+      { to: '/plans', label: 'Plans and services', show: can('plans.read') },
+      { to: '/agents', label: 'Agents and vouchers', show: can('vouchers.read') },
+      { to: '/portal-settings', label: 'Hotspot portal', show: can('tenant.read') },
     ],
   },
   {
@@ -107,14 +113,30 @@ const groups = computed<{ label: string; items: NavItem[] }[]>(() => [
     ],
   },
   {
+    label: 'Support',
+    items: [
+      { to: '/tickets', label: 'Support tickets', show: can('tickets.read') },
+      { to: '/support-settings', label: 'Customer support page', show: can('tickets.read') },
+      { to: '/sms', label: 'SMS notices', show: can('tenant.read') },
+      { to: '/sms/campaigns', label: 'SMS campaigns', show: can('customers.read') },
+    ],
+  },
+  {
+    label: 'Finance',
+    items: [
+      { to: '/reports/billing', label: 'Reports', show: can('billing.read') },
+      { to: '/expenses', label: 'Expenses', show: can('journal.read') },
+      { to: '/journal', label: 'Journal', show: can('journal.read') },
+    ],
+  },
+  {
     label: 'Administration',
     items: [
       { to: '/users', label: 'Staff and roles', show: can('users.read') },
-      { to: '/expenses', label: 'Expenses', show: can('journal.read') },
       { to: '/inventory', label: 'Inventory', show: can('inventory.read') },
-      { to: '/journal', label: 'Journal', show: can('journal.read') },
       { to: '/audit', label: 'Audit log', show: can('audit.read') },
       { to: '/secrets', label: 'Credentials', show: can('secrets.manage') },
+      { to: '/mpesa/settings', label: 'M-Pesa settings', show: can('tenant.manage') },
     ],
   },
   {
@@ -127,6 +149,21 @@ const groups = computed<{ label: string; items: NavItem[] }[]>(() => [
     ],
   },
 ])
+
+// Sections can be folded. The choice is remembered on this device only, and the section holding
+// the page you are on is always open.
+const FOLD_KEY = 'stemic-nav-folded'
+function readFolded(): string[] {
+  try {
+    const raw = JSON.parse(localStorage.getItem(FOLD_KEY) ?? '[]')
+    return Array.isArray(raw) ? raw.filter((x): x is string => typeof x === 'string') : []
+  } catch { return [] }
+}
+const folded = ref<string[]>(readFolded())
+function toggleGroup(label: string) {
+  folded.value = folded.value.includes(label) ? folded.value.filter((x) => x !== label) : [...folded.value, label]
+  try { localStorage.setItem(FOLD_KEY, JSON.stringify(folded.value)) } catch { /* preference only */ }
+}
 
 // The menu entry for the page you are on, including its sub-pages (a customer's billing,
 // one ISP's page): the longest matching address wins, so /sms/campaigns does not also light up /sms.
@@ -144,6 +181,10 @@ const activeTo = computed(() => {
   }
   return best
 })
+
+function isOpen(group: { label: string; items: NavItem[] }) {
+  return !folded.value.includes(group.label) || group.items.some((i) => i.show && i.to === activeTo.value)
+}
 
 async function switchTenant(event: Event) {
   const id = (event.target as HTMLSelectElement).value
@@ -180,8 +221,11 @@ async function signOut() {
       <nav class="sidebar-content">
         <template v-for="group in groups" :key="group.label">
           <div v-if="group.items.some((i) => i.show)" class="group">
-            <div class="group-label">{{ collapsed ? '·' : group.label }}</div>
-            <template v-for="item in group.items" :key="item.to">
+            <button v-if="!collapsed || narrow" type="button" class="group-label group-toggle" :aria-expanded="isOpen(group)" @click="toggleGroup(group.label)">
+              <span>{{ group.label }}</span><span class="chev" aria-hidden="true">{{ isOpen(group) ? '▾' : '▸' }}</span>
+            </button>
+            <div v-else class="group-label">·</div>
+            <template v-for="item in isOpen(group) || (collapsed && !narrow) ? group.items : []" :key="item.to">
               <RouterLink v-if="item.show" :to="item.to" class="menu-item" :class="{ active: item.to === activeTo }" :aria-current="item.to === activeTo ? 'page' : undefined" :title="item.label">
                 <span class="menu-mark" aria-hidden="true">{{ mark(item.label) }}</span>
                 <span class="menu-label">{{ item.label }}</span>
@@ -263,6 +307,9 @@ async function signOut() {
 .menu-item { padding-left: 12px; }
 .menu-item.active { box-shadow: inset 2px 0 0 var(--sidebar-primary); }
 .sidebar-content { scrollbar-width: thin; scrollbar-color: color-mix(in srgb, var(--sidebar-foreground) 25%, transparent) transparent; }
+.group-toggle { width: 100%; justify-content: space-between; background: none; border: 0; cursor: pointer; font: inherit; font-size: 12px; font-weight: 500; text-align: left; }
+.group-toggle:hover { color: var(--sidebar-foreground); }
+.chev { font-size: 10px; }
 .group + .group { border-top: 1px solid var(--sidebar-border); }
 .menu-label { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; transition: opacity 150ms var(--ease); }
 .menu-item:hover { background: var(--sidebar-accent); }
