@@ -278,3 +278,60 @@ async fn router_permissions_and_unsafe_endpoints_are_rejected() {
     assert!(denied.is_err());
     tx.rollback().await.unwrap();
 }
+
+#[tokio::test]
+async fn the_routeros_version_is_recorded_as_told_and_version_6_is_refused() {
+    let Some(app) = setup().await else {
+        return;
+    };
+    let platform = app.platform_session().await;
+    let (_, owner) = app.create_isp(&platform).await;
+    let cookie = app.owner_session(&owner).await;
+    let body = |ip: &str, version: Value| {
+        json!({"metadata":{"name":unique("Ros"),"site":"","routeros_major":version},
+            "connection":connection(ip,"password")})
+    };
+
+    // 6 cannot join the WireGuard tunnel; anything but 6 or 7 is not a version.
+    for bad in [json!(6), json!(5), json!(8)] {
+        let r = app
+            .post("/api/routers", Some(&cookie), body("10.7.0.1", bad))
+            .await;
+        assert_eq!(r.status, StatusCode::BAD_REQUEST, "{:?}", r.body);
+    }
+    // Not stated is allowed and stays unknown; 7 is kept.
+    let unknown = app
+        .post("/api/routers", Some(&cookie), body("10.7.0.2", Value::Null))
+        .await;
+    assert_eq!(unknown.status, StatusCode::CREATED, "{:?}", unknown.body);
+    assert_eq!(unknown.body["routeros_major"], Value::Null);
+    let seven = app
+        .post("/api/routers", Some(&cookie), body("10.7.0.3", json!(7)))
+        .await;
+    assert_eq!(seven.status, StatusCode::CREATED, "{:?}", seven.body);
+    assert_eq!(seven.body["routeros_major"], 7);
+
+    // Editing can set it, and 6 is refused there too.
+    let id = unknown.body["id"].as_str().unwrap();
+    let set = app
+        .call(
+            Method::PATCH,
+            &format!("/api/routers/{id}"),
+            Some(&cookie),
+            Some(json!({"revision": unknown.body["revision"],
+                "metadata":{"name":"Renamed","site":"","routeros_major":7}})),
+        )
+        .await;
+    assert_eq!(set.status, StatusCode::OK, "{:?}", set.body);
+    assert_eq!(set.body["routeros_major"], 7);
+    let six = app
+        .call(
+            Method::PATCH,
+            &format!("/api/routers/{id}"),
+            Some(&cookie),
+            Some(json!({"revision": set.body["revision"],
+                "metadata":{"name":"Renamed","site":"","routeros_major":6}})),
+        )
+        .await;
+    assert_eq!(six.status, StatusCode::BAD_REQUEST);
+}

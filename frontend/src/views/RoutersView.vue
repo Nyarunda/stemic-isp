@@ -41,7 +41,7 @@ const loading = ref(false)
 const notice = ref('')
 const mode = ref<'register' | 'edit' | 'credentials' | null>(null)
 const selected = ref<RouterInventory | null>(null)
-const metadata = reactive({ name: '', site: '' })
+const metadata = reactive<{ name: string; site: string; routeros_major: number | null }>({ name: '', site: '', routeros_major: null })
 const connection = reactive({
   management_ip: '', api_port: 8729, tls_fingerprint: '', username: '', password: '',
 })
@@ -120,7 +120,7 @@ const formOk = computed(() => {
 function clearForm() {
   mode.value = null
   selected.value = null
-  Object.assign(metadata, { name: '', site: '' })
+  Object.assign(metadata, { name: '', site: '', routeros_major: null })
   Object.assign(connection, {
     management_ip: '', api_port: 8729, tls_fingerprint: '', username: '', password: '',
   })
@@ -152,13 +152,14 @@ function openForm(action: 'register' | 'edit' | 'credentials', row?: RouterInven
   mode.value = action
   selected.value = row ?? null
   if (row) {
-    Object.assign(metadata, { name: row.name, site: row.site })
+    Object.assign(metadata, { name: row.name, site: row.site, routeros_major: row.routeros_major ?? null })
     Object.assign(connection, {
       management_ip: row.management_ip, api_port: row.api_port, tls_fingerprint: row.tls_fingerprint,
     })
   }
 }
 async function save() {
+  if (metadata.routeros_major === 6) return
   if (!mode.value || busy.value) return
   const current = generation
   const tenantId = session.me?.active_tenant?.id
@@ -265,6 +266,7 @@ onUnmounted(() => { generation++; clearForm() })
         <h3 class="section span-2">Identity</h3>
         <div class="field"><label for="router-name">Router name</label><input id="router-name" v-model="metadata.name" class="input" maxlength="100" required /></div>
         <div class="field"><label for="router-site">Site / location</label><input id="router-site" v-model="metadata.site" class="input" maxlength="100" /></div>
+        <div class="field"><label for="router-ros">RouterOS version</label><select id="router-ros" v-model="metadata.routeros_major" class="input"><option :value="null">Not sure</option><option :value="7">7</option><option :value="6">6</option></select><small v-if="metadata.routeros_major === 6" class="muted">RouterOS 6 cannot join the tunnel. Upgrade it to 7 first.</small></div>
       </template>
       <template v-if="mode !== 'edit'">
         <h3 class="section span-2">Endpoint</h3>

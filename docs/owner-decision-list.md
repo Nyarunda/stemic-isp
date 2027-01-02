@@ -49,5 +49,10 @@ deletion job is built from the retention draft (item 6) until its periods are wr
 | 26 | What matters most to the first ISPs: fewer outages, fewer abuse problems, or lower cost per customer? | Fewer outages |
 | 27 | Load to carry in 12 months (ISPs, customers, hotspot sessions). | Give a rough number |
 
+## Tunnel compatibility
+| # | Question | Recommended |
+|---|---|---|
+| 28 | Add OpenVPN as a second tunnel type for RouterOS 6 routers? It needs a new server, a certificate authority with a private key to guard, and issue/renew/revoke for every router, and it would have to carry the same addressing and revocation as WireGuard. Routers now record the RouterOS major version (staff say it; never read from the router) and RouterOS 6 is refused with a plain message. | No for now. Ask an ISP with RouterOS 6 hardware to upgrade to 7. Revisit only if a real ISP cannot. |
+
 ## Parked until after go-live
 Platform leads, customer loyalty points and referrals, optional expense reminders on the dashboard.
