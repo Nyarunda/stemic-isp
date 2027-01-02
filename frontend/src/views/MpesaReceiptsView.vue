@@ -104,6 +104,10 @@ const customers = ref<Customer[]>([])
 const customerSearch = ref('')
 const form = reactive({ customerId: '', reason: '', evidence: '' })
 const busy = ref(false)
+// A payer who is not a customer yet: create one and match the receipt to them in one step.
+const showNew = ref(false)
+const fresh = reactive({ name: '', phone: '', site: '' })
+const canCreateCustomer = computed(() => can('customers.manage'))
 const error = ref('')
 const notice = ref('')
 
@@ -213,6 +217,8 @@ async function open(id: string) {
   form.evidence = ''
   customers.value = []
   customerSearch.value = ''
+  showNew.value = false
+  Object.assign(fresh, { name: '', phone: '', site: '' })
   try {
     selected.value = await api<Detail>('GET', `/mpesa/receipts/${id}`)
   } catch (e) {
@@ -250,6 +256,24 @@ async function act(path: string, body: Record<string, unknown>, done: string) {
 
 const verifyIt = () => act('verify', { evidence: form.evidence, reason: form.reason }, 'Verified. A different person must now match it to a customer.')
 const assignIt = () => act('assign', { customer_id: form.customerId, reason: form.reason }, 'Matched. The customer was credited once.')
+async function createAndAssign() {
+  if (busy.value || !selected.value) return
+  busy.value = true
+  error.value = ''
+  let made: Customer
+  try {
+    made = await api<Customer>('POST', '/customers', { name: fresh.name, phone: fresh.phone, email: null, site: fresh.site, notes: '' })
+  } catch (e) {
+    error.value = message(e)
+    busy.value = false
+    return
+  }
+  busy.value = false
+  form.customerId = made.id
+  customers.value = [made]
+  if (!form.reason) form.reason = 'New customer created from this receipt'
+  await assignIt()
+}
 const holdIt = () => act('hold', { reason: form.reason }, 'Held.')
 const releaseIt = () => act('release', { reason: form.reason }, 'Released for matching.')
 const dismissIt = () => act('dismiss', { reason: form.reason }, 'Dismissed. No money moved and the record is kept.')
@@ -453,7 +477,18 @@ onBeforeUnmount(() => clearTimeout(searchTimer))
               <option v-for="c in customers" :key="c.id" :value="c.id">{{ c.name }}, account {{ c.account_number }}</option>
             </select></div>
           <div class="field"><label for="a-reason">Why this customer</label><input id="a-reason" v-model="form.reason" class="input" maxlength="500" required /></div>
-          <div class="actions"><button class="btn" type="submit" :disabled="busy || verifiedByMe || !form.customerId">Match and credit</button></div>
+          <div class="actions">
+            <button class="btn" type="submit" :disabled="busy || verifiedByMe || !form.customerId">Match and credit</button>
+            <button v-if="canCreateCustomer && !showNew" class="btn btn-outline" type="button" :disabled="busy || verifiedByMe" @click="showNew = true">Not a customer yet? Create one</button>
+          </div>
+        </form>
+        <form v-if="canAssignIt && canCreateCustomer && showNew" class="form-grid" @submit.prevent="createAndAssign">
+          <p class="description">Creates the customer and matches this receipt to them in one step. Check the name and number with the payer first.</p>
+          <div class="field"><label for="n-name">Name</label><input id="n-name" v-model="fresh.name" class="input" maxlength="100" required /></div>
+          <div class="field"><label for="n-phone">Mobile number</label><input id="n-phone" v-model="fresh.phone" class="input" inputmode="tel" maxlength="20" required /></div>
+          <div class="field"><label for="n-site">Site (optional)</label><input id="n-site" v-model="fresh.site" class="input" maxlength="100" /></div>
+          <div class="field"><label for="n-reason">Why this customer</label><input id="n-reason" v-model="form.reason" class="input" maxlength="500" placeholder="New customer created from this receipt" /></div>
+          <div class="actions"><button class="btn" type="submit" :disabled="busy || verifiedByMe || !fresh.name.trim() || !fresh.phone.trim()">Create customer and match</button><button class="btn btn-outline" type="button" :disabled="busy" @click="showNew = false">Cancel</button></div>
         </form>
 
         <form v-if="canRecord && ['unmatched', 'held'].includes(selectedReceipt.allocation)" class="form-grid" @submit.prevent>
