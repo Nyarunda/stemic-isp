@@ -1004,3 +1004,135 @@ async fn with_the_plan_router_check_on_a_plan_is_sold_and_used_only_where_it_is_
     let (s, body) = ask(&strict, Some(RADIUS_TOKEN), login(&nas, &code, mac)).await;
     assert_eq!(s, StatusCode::OK, "{body:?}");
 }
+
+#[tokio::test]
+async fn a_buyer_who_pays_for_two_devices_gets_two_and_the_price_follows_the_choice() {
+    let Some(app) = common::setup().await else {
+        return;
+    };
+    let (isp, slug, plan, _) = setup_isp(&app).await;
+    let nas = nas_for(&app, &isp.owner, isp.tenant).await;
+    let base = format!("/api/public/portal/{slug}");
+    let saved = call(
+        &app,
+        Method::PUT,
+        "/api/portal-settings",
+        &isp.admin,
+        json!({"display_name": "Oxy", "theme": "clean", "accent_color": "#0f766e",
+            "care_phone": "", "notice": "", "enabled": true,
+            "devices_per_pass": 3, "extra_device_minor": 2500}),
+    )
+    .await;
+    assert_eq!(saved.status, StatusCode::OK, "{:?}", saved.body);
+    assert_eq!(saved.body["extra_device_minor"], 2500);
+    let too_dear = call(
+        &app,
+        Method::PUT,
+        "/api/portal-settings",
+        &isp.admin,
+        json!({"display_name": "Oxy", "theme": "clean", "accent_color": "#0f766e",
+            "care_phone": "", "notice": "", "enabled": true, "extra_device_minor": -1}),
+    )
+    .await;
+    assert_eq!(too_dear.status, StatusCode::BAD_REQUEST);
+
+    // The page shows the price for 1, 2 and 3 devices, each a little more.
+    let page = app.call(Method::GET, &base, None, None).await;
+    let offer = page.body["plans"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["id"].as_str() == Some(&plan.to_string()))
+        .unwrap()
+        .clone();
+    let prices: Vec<i64> = offer["device_prices"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_i64().unwrap())
+        .collect();
+    assert_eq!(prices.len(), 3);
+    assert_eq!(prices[0], offer["price_minor"].as_i64().unwrap());
+    assert!(prices[0] < prices[1] && prices[1] < prices[2]);
+
+    let order = |devices: Option<i64>| {
+        let mut b = json!({"plan_id": plan, "phone": "0712 666 001", "idempotency_key": unique("dev-order")});
+        if let Some(d) = devices {
+            b["devices"] = json!(d);
+        }
+        b
+    };
+    for bad in [0, 4] {
+        let r = app
+            .call(
+                Method::POST,
+                &format!("{base}/orders"),
+                None,
+                Some(order(Some(bad))),
+            )
+            .await;
+        assert_eq!(r.status, StatusCode::BAD_REQUEST, "{:?}", r.body);
+    }
+    // No choice means one device and the base price.
+    let one = app
+        .call(
+            Method::POST,
+            &format!("{base}/orders"),
+            None,
+            Some(order(None)),
+        )
+        .await;
+    assert_eq!(one.status, StatusCode::CREATED, "{:?}", one.body);
+    assert_eq!(one.body["gross_minor"].as_i64().unwrap(), prices[0]);
+
+    // Two devices cost the second price, and only two devices can use the pass.
+    let body = order(Some(2));
+    let two = app
+        .call(
+            Method::POST,
+            &format!("{base}/orders"),
+            None,
+            Some(body.clone()),
+        )
+        .await;
+    assert_eq!(two.status, StatusCode::CREATED, "{:?}", two.body);
+    assert_eq!(two.body["gross_minor"].as_i64().unwrap(), prices[1]);
+    // The same request key with another device count is a different order, so it is refused.
+    let mut changed = body.clone();
+    changed["devices"] = json!(3);
+    let clash = app
+        .call(Method::POST, &format!("{base}/orders"), None, Some(changed))
+        .await;
+    assert_eq!(clash.status, StatusCode::CONFLICT, "{:?}", clash.body);
+
+    let id = two.body["id"].as_str().unwrap();
+    let paid = app
+        .call(
+            Method::POST,
+            &format!("{base}/orders/{id}/mock-pay"),
+            None,
+            None,
+        )
+        .await;
+    assert_eq!(paid.status, StatusCode::OK, "{:?}", paid.body);
+    let code = app
+        .call(
+            Method::POST,
+            &format!("{base}/orders/{id}/access-code"),
+            None,
+            None,
+        )
+        .await
+        .body["code"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    for (mac, expected) in [
+        ("AA:BB:CC:00:22:01", StatusCode::OK),
+        ("AA:BB:CC:00:22:02", StatusCode::OK),
+        ("AA:BB:CC:00:22:03", StatusCode::UNAUTHORIZED),
+    ] {
+        let (s, body) = ask(&app, Some(RADIUS_TOKEN), login(&nas, &code, mac)).await;
+        assert_eq!(s, expected, "{mac}: {body:?}");
+    }
+}

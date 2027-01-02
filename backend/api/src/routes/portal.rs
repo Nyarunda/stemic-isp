@@ -52,6 +52,10 @@ pub struct PortalSettings {
     /// How many devices one pass may be used on (1 to 5).
     #[serde(default = "one")]
     pub devices_per_pass: i16,
+    /// What each device after the first adds to a pass price, in cents. Zero: buyers do not
+    /// choose, and the limit above applies to every pass.
+    #[serde(default)]
+    pub extra_device_minor: i64,
 }
 
 fn one() -> i16 {
@@ -113,6 +117,9 @@ impl PortalSettings {
         {
             return bad("customer care number may only have digits, spaces, + and -");
         }
+        if !(0..=100_000_000).contains(&self.extra_device_minor) {
+            return bad("the extra device price must be between 0 and 1,000,000 shillings");
+        }
         if !(1..=5).contains(&self.devices_per_pass) {
             return bad("a pass can be used on 1 to 5 devices");
         }
@@ -135,7 +142,8 @@ impl PortalSettings {
 }
 
 const SETTINGS_FIELDS: &str = "display_name, theme, accent_color, care_phone, notice, enabled, \
-     advert_image_url, advert_link_url, advert_alt, pause_when_offline, devices_per_pass";
+     advert_image_url, advert_link_url, advert_alt, pause_when_offline, devices_per_pass, \
+     extra_device_minor";
 
 pub(crate) async fn load_settings(
     conn: &mut PgConnection,
@@ -167,6 +175,7 @@ pub(crate) async fn load_settings(
         advert_alt: String::new(),
         pause_when_offline: true,
         devices_per_pass: 1,
+        extra_device_minor: 0,
     })
 }
 
@@ -200,7 +209,7 @@ pub async fn put_settings(
     .await?;
     let saved = sqlx::query_as::<_, PortalSettings>(&format!(
         "INSERT INTO isp.portal_settings (tenant_id, {SETTINGS_FIELDS}, updated_by) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14) \
          ON CONFLICT (tenant_id) DO UPDATE SET display_name = EXCLUDED.display_name, \
              theme = EXCLUDED.theme, accent_color = EXCLUDED.accent_color, \
              care_phone = EXCLUDED.care_phone, notice = EXCLUDED.notice, \
@@ -208,6 +217,7 @@ pub async fn put_settings(
              advert_link_url = EXCLUDED.advert_link_url, advert_alt = EXCLUDED.advert_alt, \
              pause_when_offline = EXCLUDED.pause_when_offline, \
              devices_per_pass = EXCLUDED.devices_per_pass, \
+             extra_device_minor = EXCLUDED.extra_device_minor, \
              updated_by = EXCLUDED.updated_by, updated_at = now() \
          RETURNING {SETTINGS_FIELDS}"
     ))
@@ -223,6 +233,7 @@ pub async fn put_settings(
     .bind(request.advert_alt.trim())
     .bind(request.pause_when_offline)
     .bind(request.devices_per_pass)
+    .bind(request.extra_device_minor)
     .bind(ctx.user_id)
     .fetch_one(&mut *tx)
     .await?;
@@ -275,6 +286,8 @@ pub struct PassOffer {
     /// The speeds the pass gives, in kilobits a second.
     pub down_kbps: i32,
     pub up_kbps: i32,
+    /// What the pass costs for 1, 2, ... devices, tax included. One entry when buyers do not choose.
+    pub device_prices: Vec<i64>,
 }
 
 #[derive(Serialize)]
@@ -298,7 +311,10 @@ pub async fn public_page(
     settings.enabled = true;
     let plans = sqlx::query_as::<_, PassOffer>(
         "SELECT p.id, p.name, p.duration_minutes, a.gross_minor AS price_minor, \
-                p.down_kbps, p.up_kbps \
+                p.down_kbps, p.up_kbps, \
+                ARRAY(SELECT x.gross_minor FROM generate_series(1, CASE WHEN $3 > 0 THEN $4::int ELSE 1 END) n \
+                       CROSS JOIN LATERAL isp.invoice_amounts(p.price_minor + $3 * (n - 1), ss.tax_mode, ss.tax_rate_bp) x \
+                      ORDER BY n) AS device_prices \
            FROM isp.service_plans p \
            JOIN isp.service_settings ss ON ss.tenant_id = p.tenant_id AND ss.hotspot_enabled \
           CROSS JOIN LATERAL isp.invoice_amounts(p.price_minor, ss.tax_mode, ss.tax_rate_bp) a \
@@ -309,6 +325,8 @@ pub async fn public_page(
     )
     .bind(tenant_id)
     .bind(state.config.plan_router_check == crate::routes::radius::SourceCheck::Enforce)
+    .bind(settings.extra_device_minor)
+    .bind(i32::from(settings.devices_per_pass))
     .fetch_all(&mut *tx)
     .await?;
     let sales_paused = settings.pause_when_offline && sales_paused(&mut tx, tenant_id).await?;
@@ -339,6 +357,9 @@ pub struct NewOrder {
     pub plan_id: Uuid,
     pub phone: String,
     pub idempotency_key: String,
+    /// How many devices, when the ISP prices extra devices. Ignored otherwise.
+    #[serde(default)]
+    pub devices: Option<i16>,
 }
 
 /// A Kenyan mobile number in `+254` form, or None.
@@ -367,18 +388,31 @@ pub async fn create_order(
         ));
     }
     let mut tx = db::begin_scoped(&state.pool, &system(Some(tenant_id))).await?;
+    let settings = load_settings(&mut tx, tenant_id).await?;
+    // Only an ISP that prices extra devices lets the buyer choose; otherwise the ISP-wide limit applies.
+    let devices: Option<i16> = if settings.extra_device_minor > 0 {
+        let n = request.devices.unwrap_or(1);
+        if !(1..=settings.devices_per_pass).contains(&n) {
+            return Err(ApiError::BadRequest(
+                "choose a number of devices this ISP allows".into(),
+            ));
+        }
+        Some(n)
+    } else {
+        None
+    };
     // A repeat of the same request returns the same order; the same key with
     // different details is refused.
-    let existing: Option<(Uuid, Uuid, String)> = sqlx::query_as(
-        "SELECT id, plan_id, phone FROM isp.hotspot_orders \
+    let existing: Option<(Uuid, Uuid, String, Option<i16>)> = sqlx::query_as(
+        "SELECT id, plan_id, phone, devices FROM isp.hotspot_orders \
          WHERE tenant_id = $1 AND idempotency_key = $2",
     )
     .bind(tenant_id)
     .bind(&key)
     .fetch_optional(&mut *tx)
     .await?;
-    if let Some((id, plan_id, existing_phone)) = existing {
-        if plan_id != request.plan_id || existing_phone != phone {
+    if let Some((id, plan_id, existing_phone, existing_devices)) = existing {
+        if plan_id != request.plan_id || existing_phone != phone || existing_devices != devices {
             return Err(ApiError::Conflict(
                 "that request key was used for a different order".into(),
             ));
@@ -413,12 +447,12 @@ pub async fn create_order(
     let id = Uuid::new_v4();
     let inserted = sqlx::query(
         "INSERT INTO isp.hotspot_orders (tenant_id, id, plan_id, plan_name, duration_minutes, \
-             net_minor, tax_minor, gross_minor, phone, idempotency_key) \
+             net_minor, tax_minor, gross_minor, phone, idempotency_key, devices) \
          SELECT p.tenant_id, $3, p.id, p.name, p.duration_minutes, \
-                a.net_minor, a.tax_minor, a.gross_minor, $4, $5 \
+                a.net_minor, a.tax_minor, a.gross_minor, $4, $5, $9::smallint \
            FROM isp.service_plans p \
            JOIN isp.service_settings ss ON ss.tenant_id = p.tenant_id AND ss.hotspot_enabled \
-          CROSS JOIN LATERAL isp.invoice_amounts(p.price_minor, ss.tax_mode, ss.tax_rate_bp) a \
+          CROSS JOIN LATERAL isp.invoice_amounts(p.price_minor + $7::bigint * ($8::int - 1), ss.tax_mode, ss.tax_rate_bp) a \
           WHERE p.tenant_id = $1 AND p.id = $2 AND p.kind = 'hotspot' \
             AND p.retired_at IS NULL AND p.price_minor > 0 \
             AND ($6::boolean IS FALSE OR EXISTS (SELECT 1 FROM isp.plan_routers pr JOIN isp.routers r ON r.tenant_id = pr.tenant_id AND r.id = pr.router_id WHERE pr.tenant_id = p.tenant_id AND pr.plan_id = p.id AND r.retired_at IS NULL))",
@@ -429,6 +463,9 @@ pub async fn create_order(
     .bind(&phone)
     .bind(&key)
     .bind(state.config.plan_router_check == crate::routes::radius::SourceCheck::Enforce)
+    .bind(settings.extra_device_minor)
+    .bind(i32::from(devices.unwrap_or(1)))
+    .bind(devices)
     .execute(&mut *tx)
     .await?;
     if inserted.rows_affected() != 1 {

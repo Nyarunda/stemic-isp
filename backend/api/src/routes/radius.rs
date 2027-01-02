@@ -227,9 +227,15 @@ pub async fn authorize(
         .map(|(device_key, end_at)| Grant { device_key, end_at })
         .collect();
     let max_devices: i16 = sqlx::query_scalar(
-        "SELECT coalesce((SELECT devices_per_pass FROM isp.portal_settings WHERE tenant_id = $1), 1::smallint)",
+        "SELECT coalesce( \
+            (SELECT o.devices FROM isp.hotspot_passes p \
+               JOIN isp.hotspot_orders o ON o.tenant_id = p.tenant_id AND o.id = p.order_id \
+              WHERE p.tenant_id = $1 AND p.id = $2), \
+            (SELECT devices_per_pass FROM isp.portal_settings WHERE tenant_id = $1), \
+            1::smallint)",
     )
     .bind(tenant_id)
+    .bind(pass_id)
     .fetch_one(&mut *tx)
     .await?;
     let now = OffsetDateTime::now_utc();

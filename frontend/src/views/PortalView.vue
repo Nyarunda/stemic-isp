@@ -56,8 +56,13 @@ function showName(offer: PassOffer) {
   const length = formatDuration(offer.duration_minutes).toLowerCase().replace(/s$/, '')
   return name !== '' && name !== length && name.replace(/\s+/g, '') !== length.replace(/\s+/g, '')
 }
+// When the ISP prices extra devices the buyer picks how many; otherwise the limit applies to every pass.
+const deviceChoices = computed(() => ((page.value?.extra_device_minor ?? 0) > 0 ? page.value?.devices_per_pass ?? 1 : 1))
+const devices = ref(1)
+const priceOf = (offer: PassOffer) => offer.device_prices?.[devices.value - 1] ?? offer.price_minor
 const devicesText = computed(() => {
   const n = page.value?.devices_per_pass ?? 1
+  if (deviceChoices.value > 1) return devices.value === 1 ? '1 device' : `${devices.value} devices`
   return n === 1 ? '1 device' : `Up to ${n} devices`
 })
 
@@ -133,6 +138,7 @@ async function buy() {
     if (!order.value) {
       order.value = await api<HotspotOrder>('POST', base, {
         plan_id: choice.value.id, phone: phone.value, idempotency_key: orderKey,
+        ...(deviceChoices.value > 1 ? { devices: devices.value } : {}),
       })
     }
     // A new attempt is explicit; reuse the key after an ambiguous HTTP error.
@@ -214,6 +220,10 @@ onUnmounted(() => { disposed = true; stopPolling() })
 
       <section aria-label="Passes">
         <p v-if="!page.plans.length" class="msg">No passes are on sale right now.</p>
+        <div v-if="deviceChoices > 1" class="devices" role="group" aria-label="How many devices">
+          <span class="muted small">Devices</span>
+          <button v-for="n in deviceChoices" :key="n" type="button" :class="['chip', { on: devices === n }]" :aria-pressed="devices === n" :disabled="busy" @click="devices = n">{{ n }}</button>
+        </div>
         <ul class="plans">
           <li v-for="offer in page.plans" :key="offer.id">
             <button type="button" class="plan" :disabled="busy || page.sales_paused" @click="pick(offer)">
@@ -226,7 +236,7 @@ onUnmounted(() => { disposed = true; stopPolling() })
                   <span>{{ devicesText }}</span>
                 </span>
               </span>
-              <span class="plan-buy"><span class="plan-price">{{ formatKes(offer.price_minor) }}</span><span class="go">Buy</span></span>
+              <span class="plan-buy"><span class="plan-price">{{ formatKes(priceOf(offer)) }}</span><span class="go">Buy</span></span>
             </button>
           </li>
         </ul>
@@ -251,13 +261,13 @@ onUnmounted(() => { disposed = true; stopPolling() })
           <p v-if="codeError" class="error" role="alert">{{ codeError }}</p>
         </div>
         <form v-else class="form" @submit.prevent="buy">
-          <p class="summary"><span>{{ choice.name }}</span><strong>{{ formatKes(order?.gross_minor ?? choice.price_minor) }}</strong></p>
+          <p class="summary"><span>{{ choice.name }}</span><strong>{{ formatKes(order?.gross_minor ?? priceOf(choice)) }}</strong></p>
           <label for="phone">M-Pesa phone number</label>
           <input id="phone" v-model="phone" inputmode="tel" autocomplete="tel" placeholder="0712 345 678" :disabled="!!order || busy" required />
           <p v-if="order" class="muted small">To change your phone number, close this window and select a pass again. If you already approved payment, check its status first.</p>
           <p class="sandbox-note" role="note"><strong>Practice payment.</strong> This is a test: no real money moves and no internet access is given.</p>
           <button class="primary" type="submit" :disabled="busy || checking || !retryable || orderExpired || page.sales_paused">
-            {{ busy ? 'Please wait…' : `Test pay ${formatKes(order?.gross_minor ?? choice.price_minor)}` }}
+            {{ busy ? 'Please wait…' : `Test pay ${formatKes(order?.gross_minor ?? priceOf(choice))}` }}
           </button>
           <p v-if="stk?.state === 'created' || stk?.state === 'sent'" class="muted" role="status">Waiting for your M-Pesa prompt or confirmation…</p>
           <p v-else-if="stk?.state === 'answered'" class="muted" role="status">Receipt received. Awaiting independent verification.</p>
@@ -333,4 +343,7 @@ button.primary:disabled { opacity: 0.6; cursor: not-allowed; }
 .code { font-size: 1.05rem; word-break: break-all; }
 .code strong { letter-spacing: 0.06em; }
 .error { color: #dc2626; margin: 0; }
+.devices { display: flex; align-items: center; gap: 8px; margin: 0 0 10px; }
+.chip { min-width: 36px; height: 36px; border-radius: 18px; border: 1px solid var(--line); background: var(--card); color: var(--text); font: inherit; font-weight: 600; cursor: pointer; }
+.chip.on { background: var(--accent); border-color: var(--accent); color: #fff; }
 </style>
