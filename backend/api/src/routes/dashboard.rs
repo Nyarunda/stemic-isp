@@ -176,6 +176,36 @@ pub async fn summary(State(state): State<AppState>, ctx: AuthContext) -> ApiResu
         );
     }
 
+    if can(Permission::BillingRead) {
+        // M-Pesa items that need a person. Counts only; the receipts page has the detail.
+        let (unmatched_test, unmatched_live, awaiting_test, awaiting_live): (i64, i64, i64, i64) =
+            sqlx::query_as(
+                "SELECT count(*) FILTER (WHERE allocation = 'unmatched' AND environment = 'sandbox'), \
+                        count(*) FILTER (WHERE allocation = 'unmatched' AND environment = 'production'), \
+                        count(*) FILTER (WHERE verification = 'pending' AND environment = 'sandbox'), \
+                        count(*) FILTER (WHERE verification = 'pending' AND environment = 'production') \
+                   FROM isp.mpesa_receipts WHERE tenant_id = $1",
+            )
+            .bind(tenant.tenant_id)
+            .fetch_one(&mut *tx)
+            .await?;
+        // Prompts sent to a customer's phone that failed or timed out in the last 7 days.
+        let failed_prompts: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM isp.mpesa_stk_requests \
+              WHERE tenant_id = $1 AND state IN ('failed', 'expired') \
+                AND created_at > now() - interval '7 days'",
+        )
+        .bind(tenant.tenant_id)
+        .fetch_one(&mut *tx)
+        .await?;
+        out.insert(
+            "mpesa".into(),
+            json!({ "unmatched_test": unmatched_test, "unmatched_live": unmatched_live,
+                    "awaiting_test": awaiting_test, "awaiting_live": awaiting_live,
+                    "failed_prompts_7_days": failed_prompts }),
+        );
+    }
+
     if can(Permission::RoutersRead) {
         let (active, retired): (i64, i64) = sqlx::query_as(
             "SELECT count(*) FILTER (WHERE retired_at IS NULL), \
