@@ -213,7 +213,6 @@ struct Candidate {
     environment: String,
     receipt_no: String,
     shortcode: String,
-    asked: i64,
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -238,33 +237,64 @@ pub async fn request_statuses(pool: &PgPool, transport: &dyn DarajaTransport) ->
     )
     .execute(&mut *tx)
     .await?;
+    // Only receipts that can really be asked about: the ISP has saved its initiator login and
+    // Safaricom's certificate for that environment, and the question budget is not used up. Anything else stays out of the batch, so a few stuck
+    // receipts can never crowd out newer ones, and a missing setting never burns a question.
     let candidates: Vec<Candidate> = sqlx::query_as(
         "SELECT r.tenant_id, r.id AS receipt_id, r.environment, r.trans_id AS receipt_no, \
-                r.shortcode, \
-                (SELECT count(*) FROM isp.mpesa_status_requests q WHERE q.receipt_id = r.id) AS asked \
+                r.shortcode \
            FROM isp.mpesa_receipts r \
            JOIN isp.mpesa_settings s ON s.tenant_id = r.tenant_id \
           WHERE r.verification = 'pending' AND s.enabled AND s.environment = r.environment \
+            AND EXISTS (SELECT 1 FROM isp.secrets x WHERE x.tenant_id = r.tenant_id \
+                         AND x.name = 'mpesa.initiator.' || r.environment) \
+            AND EXISTS (SELECT 1 FROM isp.secrets x WHERE x.tenant_id = r.tenant_id \
+                         AND x.name = 'mpesa.certificate.' || r.environment) \
+            AND (SELECT count(*) FROM isp.mpesa_status_requests q WHERE q.receipt_id = r.id) < $1 \
             AND NOT EXISTS (SELECT 1 FROM isp.mpesa_status_requests q \
                              WHERE q.receipt_id = r.id \
                                AND (q.state = 'sent' OR q.created_at > now() - interval '5 minutes')) \
           ORDER BY r.created_at, r.id LIMIT 20",
     )
+    .bind(MAX_QUESTIONS)
+    .fetch_all(&mut *tx)
+    .await?;
+    // Receipts whose questions are used up are raised once for a person to verify by hand. They
+    // are not in the batch above. The alert table is private to each ISP, so the "already
+    // raised" check is made inside that ISP's own scope, 20 new ones per ISP per round.
+    let spent_tenants: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT DISTINCT r.tenant_id \
+           FROM isp.mpesa_receipts r \
+           JOIN isp.mpesa_settings s ON s.tenant_id = r.tenant_id \
+          WHERE r.verification = 'pending' AND s.enabled AND s.environment = r.environment \
+            AND (SELECT count(*) FROM isp.mpesa_status_requests q WHERE q.receipt_id = r.id) >= $1 \
+            AND NOT EXISTS (SELECT 1 FROM isp.mpesa_status_requests q \
+                             WHERE q.receipt_id = r.id AND q.state = 'sent')",
+    )
+    .bind(MAX_QUESTIONS)
     .fetch_all(&mut *tx)
     .await?;
     tx.commit().await?;
 
-    for Candidate {
-        tenant_id,
-        receipt_id,
-        environment,
-        receipt_no,
-        shortcode,
-        asked,
-    } in candidates
-    {
+    for tenant_id in spent_tenants {
         let mut tx = begin_scoped(pool, &worker(tenant_id)).await?;
-        if asked >= MAX_QUESTIONS {
+        let new: Vec<String> = sqlx::query_scalar(
+            "SELECT r.trans_id \
+               FROM isp.mpesa_receipts r \
+              WHERE r.tenant_id = $1 AND r.verification = 'pending' \
+                AND (SELECT count(*) FROM isp.mpesa_status_requests q WHERE q.receipt_id = r.id) >= $2 \
+                AND NOT EXISTS (SELECT 1 FROM isp.mpesa_status_requests q \
+                                 WHERE q.receipt_id = r.id AND q.state = 'sent') \
+                AND NOT EXISTS (SELECT 1 FROM isp.mpesa_alerts a WHERE a.tenant_id = r.tenant_id \
+                                 AND a.kind = $3 AND a.reference = r.trans_id) \
+              ORDER BY r.created_at, r.id LIMIT 20",
+        )
+        .bind(tenant_id)
+        .bind(MAX_QUESTIONS)
+        .bind(AlertKind::VerificationFailed.key())
+        .fetch_all(&mut *tx)
+        .await?;
+        for receipt_no in new {
             raise_alert(
                 &mut tx,
                 tenant_id,
@@ -272,10 +302,20 @@ pub async fn request_statuses(pool: &PgPool, transport: &dyn DarajaTransport) ->
                 &receipt_no,
             )
             .await?;
-            tx.commit().await?;
             report.gave_up += 1;
-            continue;
         }
+        tx.commit().await?;
+    }
+
+    for Candidate {
+        tenant_id,
+        receipt_id,
+        environment,
+        receipt_no,
+        shortcode,
+    } in candidates
+    {
+        let mut tx = begin_scoped(pool, &worker(tenant_id)).await?;
         let request_id: Option<Uuid> = sqlx::query_scalar(
             "INSERT INTO isp.mpesa_status_requests (tenant_id, receipt_id) VALUES ($1, $2) \
              ON CONFLICT DO NOTHING RETURNING id",
