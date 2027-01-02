@@ -180,11 +180,23 @@ const ICON: Record<string, string> = {
 // Counts that need a person, taken from the dashboard summary the API already builds for this role.
 // Practice (sandbox) M-Pesa items are not counted here; they are labelled on the dashboard instead.
 const counts = ref<Record<string, number>>({})
+const unassigned = ref(0)
+// The bell: the same counts, in words, each linking to where it is handled.
+const bellOpen = ref(false)
+const bellItems = computed(() => [
+  { to: '/tickets', text: plural(counts.value['/tickets'] ?? 0, 'ticket is', 'tickets are') + ' past their response or resolution time' },
+  { to: '/tickets', text: plural(unassigned.value, 'ticket has', 'tickets have') + ' no one assigned' },
+  { to: '/network/incidents', text: plural(counts.value['/network/incidents'] ?? 0, 'router has', 'routers have') + ' an open incident' },
+  { to: '/mpesa', text: plural(counts.value['/mpesa'] ?? 0, 'real-money payment needs', 'real-money payments need') + ' a person' },
+].filter((i) => !i.text.startsWith('0 ')))
+const bellTotal = computed(() => (counts.value['/tickets'] ?? 0) + unassigned.value + (counts.value['/network/incidents'] ?? 0) + (counts.value['/mpesa'] ?? 0))
+function plural(n: number, one: string, many: string) { return `${n} ${n === 1 ? one : many}` }
+function bellGo(to: string) { bellOpen.value = false; void router.push(to) }
 async function loadCounts() {
   if (!me.value?.active_tenant) { counts.value = {}; return }
   try {
     const s = await api<{
-      tickets?: { late: number }; routers?: { with_incidents?: number }
+      tickets?: { late: number; unassigned?: number }; routers?: { with_incidents?: number }
       mpesa?: { unmatched_live: number; awaiting_live: number }
     }>('GET', '/dashboard/summary')
     counts.value = {
@@ -192,7 +204,8 @@ async function loadCounts() {
       '/network/incidents': s.routers?.with_incidents ?? 0,
       '/mpesa': (s.mpesa?.unmatched_live ?? 0) + (s.mpesa?.awaiting_live ?? 0),
     }
-  } catch { counts.value = {} }
+    unassigned.value = s.tickets?.unassigned ?? 0
+  } catch { counts.value = {}; unassigned.value = 0 }
 }
 let countTimer: ReturnType<typeof setInterval> | undefined
 onMounted(() => { void loadCounts(); countTimer = setInterval(() => { void loadCounts() }, 60_000) })
@@ -302,6 +315,15 @@ async function signOut() {
         <GlobalSearch v-if="me?.active_tenant" :pages="searchPages" />
         <span class="muted header-login">{{ loginLabel(me) }}</span>
         <span class="spacer" />
+        <div v-if="me?.active_tenant" class="create" @keydown.esc="bellOpen = false" @focusout="(e: FocusEvent) => { if (!(e.currentTarget as HTMLElement).contains(e.relatedTarget as Node)) bellOpen = false }">
+          <button class="btn btn-ghost icon-btn bell" type="button" aria-haspopup="menu" :aria-expanded="bellOpen" :aria-label="bellTotal ? bellTotal + ' things need attention' : 'Nothing needs attention'" title="Needs attention" @click="bellOpen = !bellOpen">
+            <NavIcon name="bell" /><span v-if="bellTotal" class="bell-dot" aria-hidden="true">{{ bellTotal > 99 ? '99+' : bellTotal }}</span>
+          </button>
+          <div v-if="bellOpen" class="create-menu bell-menu" role="menu">
+            <p v-if="!bellItems.length" class="muted bell-empty">Nothing needs a person right now.</p>
+            <button v-for="b in bellItems" :key="b.text" class="create-item" type="button" role="menuitem" @click="bellGo(b.to)">{{ b.text }}</button>
+          </div>
+        </div>
         <div v-if="createItems.length && me?.active_tenant" class="create" @keydown.esc="createOpen = false" @focusout="(e: FocusEvent) => { if (!(e.currentTarget as HTMLElement).contains(e.relatedTarget as Node)) createOpen = false }">
           <button class="btn" type="button" aria-haspopup="menu" :aria-expanded="createOpen" @click="createOpen = !createOpen">+ New</button>
           <div v-if="createOpen" class="create-menu" role="menu">
@@ -373,6 +395,10 @@ async function signOut() {
 .sidebar.collapsed .menu-label { display: none; }
 .create { position: relative; }
 .create-menu { position: absolute; right: 0; top: 40px; z-index: 60; min-width: 160px; padding: 4px; background: var(--popover, var(--background)); border: 1px solid var(--border); border-radius: 8px; box-shadow: 0 8px 24px rgb(0 0 0 / 0.12); display: flex; flex-direction: column; }
+.bell { position: relative; }
+.bell-dot { position: absolute; top: 2px; right: 2px; min-width: 16px; height: 16px; padding: 0 4px; border-radius: 8px; background: var(--brand); color: #fff; font-size: 10px; font-weight: 600; line-height: 16px; text-align: center; }
+.bell-menu { min-width: 280px; }
+.bell-empty { margin: 0; padding: 8px 10px; }
 .create-item { text-align: left; padding: 7px 10px; border: 0; background: none; color: inherit; border-radius: 6px; cursor: pointer; font: inherit; }
 .create-item:hover, .create-item:focus-visible { background: var(--accent, rgb(0 0 0 / 0.06)); }
 .crumbs { display: flex; align-items: center; gap: 6px; font-size: 14px; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

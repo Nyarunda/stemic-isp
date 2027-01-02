@@ -1,5 +1,5 @@
 <script setup lang="ts">
-// Header search: menu pages, customers (by name, account number or phone start) and routers.
+// Header search: menu pages, customers (by name, account number or phone start), tickets and routers.
 // It only calls list endpoints the person can already use; results show a name and an account
 // number or site, never a phone number or email.
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
@@ -18,6 +18,7 @@ const active = ref(0)
 const input = ref<HTMLInputElement | null>(null)
 const root = ref<HTMLElement | null>(null)
 const customers = ref<Hit[]>([])
+const tickets = ref<Hit[]>([])
 const routers = ref<{ id: string; name: string; site: string; retired_at: string | null }[]>([])
 let routersFor = ''
 let generation = 0
@@ -30,7 +31,7 @@ const pageHits = computed<Hit[]>(() =>
 const routerHits = computed<Hit[]>(() =>
   term.value.length < 2 ? [] : routers.value.filter((r) => !r.retired_at && (r.name.toLowerCase().includes(term.value) || r.site.toLowerCase().includes(term.value)))
     .slice(0, 5).map((r) => ({ key: 'r' + r.id, to: '/routers/' + r.id, label: r.name, hint: r.site, icon: 'router', group: 'Routers' })))
-const hits = computed<Hit[]>(() => [...customers.value, ...routerHits.value, ...pageHits.value])
+const hits = computed<Hit[]>(() => [...customers.value, ...tickets.value, ...routerHits.value, ...pageHits.value])
 
 async function ensureRouters(tenant: string) {
   if (!can('routers.read') || routersFor === tenant) return
@@ -39,8 +40,14 @@ async function ensureRouters(tenant: string) {
 async function run() {
   const mine = ++generation
   const tenant = session.me?.active_tenant?.id ?? ''
-  if (term.value.length < 2) { customers.value = []; return }
+  if (term.value.length < 2) { customers.value = []; tickets.value = []; return }
   if (tenant) void ensureRouters(tenant)
+  if (tenant && can('tickets.read')) {
+    try {
+      const page = await api<{ items: { id: string; number: number; subject: string; status: string }[] }>('GET', '/tickets?limit=5&search=' + encodeURIComponent(q.value.trim()))
+      if (mine === generation) tickets.value = page.items.map((t) => ({ key: 't' + t.id, to: '/tickets/' + t.id, label: `#${t.number} ${t.subject}`, hint: t.status.replace('_', ' '), icon: 'lifebuoy', group: 'Tickets' }))
+    } catch { if (mine === generation) tickets.value = [] }
+  } else tickets.value = []
   if (!tenant || !can('customers.read')) { customers.value = []; return }
   try {
     const rows = await api<{ id: string; name: string; account_number: string }[]>('GET', '/customers?limit=5&search=' + encodeURIComponent(q.value.trim()))
@@ -48,11 +55,11 @@ async function run() {
   } catch { if (mine === generation) customers.value = [] }
 }
 watch(q, () => { active.value = 0; open.value = true; clearTimeout(timer); timer = setTimeout(() => void run(), 250) })
-watch(() => session.me?.active_tenant?.id, () => { customers.value = []; routers.value = []; routersFor = ''; q.value = ''; open.value = false })
+watch(() => session.me?.active_tenant?.id, () => { customers.value = []; tickets.value = []; routers.value = []; routersFor = ''; q.value = ''; open.value = false })
 
 function go(hit: Hit | undefined) {
   if (!hit) return
-  open.value = false; q.value = ''; customers.value = []
+  open.value = false; q.value = ''; customers.value = []; tickets.value = []
   void router.push(hit.to)
 }
 function key(e: KeyboardEvent) {
@@ -74,7 +81,7 @@ onUnmounted(() => { document.removeEventListener('keydown', shortcut); document.
 
 <template>
   <div ref="root" class="gsearch">
-    <input ref="input" v-model="q" class="input" type="search" placeholder="Search customers, routers, pages  ( / )" aria-label="Search" autocomplete="off" role="combobox" :aria-expanded="open && term.length > 0" aria-controls="gsearch-list" @focus="open = true" @keydown="key" />
+    <input ref="input" v-model="q" class="input" type="search" placeholder="Search customers, tickets, routers, pages  ( / )" aria-label="Search" autocomplete="off" role="combobox" :aria-expanded="open && term.length > 0" aria-controls="gsearch-list" @focus="open = true" @keydown="key" />
     <ul v-if="open && term.length > 0" id="gsearch-list" class="gresults" role="listbox">
       <li v-if="!hits.length" class="gempty muted">{{ term.length < 2 ? 'Keep typing' : 'Nothing found' }}</li>
       <template v-for="(h, i) in hits" :key="h.key">

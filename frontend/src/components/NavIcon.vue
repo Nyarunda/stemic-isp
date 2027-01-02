@@ -38,6 +38,7 @@ const ICONS: Record<string, string> = {
   menu: 'M3 6h18M3 12h18M3 18h18',
   chevronleft: 'M15 18l-6-6 6-6',
   chevronright: 'M9 18l6-6-6-6',
+  bell: 'M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9M13.7 21a2 2 0 0 1-3.4 0',
   dot: 'M12 13a1 1 0 1 0 0-2 1 1 0 0 0 0 2z',
 }
 </script>
