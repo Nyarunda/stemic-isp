@@ -167,6 +167,8 @@ pub struct Account {
     #[serde(default)]
     calling_station_id: String,
     #[serde(default)]
+    nas_ip: String,
+    #[serde(default)]
     input_octets: i64,
     #[serde(default)]
     output_octets: i64,
@@ -207,7 +209,16 @@ pub async fn account(
         ..Scope::default()
     };
     let mut tx = db::begin_scoped(&state.pool, &scope).await?;
-    if !crate::routes::radius::router_is_ours(&mut tx, tenant_id, router_id).await? {
+    if !crate::routes::radius::router_is_ours(&mut tx, tenant_id, router_id).await?
+        || !crate::routes::radius::source_allowed(
+            &mut tx,
+            state.config.radius_source_check,
+            tenant_id,
+            router_id,
+            &a.nas_ip,
+        )
+        .await?
+    {
         tx.commit().await?;
         return done();
     }
