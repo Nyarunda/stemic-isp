@@ -251,9 +251,19 @@ async function signOut() {
   display: flex; align-items: center; gap: 8px; height: 32px; padding: 0 8px; border-radius: var(--radius-md);
   text-decoration: none; transition: background 0.15s var(--ease); min-width: 0;
 }
+/* Labels stand alone when the sidebar is open; the two-letter marks only help when it is collapsed. */
 .menu-mark {
-  width: 24px; flex: none; text-align: center; font-size: 11px; font-weight: 600; color: var(--muted-foreground);
+  display: none; width: 28px; height: 24px; flex: none; align-items: center; justify-content: center;
+  border-radius: var(--radius-md); font-size: 11px; font-weight: 600; letter-spacing: 0.02em; color: var(--muted-foreground);
+  background: color-mix(in srgb, var(--sidebar-foreground) 6%, transparent);
 }
+.sidebar.collapsed .menu-mark { display: inline-flex; }
+.sidebar.collapsed .menu-item { padding: 0 6px; }
+.sidebar.collapsed .menu-item.active .menu-mark { background: var(--sidebar-primary); color: var(--sidebar-primary-foreground); }
+.menu-item { padding-left: 12px; }
+.menu-item.active { box-shadow: inset 2px 0 0 var(--sidebar-primary); }
+.sidebar-content { scrollbar-width: thin; scrollbar-color: color-mix(in srgb, var(--sidebar-foreground) 25%, transparent) transparent; }
+.group + .group { border-top: 1px solid var(--sidebar-border); }
 .menu-label { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; transition: opacity 150ms var(--ease); }
 .menu-item:hover { background: var(--sidebar-accent); }
 .menu-item.active { background: var(--sidebar-accent); font-weight: 500; }
