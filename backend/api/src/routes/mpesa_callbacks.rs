@@ -548,6 +548,16 @@ pub async fn stk_result(
             .bind(id)
             .execute(&mut *tx)
             .await?;
+            // Only the numeric result code is kept, so a failed prompt can be explained.
+            audit::record(
+                &mut tx,
+                &AuditEvent::new("mpesa.stk.failed", Outcome::Failure)
+                    .tenant(tenant_id)
+                    .target("mpesa_stk_request", id)
+                    .ip(meta.ip.as_deref())
+                    .details(json!({ "environment": environment, "result_code": code })),
+            )
+            .await?;
         }
         tx.commit().await?;
         return Ok(Json(contract::acknowledgement()));
