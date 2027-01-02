@@ -34,6 +34,11 @@ fn valid_shortcode(value: &str) -> bool {
     (5..=7).contains(&value.len()) && value.bytes().all(|b| b.is_ascii_digit())
 }
 
+/// Secret name for the business's Safaricom initiator (used to ask Safaricom about a payment).
+pub fn initiator_secret_name(environment: &str) -> String {
+    format!("mpesa.initiator.{environment}")
+}
+
 fn valid_credential(value: &str) -> bool {
     (1..=200).contains(&value.len()) && value.bytes().all(|b| b.is_ascii_graphic())
 }
@@ -51,6 +56,9 @@ struct Row {
 pub struct CredentialsSet {
     pub sandbox: bool,
     pub production: bool,
+    /// Whether the initiator login (used to ask Safaricom about a payment) is stored.
+    pub initiator_sandbox: bool,
+    pub initiator_production: bool,
 }
 
 #[derive(Serialize)]
@@ -82,9 +90,16 @@ async fn load(conn: &mut sqlx::PgConnection, tenant_id: Uuid) -> ApiResult<(Row,
     });
     let names = secrets_store::list(&mut *conn, tenant_id).await?;
     let has = |environment: &str| names.iter().any(|s| s.name == secret_name(environment));
+    let has_initiator = |environment: &str| {
+        names
+            .iter()
+            .any(|s| s.name == initiator_secret_name(environment))
+    };
     let credentials = CredentialsSet {
         sandbox: has("sandbox"),
         production: has("production"),
+        initiator_sandbox: has_initiator("sandbox"),
+        initiator_production: has_initiator("production"),
     };
     Ok((row, credentials))
 }
@@ -234,6 +249,69 @@ pub struct PutCredentials {
     pub consumer_key: String,
     pub consumer_secret: String,
     pub passkey: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PutInitiator {
+    pub initiator_name: String,
+    pub initiator_password: String,
+}
+
+/// Stores or replaces the initiator login for one environment. Write-only: the
+/// values are sealed and never returned, logged or audited.
+pub async fn put_initiator(
+    State(state): State<AppState>,
+    meta: ClientMeta,
+    ctx: AuthContext,
+    Path(environment): Path<String>,
+    Json(request): Json<PutInitiator>,
+) -> ApiResult<StatusCode> {
+    let tenant = ctx.require_tenant(Permission::TenantManage)?;
+    if tenant.role_key != "owner" {
+        return Err(ApiError::Forbidden);
+    }
+    if !ENVIRONMENTS.contains(&environment.as_str()) {
+        return Err(ApiError::NotFound);
+    }
+    let name = request.initiator_name.trim();
+    let password = request.initiator_password.trim();
+    if ![name, password].into_iter().all(valid_credential) {
+        return Err(bad(
+            "initiator name and password must be 1 to 200 characters without spaces",
+        ));
+    }
+    let value =
+        serde_json::to_vec(&json!({ "initiator_name": name, "initiator_password": password }))
+            .map_err(|_| ApiError::Internal("mpesa initiator".into()))?;
+    let mut tx = db::begin_scoped(&state.pool, &ctx.tenant_scope(tenant)).await?;
+    auth::revalidate_tenant_mutation(
+        &mut tx,
+        &ctx,
+        tenant.tenant_id,
+        Permission::TenantManage,
+        true,
+    )
+    .await?;
+    secrets_store::put(
+        &mut tx,
+        &state.config.keyring,
+        tenant.tenant_id,
+        &initiator_secret_name(&environment),
+        &value,
+    )
+    .await?;
+    audit::record(
+        &mut tx,
+        &AuditEvent::new("mpesa.initiator.put", Outcome::Success)
+            .tenant(tenant.tenant_id)
+            .actor(ctx.user_id)
+            .ip(meta.ip.as_deref())
+            .details(json!({ "environment": environment })),
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 /// Stores or replaces the credentials for one environment. Write-only: the

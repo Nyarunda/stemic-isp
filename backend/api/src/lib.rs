@@ -394,6 +394,7 @@ pub fn app(state: AppState) -> Router {
             "/mpesa/credentials/{environment}",
             put(mpesa::put_credentials),
         )
+        .route("/mpesa/initiator/{environment}", put(mpesa::put_initiator))
         .route(
             "/mpesa/blocked-numbers",
             get(routes::stk_blocks::list).post(routes::stk_blocks::add),

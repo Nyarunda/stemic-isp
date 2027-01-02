@@ -311,3 +311,94 @@ async fn settings_are_isolated_between_isps() {
     assert_eq!(other.body["paybill_shortcode"], Value::Null);
     assert_eq!(other.body["credentials"]["sandbox"], false);
 }
+
+#[tokio::test]
+async fn the_initiator_login_is_owner_only_write_only_and_audited_without_values() {
+    let Some(app) = common::setup().await else {
+        return;
+    };
+    let isp = isp(&app).await;
+    let body = json!({"initiator_name": "testapi-user", "initiator_password": "Init-Pass-9x"});
+    let admin = app
+        .call(
+            Method::PUT,
+            "/api/mpesa/initiator/sandbox",
+            Some(&isp.admin),
+            Some(body.clone()),
+        )
+        .await;
+    assert_eq!(admin.status, StatusCode::FORBIDDEN);
+    let unknown = app
+        .call(
+            Method::PUT,
+            "/api/mpesa/initiator/staging",
+            Some(&isp.owner),
+            Some(body.clone()),
+        )
+        .await;
+    assert_eq!(unknown.status, StatusCode::NOT_FOUND);
+    let spaces = app
+        .call(
+            Method::PUT,
+            "/api/mpesa/initiator/sandbox",
+            Some(&isp.owner),
+            Some(json!({"initiator_name": "has space", "initiator_password": "x"})),
+        )
+        .await;
+    assert_eq!(spaces.status, StatusCode::BAD_REQUEST);
+    let before = app.get("/api/mpesa/settings", &isp.owner).await;
+    assert_eq!(before.body["credentials"]["initiator_sandbox"], false);
+    let saved = app
+        .call(
+            Method::PUT,
+            "/api/mpesa/initiator/sandbox",
+            Some(&isp.owner),
+            Some(body),
+        )
+        .await;
+    assert_eq!(saved.status, StatusCode::NO_CONTENT);
+    let read = app.get("/api/mpesa/settings", &isp.owner).await;
+    assert_eq!(read.body["credentials"]["initiator_sandbox"], true);
+    assert_eq!(read.body["credentials"]["initiator_production"], false);
+    let text = read.body.to_string();
+    for value in ["testapi-user", "Init-Pass-9x"] {
+        assert!(!text.contains(value), "settings leaked the initiator login");
+    }
+    let generic = app
+        .call(
+            Method::PUT,
+            "/api/secrets/mpesa.initiator.sandbox",
+            Some(&isp.owner),
+            Some(json!({"value": "overwrite"})),
+        )
+        .await;
+    assert_eq!(generic.status, StatusCode::FORBIDDEN);
+    let owner_id: Uuid = app.get("/api/auth/me", &isp.owner).await.body["user_id"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    let mut tx = db::begin_scoped(
+        &app.app_pool,
+        &Scope {
+            user_id: Some(owner_id),
+            tenant_id: Some(isp.tenant),
+            ..Scope::default()
+        },
+    )
+    .await
+    .unwrap();
+    let rows: Vec<String> = sqlx::query_scalar(
+        "SELECT details::text FROM isp.audit_log \
+         WHERE tenant_id = $1 AND action = 'mpesa.initiator.put'",
+    )
+    .bind(isp.tenant)
+    .fetch_all(&mut *tx)
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+    assert_eq!(rows.len(), 1);
+    for value in ["testapi-user", "Init-Pass-9x"] {
+        assert!(!rows[0].contains(value), "audit leaked the initiator login");
+    }
+}

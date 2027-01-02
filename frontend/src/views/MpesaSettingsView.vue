@@ -10,24 +10,27 @@ import { notify } from '../ui'
 type Settings = {
   environment: 'sandbox' | 'production'; enabled: boolean
   paybill_shortcode: string | null; till_number: string | null; alert_phone: string | null
-  credentials: { sandbox: boolean; production: boolean }
+  credentials: { sandbox: boolean; production: boolean; initiator_sandbox: boolean; initiator_production: boolean }
 }
 
 const settings = ref<Settings | null>(null)
 const loading = ref(true)
 const busy = ref(false)
-const dialog = ref<'settings' | 'credentials' | 'address' | null>(null)
+const dialog = ref<'settings' | 'credentials' | 'initiator' | 'address' | null>(null)
 type Callbacks = { sandbox_token_set: boolean; production_token_set: boolean; allowed_ips: string[] }
 const callbacks = ref<Callbacks | null>(null)
 // The new address is kept only while the window is open: the server shows it once and never again.
 const newAddress = ref('')
 const form = reactive({ enabled: false, paybill: '', till: '', alert: '' })
 const secret = reactive({ consumer_key: '', consumer_secret: '', passkey: '' })
+const initiator = reactive({ name: '', password: '' })
 
 const isOwner = computed(() => session.me?.active_tenant?.role === 'owner')
 const stored = computed(() => (settings.value ? settings.value.credentials[settings.value.environment] : false))
 const digits = (v: string) => v === '' || /^\d{5,7}$/.test(v.trim())
 const formOk = computed(() => digits(form.paybill) && digits(form.till) && (!form.enabled || form.paybill.trim() !== '' || form.till.trim() !== ''))
+const initiatorOk = computed(() => [initiator.name, initiator.password].every((v) => /^\S{1,200}$/.test(v.trim())))
+const initiatorStored = computed(() => (settings.value ? settings.value.credentials['initiator_' + settings.value.environment as 'initiator_sandbox' | 'initiator_production'] : false))
 const secretOk = computed(() => [secret.consumer_key, secret.consumer_secret, secret.passkey].every((v) => /^\S{1,200}$/.test(v.trim())))
 
 async function loadCallbacks() {
@@ -107,6 +110,24 @@ async function saveSettings() {
     busy.value = false
   }
 }
+async function saveInitiator() {
+  const s = settings.value
+  if (!s || busy.value || !initiatorOk.value) return
+  busy.value = true
+  try {
+    await api('PUT', '/mpesa/initiator/' + s.environment, {
+      initiator_name: initiator.name.trim(), initiator_password: initiator.password.trim(),
+    })
+    notify('success', 'saved')
+    close()
+    await load()
+  } catch {
+    // api() already toasted.
+  } finally {
+    Object.assign(initiator, { name: '', password: '' })
+    busy.value = false
+  }
+}
 async function saveCredentials() {
   const s = settings.value
   if (!s || busy.value || !secretOk.value) return
@@ -149,10 +170,12 @@ onMounted(async () => { await load(); await loadCallbacks() })
           <div><dt>Till number</dt><dd class="mono">{{ settings.till_number ?? 'Not set' }}</dd></div>
           <div><dt>Alert phone</dt><dd class="mono">{{ settings.alert_phone ?? 'Not set' }}</dd></div>
           <div><dt>Credentials</dt><dd><span class="badge" :class="stored ? 'badge-success' : 'badge-warning'">{{ stored ? 'Saved (hidden)' : 'Not saved yet' }}</span></dd></div>
+          <div><dt>Initiator login</dt><dd><span class="badge" :class="initiatorStored ? 'badge-success' : 'badge-warning'">{{ initiatorStored ? 'Saved (hidden)' : 'Not saved yet' }}</span></dd></div>
         </dl>
       </div>
       <div v-if="isOwner" class="card-content actions">
         <button class="btn" type="button" :disabled="busy" @click="dialog = 'credentials'">{{ stored ? 'Replace credentials' : 'Save credentials' }}</button>
+        <button class="btn btn-outline" type="button" :disabled="busy" @click="dialog = 'initiator'">{{ initiatorStored ? 'Replace initiator login' : 'Save initiator login' }}</button>
         <button class="btn btn-outline" type="button" :disabled="busy" @click="openSettings">Edit settings</button>
       </div>
       <p v-else class="card-content hint">Ask the owner of this ISP to change these.</p>
@@ -214,6 +237,18 @@ onMounted(async () => { await load(); await loadCallbacks() })
         <div class="field span-2"><label for="mp-pass">Passkey</label><input id="mp-pass" v-model="secret.passkey" class="input" type="password" maxlength="200" autocomplete="off" /></div>
         <div class="dialog-actions span-2">
           <button class="btn" type="submit" :disabled="busy || !secretOk">{{ busy ? 'Saving…' : 'Save credentials' }}</button>
+          <button class="btn btn-outline" type="button" :disabled="busy" @click="close">Cancel</button>
+        </div>
+      </form>
+    </AppDialog>
+
+    <AppDialog v-if="dialog === 'initiator'" title="Initiator login" :busy="busy" @close="close">
+      <form class="dialog-form" aria-label="M-Pesa initiator login" @submit.prevent="saveInitiator">
+        <p class="callout span-2">The initiator name and password Safaricom gave your business. They are used only to ask Safaricom whether a payment really happened. Saved sealed, never shown again.</p>
+        <div class="field span-2"><label for="mp-init-name">Initiator name</label><input id="mp-init-name" v-model="initiator.name" class="input" type="text" maxlength="200" autocomplete="off" /></div>
+        <div class="field span-2"><label for="mp-init-pass">Initiator password</label><input id="mp-init-pass" v-model="initiator.password" class="input" type="password" maxlength="200" autocomplete="off" /></div>
+        <div class="dialog-actions span-2">
+          <button class="btn" type="submit" :disabled="busy || !initiatorOk">{{ busy ? 'Saving…' : 'Save initiator login' }}</button>
           <button class="btn btn-outline" type="button" :disabled="busy" @click="close">Cancel</button>
         </div>
       </form>
