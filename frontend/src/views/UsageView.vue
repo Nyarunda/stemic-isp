@@ -46,7 +46,6 @@ onMounted(load)
         <option value="over">Cap reached</option>
       </select>
     </div>
-    <p v-if="error" class="error-text" role="alert">{{ error }}</p>
     <div class="card card-flush">
       <div class="table-wrap">
         <table v-if="shown.length">

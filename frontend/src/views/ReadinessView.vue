@@ -62,7 +62,6 @@ const { tab, setTab } = useTab(() => tabList.value.map((t) => t.key))
       </div>
       <button class="btn btn-outline" type="button" :disabled="loading" @click="load">Refresh</button>
     </div>
-    <p v-if="error" class="error-text" role="alert">{{ error }}</p>
     <p v-if="data" class="notice" role="status">{{ data.summary }} <template v-if="data.attention">{{ data.attention }} to fix.</template></p>
     <p v-if="data" class="muted">{{ data.note }}</p>
     <TabBar v-if="tabList.length > 1" :tabs="tabList" :model-value="tab" label="Checklist sections" @update:model-value="setTab" />

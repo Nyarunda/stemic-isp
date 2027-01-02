@@ -89,7 +89,6 @@ watch(environment, () => { void load() })
         <button class="btn" type="submit" :disabled="loading">{{ loading ? 'Loading…' : 'Show report' }}</button>
       </div>
     </form>
-    <p v-if="error" class="error-text" role="alert">{{ error }}</p>
     <div class="bar">
       <TabBar :tabs="tabs" :model-value="tab" label="Reports" @update:model-value="(k) => setTab(k as Tab)" />
       <div class="bar-actions">

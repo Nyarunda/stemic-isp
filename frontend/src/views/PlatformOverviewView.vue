@@ -23,7 +23,6 @@ onMounted(async () => {
         <h1>Dashboard</h1>
       </div>
     </div>
-    <p v-if="error" class="error-text">{{ error }}</p>
 
     <template v-if="data">
       <div class="grid-4">
