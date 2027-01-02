@@ -204,7 +204,7 @@ pub(crate) async fn login(
     let s = settings(&mut tx, tenant_id).await?;
     let key = secrets_store::get(&mut tx, &state.config.keyring, tenant_id, KEY_NAME).await?;
     let (true, Some(key)) = (s.enabled, key) else {
-        record_failure(&mut tx, tenant_id, mac).await?;
+        record_failure(&mut tx, &state.config.keyring, tenant_id, mac).await?;
         tx.commit().await?;
         return Ok(refuse());
     };
@@ -234,7 +234,7 @@ pub(crate) async fn login(
     let timeout = end.and_then(|e| radius::remembered_timeout(OffsetDateTime::now_utc(), e));
     let (Some(timeout), Some(pass_id)) = (timeout, remembered) else {
         // Not remembered, or the pass has run out: the guest enters a code.
-        record_failure(&mut tx, tenant_id, mac).await?;
+        record_failure(&mut tx, &state.config.keyring, tenant_id, mac).await?;
         tx.commit().await?;
         return Ok(refuse());
     };

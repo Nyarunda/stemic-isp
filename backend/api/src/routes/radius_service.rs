@@ -72,7 +72,7 @@ pub(crate) async fn pppoe(
         _ => false,
     };
     let Some((customer_id, _)) = customer.filter(|_| ok) else {
-        record_failure(&mut tx, tenant_id, mac).await?;
+        record_failure(&mut tx, &state.config.keyring, tenant_id, mac).await?;
         tx.commit().await?;
         return Ok(refuse());
     };
@@ -134,7 +134,7 @@ pub(crate) async fn pppoe(
     );
     match verdict {
         radius::Service::Reject => {
-            record_failure(&mut tx, tenant_id, mac).await?;
+            record_failure(&mut tx, &state.config.keyring, tenant_id, mac).await?;
             tx.commit().await?;
             Ok(refuse())
         }

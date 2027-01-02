@@ -138,7 +138,7 @@ pub(crate) async fn grant(
 ) -> ApiResult<Response> {
     let Some(key) = secrets_store::get(&mut tx, &state.config.keyring, tenant_id, KEY_NAME).await?
     else {
-        record_failure(&mut tx, tenant_id, mac).await?;
+        record_failure(&mut tx, &state.config.keyring, tenant_id, mac).await?;
         tx.commit().await?;
         return Ok(refuse());
     };
@@ -185,7 +185,7 @@ pub(crate) async fn grant(
     );
     let timeout = match verdict {
         TrialVerdict::Reject(_) => {
-            record_failure(&mut tx, tenant_id, mac).await?;
+            record_failure(&mut tx, &state.config.keyring, tenant_id, mac).await?;
             tx.commit().await?;
             return Ok(refuse());
         }

@@ -10,6 +10,7 @@ use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use hmac::{Hmac, Mac};
+use isp_secrets::Keyring;
 use serde::Deserialize;
 use serde_json::json;
 use sha2::{Digest, Sha256};
@@ -101,12 +102,13 @@ pub async fn authorize(
         tx.commit().await?;
         return Ok(refuse());
     }
+    let reference = attempt_ref(&mut tx, &state.config.keyring, tenant_id, &mac).await?;
     let fails: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM isp.voucher_attempts WHERE tenant_id = $1 AND ip = $2 \
            AND NOT ok AND created_at > now() - interval '10 minutes'",
     )
     .bind(tenant_id)
-    .bind(format!("radius:{mac}"))
+    .bind(reference)
     .fetch_one(&mut *tx)
     .await?;
     if fails >= FAILS_PER_DEVICE {
@@ -180,7 +182,7 @@ pub async fn authorize(
         _ => None,
     };
     let Some(((pass_id, minutes, created_at, from_order), device)) = found else {
-        record_failure(&mut tx, tenant_id, &mac).await?;
+        record_failure(&mut tx, &state.config.keyring, tenant_id, &mac).await?;
         tx.commit().await?;
         return Ok(refuse());
     };
@@ -223,7 +225,7 @@ pub async fn authorize(
     );
     let timeout = match verdict {
         Verdict::Reject(_) => {
-            record_failure(&mut tx, tenant_id, &mac).await?;
+            record_failure(&mut tx, &state.config.keyring, tenant_id, &mac).await?;
             tx.commit().await?;
             return Ok(refuse());
         }
@@ -309,14 +311,42 @@ pub(crate) async fn pass_speeds(
     .await?)
 }
 
+/// What failed attempts are counted under for one device: a keyed one-way code, never the
+/// address. Without a voucher key there is nothing to key it with, so the attempt is recorded
+/// without a device reference (and is not counted against one).
+pub(crate) async fn attempt_ref(
+    tx: &mut sqlx::PgConnection,
+    keyring: &Keyring,
+    tenant_id: Uuid,
+    mac: &str,
+) -> ApiResult<Option<String>> {
+    let Some(key) = secrets_store::get(&mut *tx, keyring, tenant_id, KEY_NAME).await? else {
+        return Ok(None);
+    };
+    let mut mac_ctx = <Hmac<Sha256> as Mac>::new_from_slice(&key)
+        .map_err(|_| ApiError::Internal("voucher key".into()))?;
+    mac_ctx.update(b"hotspot-attempt");
+    mac_ctx.update(tenant_id.as_bytes());
+    mac_ctx.update(mac.as_bytes());
+    let code: String = mac_ctx
+        .finalize()
+        .into_bytes()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    Ok(Some(format!("radius:{code}")))
+}
+
 pub(crate) async fn record_failure(
     tx: &mut sqlx::PgConnection,
+    keyring: &Keyring,
     tenant_id: Uuid,
     mac: &str,
 ) -> ApiResult<()> {
+    let reference = attempt_ref(&mut *tx, keyring, tenant_id, mac).await?;
     sqlx::query("INSERT INTO isp.voucher_attempts (tenant_id, ip, ok) VALUES ($1, $2, false)")
         .bind(tenant_id)
-        .bind(format!("radius:{mac}"))
+        .bind(reference)
         .execute(&mut *tx)
         .await?;
     Ok(())
