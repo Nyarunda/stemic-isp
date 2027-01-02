@@ -37,7 +37,6 @@ onMounted(load)
       </div>
     </div>
     <div class="filters"><input v-model="q" class="input" type="search" placeholder="Search name, site or address" aria-label="Search routers" /></div>
-    <p v-if="error" class="error-text" role="alert">{{ error }}</p>
     <div class="card card-flush">
       <div class="table-wrap">
         <table v-if="shown.length">

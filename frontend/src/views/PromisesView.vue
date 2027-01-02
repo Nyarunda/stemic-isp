@@ -37,7 +37,6 @@ onMounted(load)
         <p class="muted">Customers who promised to pay by a date. They are not suspended for non-payment until then. Promises whose date passed in the last 30 days stay listed so you can follow up.</p>
       </div>
     </div>
-    <p v-if="error" class="error-text" role="alert">{{ error }}</p>
     <div class="card card-flush">
       <div class="table-wrap">
         <table v-if="rows.length">

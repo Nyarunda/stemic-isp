@@ -27,7 +27,6 @@ function outcomeClass(outcome: string) {
         <p class="muted">Every sign-in, staff change and financial action. Records cannot be edited or deleted.</p>
       </div>
     </div>
-    <p v-if="error" class="error-text">{{ error }}</p>
     <div class="card card-flush">
       <div class="table-wrap">
         <table>

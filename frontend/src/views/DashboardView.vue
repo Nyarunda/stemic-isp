@@ -83,7 +83,6 @@ onMounted(async () => {
         <p v-if="org" class="muted mono">{{ org.slug }}</p>
       </div>
     </div>
-    <p v-if="error" class="error-text">{{ error }}</p>
     <p v-if="!session.me?.active_tenant" class="notice">Choose an ISP, or open ISP organisations to manage the platform.</p>
 
     <div v-if="org" class="grid-4">

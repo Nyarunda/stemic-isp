@@ -52,7 +52,6 @@ watch([view, days], load)
         <option :value="45">Next 45 days</option>
       </select>
     </div>
-    <p v-if="error" class="error-text" role="alert">{{ error }}</p>
     <div class="card card-flush">
       <div class="table-wrap">
         <table v-if="rows.length">

@@ -31,7 +31,6 @@ onMounted(load)
       </div>
       <button class="btn btn-outline" type="button" :disabled="loading" @click="load">{{ loading ? 'Checking…' : 'Check again' }}</button>
     </div>
-    <p v-if="error" class="error-text" role="alert">{{ error }}</p>
     <div v-if="books" class="card">
       <div class="card-header"><h2>Books</h2><p class="description">Customer wallets must equal the wallet liability, and debits must equal credits.</p></div>
       <div class="card-content">
