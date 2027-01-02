@@ -18,6 +18,7 @@ pub mod journal;
 pub mod middleware;
 pub mod mpesa_c2b;
 pub mod mpesa_receipts;
+pub mod mpesa_sealer;
 pub mod mpesa_status;
 pub mod network_incidents;
 pub mod outbox;
@@ -395,6 +396,10 @@ pub fn app(state: AppState) -> Router {
             put(mpesa::put_credentials),
         )
         .route("/mpesa/initiator/{environment}", put(mpesa::put_initiator))
+        .route(
+            "/mpesa/certificate/{environment}",
+            put(mpesa::put_certificate),
+        )
         .route(
             "/mpesa/blocked-numbers",
             get(routes::stk_blocks::list).post(routes::stk_blocks::add),

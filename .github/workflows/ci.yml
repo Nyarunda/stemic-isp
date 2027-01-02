@@ -329,7 +329,7 @@ jobs:
         run: |
           # .cargo/audit.toml ignores advisories for crates that are only in the
           # lockfile. Fail if any of them is ever actually compiled.
-          for crate in rsa libsqlite3-sys sqlx-mysql sqlx-sqlite; do
+          for crate in libsqlite3-sys sqlx-mysql sqlx-sqlite; do
             found=$(cargo tree --workspace --all-targets -e normal,build -i "$crate" $CARGO_LOCKED 2>/dev/null || true)
             if [ -n "$found" ]; then
               echo "$found"
@@ -337,6 +337,14 @@ jobs:
               exit 1
             fi
           done
+          # `rsa` is now compiled on purpose, for one job: encrypting the M-Pesa initiator
+          # password with Safaricom's public key. RUSTSEC-2023-0071 (Marvin timing attack)
+          # concerns private-key operations, so the ignore stays valid only while this
+          # code never holds an RSA private key.
+          if grep -rnE 'RsaPrivateKey|Pkcs1v15Sign|Oaep|Pss|SigningKey' backend/*/src; then
+            echo "::error::private-key RSA use found; RUSTSEC-2023-0071 is no longer safe to ignore"
+            exit 1
+          fi
 
       - name: Install cargo-audit
         uses: taiki-e/install-action@v2

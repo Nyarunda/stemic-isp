@@ -402,3 +402,71 @@ async fn the_initiator_login_is_owner_only_write_only_and_audited_without_values
         assert!(!rows[0].contains(value), "audit leaked the initiator login");
     }
 }
+
+#[tokio::test]
+async fn the_safaricom_certificate_is_owner_only_checked_and_audited_by_environment() {
+    let Some(app) = common::setup().await else {
+        return;
+    };
+    let isp = isp(&app).await;
+    let pem = "-----BEGIN CERTIFICATE-----
+MIIDGTCCAgGgAwIBAgIUW+r/yqVvDUlJ9MPVCBoTdL+ho2MwDQYJKoZIhvcNAQEL
+BQAwGzEZMBcGA1UEAwwQc3RlbWljLXRlc3Qtb25seTAgFw0yNzAxMDIwNzU0MDVa
+GA8yMTI2MTIwOTA3NTQwNVowGzEZMBcGA1UEAwwQc3RlbWljLXRlc3Qtb25seTCC
+ASIwDQYJKoZIhvcNAQEBBQADggEPADCCAQoCggEBAI5NL3JJ08qiwVdMcHlXu342
+XUSuVjCzVfVM47Nw2dNi8+K719WmD/E0Tef/xZUU8ELwrTMyBRJEs3eRY3COejIE
+3XKM7wofFcr6ogFIMfaXPMSru498GUJ1azq6+1QVMCkr8dwMrDZLbEZhz3uAIBSY
+jTpMda/qsdZJuQbqhkdA1pNkQ5FwVfx/5K3BUYKIfJgkIdeI0PyZgEwIINxMzQ29
+t62BAqxiXXk1rSABkn2kFeMnnRTZheSt4O7ECGmEZ3b9OhPIuMvoK9itiH9KPOGa
+vJI8pUdzMT4ZlIr2Xy5bl8DNMMQGawGIvVaVcJ8RBsvaPZTvR7p+f9g762VfTt8C
+AwEAAaNTMFEwHQYDVR0OBBYEFG+hi5pTpebuMxSMN0DpDYAawR/0MB8GA1UdIwQY
+MBaAFG+hi5pTpebuMxSMN0DpDYAawR/0MA8GA1UdEwEB/wQFMAMBAf8wDQYJKoZI
+hvcNAQELBQADggEBAID/17qCWCLLwuR9rB1wszB6+GNWe30bx/QbuaOGSdQazcxQ
+p+G83KMayxlwZQvj4+1k6kGS+efBt9F5ZYFl3qrNS8qBUktX9Mf2NT7YKny2OXzL
+9qJnE/2efv9/kwbcj86B8uebCZEPCl7IxApYM84cCuHyZP0TAGShPNBenKqWTQFl
+pOHqz3lrvfBv1hyr7gO/J85mD/iXnzO0wU5oD+6D9fpB/7QNmrpHUUlR2YDCYWEP
+Rt+PVD68Q6FjseczB1TFqSL7J6wsCUjC9ThNKKkSmdKmN3uw5GwEFly7SXAufcOY
+zpjX1tgQ77W1gzlwaYc+avdN1JnxqZFFJtT/8zA=
+-----END CERTIFICATE-----";
+    let body = json!({ "certificate": pem });
+    let admin = app
+        .call(
+            Method::PUT,
+            "/api/mpesa/certificate/sandbox",
+            Some(&isp.admin),
+            Some(body.clone()),
+        )
+        .await;
+    assert_eq!(admin.status, StatusCode::FORBIDDEN);
+    let junk = app
+        .call(
+            Method::PUT,
+            "/api/mpesa/certificate/sandbox",
+            Some(&isp.owner),
+            Some(json!({ "certificate": "hello" })),
+        )
+        .await;
+    assert_eq!(junk.status, StatusCode::BAD_REQUEST);
+    let unknown = app
+        .call(
+            Method::PUT,
+            "/api/mpesa/certificate/staging",
+            Some(&isp.owner),
+            Some(body.clone()),
+        )
+        .await;
+    assert_eq!(unknown.status, StatusCode::NOT_FOUND);
+    let saved = app
+        .call(
+            Method::PUT,
+            "/api/mpesa/certificate/sandbox",
+            Some(&isp.owner),
+            Some(body),
+        )
+        .await;
+    assert_eq!(saved.status, StatusCode::NO_CONTENT, "{:?}", saved.body);
+    let read = app.get("/api/mpesa/settings", &isp.owner).await;
+    assert_eq!(read.body["credentials"]["certificate_sandbox"], true);
+    assert_eq!(read.body["credentials"]["certificate_production"], false);
+    assert!(!read.body.to_string().contains("BEGIN CERTIFICATE"));
+}

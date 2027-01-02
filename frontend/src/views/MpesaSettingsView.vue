@@ -10,13 +10,13 @@ import { notify } from '../ui'
 type Settings = {
   environment: 'sandbox' | 'production'; enabled: boolean
   paybill_shortcode: string | null; till_number: string | null; alert_phone: string | null
-  credentials: { sandbox: boolean; production: boolean; initiator_sandbox: boolean; initiator_production: boolean }
+  credentials: { sandbox: boolean; production: boolean; initiator_sandbox: boolean; initiator_production: boolean; certificate_sandbox: boolean; certificate_production: boolean }
 }
 
 const settings = ref<Settings | null>(null)
 const loading = ref(true)
 const busy = ref(false)
-const dialog = ref<'settings' | 'credentials' | 'initiator' | 'address' | null>(null)
+const dialog = ref<'settings' | 'credentials' | 'initiator' | 'certificate' | 'address' | null>(null)
 type Callbacks = { sandbox_token_set: boolean; production_token_set: boolean; allowed_ips: string[] }
 const callbacks = ref<Callbacks | null>(null)
 // The new address is kept only while the window is open: the server shows it once and never again.
@@ -24,6 +24,7 @@ const newAddress = ref('')
 const form = reactive({ enabled: false, paybill: '', till: '', alert: '' })
 const secret = reactive({ consumer_key: '', consumer_secret: '', passkey: '' })
 const initiator = reactive({ name: '', password: '' })
+const certificate = ref('')
 
 const isOwner = computed(() => session.me?.active_tenant?.role === 'owner')
 const stored = computed(() => (settings.value ? settings.value.credentials[settings.value.environment] : false))
@@ -31,6 +32,8 @@ const digits = (v: string) => v === '' || /^\d{5,7}$/.test(v.trim())
 const formOk = computed(() => digits(form.paybill) && digits(form.till) && (!form.enabled || form.paybill.trim() !== '' || form.till.trim() !== ''))
 const initiatorOk = computed(() => [initiator.name, initiator.password].every((v) => /^\S{1,200}$/.test(v.trim())))
 const initiatorStored = computed(() => (settings.value ? settings.value.credentials['initiator_' + settings.value.environment as 'initiator_sandbox' | 'initiator_production'] : false))
+const certificateOk = computed(() => /-----BEGIN CERTIFICATE-----[\s\S]+-----END CERTIFICATE-----/.test(certificate.value))
+const certificateStored = computed(() => (settings.value ? settings.value.credentials['certificate_' + settings.value.environment as 'certificate_sandbox' | 'certificate_production'] : false))
 const secretOk = computed(() => [secret.consumer_key, secret.consumer_secret, secret.passkey].every((v) => /^\S{1,200}$/.test(v.trim())))
 
 async function loadCallbacks() {
@@ -128,6 +131,22 @@ async function saveInitiator() {
     busy.value = false
   }
 }
+async function saveCertificate() {
+  const s = settings.value
+  if (!s || busy.value || !certificateOk.value) return
+  busy.value = true
+  try {
+    await api('PUT', '/mpesa/certificate/' + s.environment, { certificate: certificate.value.trim() })
+    notify('success', 'saved')
+    close()
+    await load()
+  } catch {
+    // api() already toasted.
+  } finally {
+    certificate.value = ''
+    busy.value = false
+  }
+}
 async function saveCredentials() {
   const s = settings.value
   if (!s || busy.value || !secretOk.value) return
@@ -171,11 +190,13 @@ onMounted(async () => { await load(); await loadCallbacks() })
           <div><dt>Alert phone</dt><dd class="mono">{{ settings.alert_phone ?? 'Not set' }}</dd></div>
           <div><dt>Credentials</dt><dd><span class="badge" :class="stored ? 'badge-success' : 'badge-warning'">{{ stored ? 'Saved (hidden)' : 'Not saved yet' }}</span></dd></div>
           <div><dt>Initiator login</dt><dd><span class="badge" :class="initiatorStored ? 'badge-success' : 'badge-warning'">{{ initiatorStored ? 'Saved (hidden)' : 'Not saved yet' }}</span></dd></div>
+          <div><dt>Safaricom certificate</dt><dd><span class="badge" :class="certificateStored ? 'badge-success' : 'badge-warning'">{{ certificateStored ? 'Saved' : 'Not saved yet' }}</span></dd></div>
         </dl>
       </div>
       <div v-if="isOwner" class="card-content actions">
         <button class="btn" type="button" :disabled="busy" @click="dialog = 'credentials'">{{ stored ? 'Replace credentials' : 'Save credentials' }}</button>
         <button class="btn btn-outline" type="button" :disabled="busy" @click="dialog = 'initiator'">{{ initiatorStored ? 'Replace initiator login' : 'Save initiator login' }}</button>
+        <button class="btn btn-outline" type="button" :disabled="busy" @click="dialog = 'certificate'">{{ certificateStored ? 'Replace certificate' : 'Save certificate' }}</button>
         <button class="btn btn-outline" type="button" :disabled="busy" @click="openSettings">Edit settings</button>
       </div>
       <p v-else class="card-content hint">Ask the owner of this ISP to change these.</p>
@@ -249,6 +270,17 @@ onMounted(async () => { await load(); await loadCallbacks() })
         <div class="field span-2"><label for="mp-init-pass">Initiator password</label><input id="mp-init-pass" v-model="initiator.password" class="input" type="password" maxlength="200" autocomplete="off" /></div>
         <div class="dialog-actions span-2">
           <button class="btn" type="submit" :disabled="busy || !initiatorOk">{{ busy ? 'Saving…' : 'Save initiator login' }}</button>
+          <button class="btn btn-outline" type="button" :disabled="busy" @click="close">Cancel</button>
+        </div>
+      </form>
+    </AppDialog>
+
+    <AppDialog v-if="dialog === 'certificate'" title="Safaricom certificate" :busy="busy" @close="close">
+      <form class="dialog-form" aria-label="Safaricom certificate" @submit.prevent="saveCertificate">
+        <p class="callout span-2">Safaricom's public certificate for this environment (testing and live use different ones). Paste the whole text, from BEGIN CERTIFICATE to END CERTIFICATE. It is used only to seal the initiator password.</p>
+        <div class="field span-2"><label for="mp-cert">Certificate</label><textarea id="mp-cert" v-model="certificate" class="input mono" rows="8" maxlength="16000" autocomplete="off" spellcheck="false"></textarea></div>
+        <div class="dialog-actions span-2">
+          <button class="btn" type="submit" :disabled="busy || !certificateOk">{{ busy ? 'Saving…' : 'Save certificate' }}</button>
           <button class="btn btn-outline" type="button" :disabled="busy" @click="close">Cancel</button>
         </div>
       </form>
