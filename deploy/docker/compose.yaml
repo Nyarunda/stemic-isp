@@ -57,6 +57,8 @@ services:
       RADIUS_AUTH_TOKEN: ${RADIUS_AUTH_TOKEN:?run ./make-env.sh first}
       # Whether RADIUS requests must come from their router's tunnel address: off, warn or enforce.
       RADIUS_SOURCE_CHECK: ${RADIUS_SOURCE_CHECK:-warn}
+      # Whether a plan is sold and used only where it is assigned to a router: off, warn or enforce.
+      PLAN_ROUTER_CHECK: ${PLAN_ROUTER_CHECK:-warn}
       # Written by backup.sh after each verified backup; shown on Platform health.
       BACKUP_STATUS_FILE: /backup-status/last-backup
       # Invitation emails need a mail relay (INVITATION_MAIL_FROM); none is set, so inviting

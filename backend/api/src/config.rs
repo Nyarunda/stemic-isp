@@ -43,6 +43,8 @@ pub struct Config {
     pub radius_token_sha256: Option<[u8; 32]>,
     /// Whether a RADIUS request must come from its router's tunnel address: off, warn (default) or enforce.
     pub radius_source_check: crate::routes::radius::SourceCheck,
+    /// Whether a plan may be sold and used only where it is assigned to a router: off, warn (default) or enforce.
+    pub plan_router_check: crate::routes::radius::SourceCheck,
     /// File the backup script writes after each verified backup (`BACKUP_STATUS_FILE`, absolute path). Unset: the
     /// platform health page says backup status is not set up.
     pub backup_status_file: Option<std::path::PathBuf>,
@@ -171,6 +173,12 @@ impl Config {
                 .ok_or(ConfigError::Invalid("RADIUS_SOURCE_CHECK"))?,
             Err(_) => crate::routes::radius::SourceCheck::Warn,
         };
+        let plan_router_check = match env::var("PLAN_ROUTER_CHECK") {
+            Ok(v) if v.is_empty() => crate::routes::radius::SourceCheck::Warn,
+            Ok(v) => crate::routes::radius::SourceCheck::parse(&v)
+                .ok_or(ConfigError::Invalid("PLAN_ROUTER_CHECK"))?,
+            Err(_) => crate::routes::radius::SourceCheck::Warn,
+        };
         let backup_status_file = match env::var("BACKUP_STATUS_FILE") {
             Ok(path) if path.is_empty() => None,
             Ok(path) if std::path::Path::new(&path).is_absolute() => Some(path.into()),
@@ -193,6 +201,7 @@ impl Config {
             router_writes_enabled,
             radius_token_sha256,
             radius_source_check,
+            plan_router_check,
             backup_status_file,
             hosts: crate::host::HostPlan::from_env().map_err(ConfigError::Invalid)?,
             session_idle: Duration::minutes(optional_number("SESSION_IDLE_MINUTES", 30_i64)?),

@@ -114,6 +114,7 @@ async fn setup_full(
         router_writes_enabled: false,
         radius_token_sha256: Some(<[u8; 32]>::from(Sha256::digest(RADIUS_TOKEN.as_bytes()))),
         radius_source_check: isp_api::routes::radius::SourceCheck::Off,
+        plan_router_check: isp_api::routes::radius::SourceCheck::Off,
         backup_status_file: None,
         hosts: Default::default(),
     };

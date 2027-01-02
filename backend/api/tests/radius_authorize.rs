@@ -930,3 +930,77 @@ async fn with_the_source_check_on_a_request_must_come_from_its_routers_tunnel_ad
     let (s, _) = ask(&app, Some(RADIUS_TOKEN), login(&nas, &code, mac)).await;
     assert_eq!(s, StatusCode::OK);
 }
+
+#[tokio::test]
+async fn with_the_plan_router_check_on_a_plan_is_sold_and_used_only_where_it_is_assigned() {
+    let Some(app) = common::setup().await else {
+        return;
+    };
+    let (isp, slug, plan, agent) = setup_isp(&app).await;
+    let nas = nas_for(&app, &isp.owner, isp.tenant).await;
+    let router_id = nas[nas.len() - 36..].to_string();
+    let code = redeemed_code(&app, &isp, &slug, plan, agent).await;
+    let mac = "AA:BB:CC:00:11:44";
+
+    let mut config = (*app.state.config).clone();
+    config.plan_router_check = isp_api::routes::radius::SourceCheck::Enforce;
+    let strict = TestApp {
+        router: isp_api::app(isp_api::state::AppState::new(app.app_pool.clone(), config)),
+        state: app.state.clone(),
+        app_pool: app.app_pool.clone(),
+        migrator_pool: app.migrator_pool.clone(),
+    };
+    let base = format!("/api/public/portal/{slug}");
+    let offered = |page: &Value| {
+        page["plans"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|p| p["id"].as_str() == Some(&plan.to_string()))
+    };
+    let order =
+        |key: String| json!({"plan_id": plan, "phone": "0711222444", "idempotency_key": key});
+
+    // Assigned to no router: not offered, not sold, and a pass made before is not accepted.
+    let page = strict.call(Method::GET, &base, None, None).await;
+    assert_eq!(page.status, StatusCode::OK, "{:?}", page.body);
+    assert!(!offered(&page.body));
+    let refused = strict
+        .call(
+            Method::POST,
+            &format!("{base}/orders"),
+            None,
+            Some(order(unique("plan-router"))),
+        )
+        .await;
+    assert_ne!(refused.status, StatusCode::CREATED, "{:?}", refused.body);
+    let (s, _) = ask(&strict, Some(RADIUS_TOKEN), login(&nas, &code, mac)).await;
+    assert_eq!(s, StatusCode::UNAUTHORIZED);
+    // The ordinary setup has the check off and still accepts it.
+    let (s, _) = ask(&app, Some(RADIUS_TOKEN), login(&nas, &code, mac)).await;
+    assert_eq!(s, StatusCode::OK);
+
+    // Assign the plan to the router: now it is offered, sold and accepted there.
+    let put = call(
+        &app,
+        Method::PUT,
+        &format!("/api/plans/{plan}/routers"),
+        &isp.owner,
+        json!({"router_ids": [router_id]}),
+    )
+    .await;
+    assert_eq!(put.status, StatusCode::OK, "{:?}", put.body);
+    let page = strict.call(Method::GET, &base, None, None).await;
+    assert!(offered(&page.body));
+    let created = strict
+        .call(
+            Method::POST,
+            &format!("{base}/orders"),
+            None,
+            Some(order(unique("plan-router"))),
+        )
+        .await;
+    assert_eq!(created.status, StatusCode::CREATED, "{:?}", created.body);
+    let (s, body) = ask(&strict, Some(RADIUS_TOKEN), login(&nas, &code, mac)).await;
+    assert_eq!(s, StatusCode::OK, "{body:?}");
+}
