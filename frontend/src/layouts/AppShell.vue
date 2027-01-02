@@ -4,6 +4,8 @@ import { useRoute, useRouter } from 'vue-router'
 import { can, canPlatform, loginLabel, logout, selectTenant, session } from '../session'
 
 import { ui, toggleTheme, toggleSound } from '../ui'
+import NavIcon from '../components/NavIcon.vue'
+import { api } from '../api'
 const router = useRouter()
 const route = useRoute()
 const menuOpen = ref(false)
@@ -27,10 +29,6 @@ const SIDEBAR_KEY = 'stemic-sidebar'
 const collapsed = ref(false)
 function persistSidebar(value: boolean) {
   try { localStorage.setItem(SIDEBAR_KEY, value ? 'collapsed' : 'expanded') } catch { /* preference only */ }
-}
-// Up to two initials, so "SMS notices" and "SMS campaigns" are not both just "S".
-function mark(label: string) {
-  return label.split(/\s+/).filter(Boolean).slice(0, 2).map((w) => w[0].toUpperCase()).join('')
 }
 // Under 800 px the sidebar is a drawer over the page instead of a column above it.
 const narrow = ref(false)
@@ -165,6 +163,41 @@ function toggleGroup(label: string) {
   try { localStorage.setItem(FOLD_KEY, JSON.stringify(folded.value)) } catch { /* preference only */ }
 }
 
+const ICON: Record<string, string> = {
+  '/dashboard': 'home', '/readiness': 'check', '/data-checks': 'shield',
+  '/customers': 'users', '/customers?status=no_pass': 'userx', '/leads': 'target',
+  '/mpesa': 'wallet', '/mpesa/blocked': 'ban', '/billing/promises': 'clock', '/reports/renewals': 'refresh',
+  '/reports/usage': 'chart', '/billing/compensations': 'gift', '/billing/settings': 'sliders',
+  '/plans': 'layers', '/agents': 'ticket', '/portal-settings': 'globe',
+  '/routers': 'router', '/remote-access': 'link', '/online': 'activity', '/network/incidents': 'alert',
+  '/tickets': 'lifebuoy', '/support-settings': 'globe', '/sms': 'message', '/sms/campaigns': 'megaphone',
+  '/reports/billing': 'file', '/expenses': 'receipt', '/journal': 'book',
+  '/users': 'users', '/inventory': 'box', '/audit': 'list', '/secrets': 'lock', '/mpesa/settings': 'card',
+  '/platform/health': 'activity', '/platform/tenants': 'building', '/platform/team': 'users', '/platform/staff': 'shield',
+}
+
+// Counts that need a person, taken from the dashboard summary the API already builds for this role.
+// Practice (sandbox) M-Pesa items are not counted here; they are labelled on the dashboard instead.
+const counts = ref<Record<string, number>>({})
+async function loadCounts() {
+  if (!me.value?.active_tenant) { counts.value = {}; return }
+  try {
+    const s = await api<{
+      tickets?: { late: number }; routers?: { with_incidents?: number }
+      mpesa?: { unmatched_live: number; awaiting_live: number }
+    }>('GET', '/dashboard/summary')
+    counts.value = {
+      '/tickets': s.tickets?.late ?? 0,
+      '/network/incidents': s.routers?.with_incidents ?? 0,
+      '/mpesa': (s.mpesa?.unmatched_live ?? 0) + (s.mpesa?.awaiting_live ?? 0),
+    }
+  } catch { counts.value = {} }
+}
+let countTimer: ReturnType<typeof setInterval> | undefined
+onMounted(() => { void loadCounts(); countTimer = setInterval(() => { void loadCounts() }, 60_000) })
+onUnmounted(() => { if (countTimer) clearInterval(countTimer) })
+watch(() => me.value?.active_tenant?.id, () => { void loadCounts() })
+
 // The menu entry for the page you are on, including its sub-pages (a customer's billing,
 // one ISP's page): the longest matching address wins, so /sms/campaigns does not also light up /sms.
 const activeTo = computed(() => {
@@ -185,6 +218,15 @@ const activeTo = computed(() => {
 function isOpen(group: { label: string; items: NavItem[] }) {
   return !folded.value.includes(group.label) || group.items.some((i) => i.show && i.to === activeTo.value)
 }
+
+// "Section / Page" for the header, taken from the menu entry that is lit.
+const crumbs = computed(() => {
+  for (const group of groups.value) {
+    const item = group.items.find((i) => i.show && i.to === activeTo.value)
+    if (item) return [group.label, item.label]
+  }
+  return []
+})
 
 async function switchTenant(event: Event) {
   const id = (event.target as HTMLSelectElement).value
@@ -227,8 +269,9 @@ async function signOut() {
             <div v-else class="group-label">·</div>
             <template v-for="item in isOpen(group) || (collapsed && !narrow) ? group.items : []" :key="item.to">
               <RouterLink v-if="item.show" :to="item.to" class="menu-item" :class="{ active: item.to === activeTo }" :aria-current="item.to === activeTo ? 'page' : undefined" :title="item.label">
-                <span class="menu-mark" aria-hidden="true">{{ mark(item.label) }}</span>
+                <NavIcon class="menu-icon" :name="ICON[item.to] ?? 'dot'" />
                 <span class="menu-label">{{ item.label }}</span>
+                <span v-if="counts[item.to]" class="count" :aria-label="counts[item.to] + ' need attention'">{{ counts[item.to] }}</span>
               </RouterLink>
             </template>
           </div>
@@ -238,10 +281,16 @@ async function signOut() {
     <div class="inset">
       <header class="header">
         <button class="btn btn-ghost sidebar-toggle" type="button" aria-label="Toggle sidebar" :aria-expanded="narrow ? mobileOpen : !collapsed" :title="narrow ? 'Menu' : collapsed ? 'Expand sidebar' : 'Collapse sidebar'" @click="toggleSidebar">
-          {{ narrow ? '☰' : collapsed ? '»' : '«' }}
+          <NavIcon :name="narrow ? 'menu' : collapsed ? 'chevronright' : 'chevronleft'" />
         </button>
+        <nav v-if="crumbs.length" class="crumbs" aria-label="Breadcrumb">
+          <span class="muted">{{ crumbs[0] }}</span><span class="muted" aria-hidden="true">/</span><strong>{{ crumbs[1] }}</strong>
+        </nav>
         <span class="muted header-login">{{ loginLabel(me) }}</span>
         <span class="spacer" />
+        <button class="btn btn-ghost icon-btn" type="button" :aria-label="ui.theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'" :title="ui.theme === 'dark' ? 'Light mode' : 'Dark mode'" @click="toggleTheme">
+          <NavIcon :name="ui.theme === 'dark' ? 'sun' : 'moon'" />
+        </button>
         <div ref="menuRoot" class="account-menu" @keydown="menuKey">
           <button ref="menuButton" class="btn btn-outline account-button" type="button" aria-haspopup="menu" :aria-expanded="menuOpen" aria-controls="account-menu" @click="menuOpen ? closeMenu(true) : openMenu()">
             <span class="avatar">{{ initials }}</span><span class="account-label"><strong>{{ me?.display_name }}</strong><small>{{ me?.active_tenant?.name ?? 'Platform' }} · {{ me?.active_tenant?.role ?? 'platform staff' }}</small></span><span aria-hidden="true">▾</span>
@@ -295,17 +344,17 @@ async function signOut() {
   display: flex; align-items: center; gap: 8px; height: 32px; padding: 0 8px; border-radius: var(--radius-md);
   text-decoration: none; transition: background 0.15s var(--ease); min-width: 0;
 }
-/* Labels stand alone when the sidebar is open; the two-letter marks only help when it is collapsed. */
-.menu-mark {
-  display: none; width: 28px; height: 24px; flex: none; align-items: center; justify-content: center;
-  border-radius: var(--radius-md); font-size: 11px; font-weight: 600; letter-spacing: 0.02em; color: var(--muted-foreground);
-  background: color-mix(in srgb, var(--sidebar-foreground) 6%, transparent);
-}
-.sidebar.collapsed .menu-mark { display: inline-flex; }
-.sidebar.collapsed .menu-item { padding: 0 6px; }
-.sidebar.collapsed .menu-item.active .menu-mark { background: var(--sidebar-primary); color: var(--sidebar-primary-foreground); }
+.menu-icon { color: var(--muted-foreground); }
+.menu-item.active .menu-icon { color: var(--brand); }
+.menu-item.active { color: var(--foreground); }
+.count { margin-left: auto; min-width: 18px; height: 18px; padding: 0 5px; border-radius: 9px; background: var(--brand); color: #fff; font-size: 11px; font-weight: 600; line-height: 18px; text-align: center; }
+.sidebar.collapsed .count { position: absolute; top: 2px; right: 2px; min-width: 14px; height: 14px; line-height: 14px; font-size: 10px; padding: 0 3px; }
+.sidebar.collapsed .menu-item { position: relative; justify-content: center; }
+.sidebar.collapsed .menu-label { display: none; }
+.crumbs { display: flex; align-items: center; gap: 6px; font-size: 14px; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.icon-btn { width: 36px; height: 36px; padding: 0; display: inline-flex; align-items: center; justify-content: center; }
 .menu-item { padding-left: 12px; }
-.menu-item.active { box-shadow: inset 2px 0 0 var(--sidebar-primary); }
+.menu-item.active { box-shadow: inset 2px 0 0 var(--brand); }
 .sidebar-content { scrollbar-width: thin; scrollbar-color: color-mix(in srgb, var(--sidebar-foreground) 25%, transparent) transparent; }
 .group-toggle { width: 100%; justify-content: space-between; background: none; border: 0; cursor: pointer; font: inherit; font-size: 12px; font-weight: 500; text-align: left; }
 .group-toggle:hover { color: var(--sidebar-foreground); }
