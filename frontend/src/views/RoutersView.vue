@@ -1,17 +1,14 @@
 <script setup lang="ts">
 import Empty from '../components/Empty.vue'
 import AppDialog from '../components/AppDialog.vue'
-import HotspotChangesDialog from '../components/HotspotChangesDialog.vue'
-import CopyPlansDialog from '../components/CopyPlansDialog.vue'
-import RouterHealthDialog from '../components/RouterHealthDialog.vue'
-import RouterPreviewDialog from '../components/RouterPreviewDialog.vue'
-import RouterScriptDialog from '../components/RouterScriptDialog.vue'
-import RouterTunnelDialog from '../components/RouterTunnelDialog.vue'
 import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { api, formatTime, type RouterHealth, type RouterHealthStatus, type RouterInventory } from '../api'
+import { useRoute, useRouter } from 'vue-router'
 import { can, session } from '../session'
 import { notify } from '../ui'
 
+const route = useRoute()
+const router = useRouter()
 const rows = ref<RouterInventory[]>([])
 const find = ref('')
 // Summary cards double as filters. Counts come from the stored health already loaded; no router is contacted.
@@ -210,13 +207,6 @@ async function retire(row: RouterInventory) {
 type WriteState = { router_enabled: boolean; server_enabled: boolean; allowed: boolean }
 const canWrites = computed(() => can('routers.writes'))
 const writes = ref<{ row: RouterInventory; state: WriteState } | null>(null)
-const hotspot = ref<RouterInventory | null>(null)
-const healthTools = ref<RouterInventory | null>(null)
-const scripts = ref<RouterInventory | null>(null)
-const preview = ref<RouterInventory | null>(null)
-const tunnel = ref<RouterInventory | null>(null)
-const copyPlans = ref<RouterInventory | null>(null)
-const canPlans = computed(() => can('plans.manage'))
 async function openWrites(row: RouterInventory) {
   if (busy.value) return
   busy.value = true
@@ -240,7 +230,18 @@ async function setWrites(enabled: boolean) {
     busy.value = false
   }
 }
-onMounted(() => load())
+// The router page sends you here to edit, change credentials or open the write switch.
+async function followRequest() {
+  const action = String(route.query.do ?? '')
+  const row = rows.value.find((r) => r.id === route.query.id)
+  if (!row || row.retired_at) return
+  if (action === 'edit' && canManage.value) openForm('edit', row)
+  else if (action === 'credentials' && canCredentials.value) openForm('credentials', row)
+  else if (action === 'writes' && canWrites.value) await openWrites(row)
+  else return
+  void router.replace({ query: {} })
+}
+onMounted(async () => { await load(); await followRequest() })
 watch(() => session.me?.active_tenant?.id, () => { clearForm(); notice.value = ''; void load() })
 onUnmounted(() => { generation++; clearForm() })
 </script>
@@ -302,12 +303,6 @@ onUnmounted(() => { generation++; clearForm() })
       </div>
     </AppDialog>
 
-    <RouterPreviewDialog v-if="preview" :router-id="preview.id" :router-name="preview.name" @close="preview = null" />
-    <RouterTunnelDialog v-if="tunnel" :router-id="tunnel.id" :router-name="tunnel.name" @close="tunnel = null" />
-    <RouterScriptDialog v-if="scripts" :router-id="scripts.id" :router-name="scripts.name" @close="scripts = null" />
-    <RouterHealthDialog v-if="healthTools" :router-id="healthTools.id" :router-name="healthTools.name" @close="healthTools = null" />
-    <CopyPlansDialog v-if="copyPlans" :target-id="copyPlans.id" :target-name="copyPlans.name" :routers="rows" @close="copyPlans = null" />
-    <HotspotChangesDialog v-if="hotspot" :router-id="hotspot.id" :router-name="hotspot.name" @close="hotspot = null" />
 
     <div class="grid-4" role="group" aria-label="Filter routers by health">
       <button v-for="c in ([['all', 'Active routers'], ['ok', 'Healthy'], ['attention', 'Needs attention'], ['nodata', 'No data yet']] as const)" :key="c[0]"
@@ -330,7 +325,7 @@ onUnmounted(() => { generation++; clearForm() })
           <thead><tr><th>Router</th><th>Management address</th><th>Health</th><th>Updated</th><th v-if="canManage">Actions</th></tr></thead>
           <tbody>
             <tr v-for="row in shownRows" :key="row.id">
-              <td><div class="cell-primary">{{ row.name }}</div><div class="cell-secondary">{{ row.site || 'No site' }}</div></td>
+              <td><div class="cell-primary"><RouterLink :to="'/routers/' + row.id">{{ row.name }}</RouterLink></div><div class="cell-secondary">{{ row.site || 'No site' }}</div></td>
               <td class="mono">{{ row.management_ip }}:{{ row.api_port }}</td>
               <td>
                 <span class="badge" :class="healthView(row).tone">{{ healthView(row).text }}</span>
@@ -340,15 +335,8 @@ onUnmounted(() => { generation++; clearForm() })
               <td>{{ formatTime(row.updated_at) }}</td>
               <td v-if="canManage">
                 <div v-if="!row.retired_at" class="actions">
-                  <button class="btn btn-outline btn-sm" type="button" :disabled="busy" @click="healthTools = row">Health</button>
-                  <button v-if="canCredentials" class="btn btn-outline btn-sm" type="button" :disabled="busy" @click="tunnel = row">Tunnel</button>
-                  <button class="btn btn-outline btn-sm" type="button" :disabled="busy" @click="scripts = row">Scripts</button>
-                  <button class="btn btn-outline btn-sm" type="button" :disabled="busy" @click="preview = row">Preview</button>
+                  <RouterLink :to="'/routers/' + row.id" class="btn btn-outline btn-sm">Open</RouterLink>
                   <button class="btn btn-outline btn-sm" type="button" :disabled="busy" @click="openForm('edit', row)">Edit</button>
-                  <button v-if="canCredentials" class="btn btn-outline btn-sm" type="button" :disabled="busy" @click="openForm('credentials', row)">Credentials</button>
-                  <button v-if="canWrites" class="btn btn-outline btn-sm" type="button" :disabled="busy" @click="openWrites(row)">Writes</button>
-                  <button v-if="canWrites" class="btn btn-outline btn-sm" type="button" :disabled="busy" @click="hotspot = row">Hotspot</button>
-                  <button v-if="canPlans" class="btn btn-outline btn-sm" type="button" :disabled="busy" @click="copyPlans = row">Copy plans</button>
                   <button class="btn btn-outline btn-sm" type="button" :disabled="busy" @click="retire(row)">Retire</button>
                 </div>
               </td>

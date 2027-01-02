@@ -47,6 +47,7 @@ const router = createRouter({
         { path: 'remote-access', component: () => import('./views/RemoteAccessView.vue'), meta: { permission: 'routers.read' } },
         { path: 'data-checks', component: () => import('./views/DataIntegrityView.vue'), meta: { permission: 'tenant.manage' } },
         { path: 'routers', component: () => import('./views/RoutersView.vue'), meta: { permission: 'routers.read' } },
+        { path: 'routers/:id', component: () => import('./views/RouterDetailView.vue'), meta: { permission: 'routers.read' } },
         { path: 'users', component: () => import('./views/UsersView.vue'), meta: { permission: 'users.read' } },
         { path: 'inventory', component: () => import('./views/InventoryView.vue'), meta: { permission: 'inventory.read' } },
         { path: 'expenses', component: () => import('./views/ExpensesView.vue'), meta: { permission: 'journal.read' } },
