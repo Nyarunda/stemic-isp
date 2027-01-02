@@ -36,6 +36,9 @@ pub struct Ask {
     password: String,
     calling_station_id: String,
     nas_identifier: String,
+    /// The address the packet came from, added by FreeRADIUS.
+    #[serde(default)]
+    nas_ip: String,
 }
 
 pub(crate) fn refuse() -> Response {
@@ -97,7 +100,16 @@ pub async fn authorize(
         .bind(tenant_id)
         .fetch_optional(&mut *tx)
         .await?;
-    if active.as_deref() != Some("active") || !router_is_ours(&mut tx, tenant_id, router_id).await?
+    if active.as_deref() != Some("active")
+        || !router_is_ours(&mut tx, tenant_id, router_id).await?
+        || !source_allowed(
+            &mut tx,
+            state.config.radius_source_check,
+            tenant_id,
+            router_id,
+            &ask.nas_ip,
+        )
+        .await?
     {
         tx.commit().await?;
         return Ok(refuse());
@@ -350,6 +362,61 @@ pub(crate) async fn record_failure(
         .execute(&mut *tx)
         .await?;
     Ok(())
+}
+
+/// How strictly a RADIUS request's source address must match its router's tunnel address.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SourceCheck {
+    /// Not checked.
+    Off,
+    /// A mismatch is logged (ISP and router ids only) and the request goes on.
+    Warn,
+    /// A mismatch is refused.
+    Enforce,
+}
+
+impl SourceCheck {
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "off" => Some(Self::Off),
+            "warn" => Some(Self::Warn),
+            "enforce" => Some(Self::Enforce),
+            _ => None,
+        }
+    }
+}
+
+/// The packet must come from the router's current WireGuard tunnel address. The address is
+/// only compared, never stored or logged.
+pub(crate) async fn source_allowed(
+    tx: &mut sqlx::PgConnection,
+    mode: SourceCheck,
+    tenant_id: Uuid,
+    router_id: Uuid,
+    nas_ip: &str,
+) -> ApiResult<bool> {
+    if mode == SourceCheck::Off {
+        return Ok(true);
+    }
+    let matches = match nas_ip.parse::<std::net::Ipv4Addr>() {
+        Ok(ip) => {
+            sqlx::query_scalar(
+                "SELECT EXISTS (SELECT 1 FROM isp.wireguard_peers WHERE tenant_id = $1 \
+               AND router_id = $2 AND revoked_at IS NULL AND tunnel_ip = $3::inet)",
+            )
+            .bind(tenant_id)
+            .bind(router_id)
+            .bind(ip.to_string())
+            .fetch_one(&mut *tx)
+            .await?
+        }
+        Err(_) => false,
+    };
+    if !matches && mode == SourceCheck::Warn {
+        tracing::warn!(%tenant_id, %router_id, "radius request not from the router's tunnel address");
+        return Ok(true);
+    }
+    Ok(matches)
 }
 
 /// The request must come from a router this ISP has added and not retired.

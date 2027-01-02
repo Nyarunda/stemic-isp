@@ -55,6 +55,8 @@ services:
       ISP_MASTER_KEYS: ${ISP_MASTER_KEYS:?run ./make-env.sh first}
       ISP_ACTIVE_MASTER_KEY: "1"
       RADIUS_AUTH_TOKEN: ${RADIUS_AUTH_TOKEN:?run ./make-env.sh first}
+      # Whether RADIUS requests must come from their router's tunnel address: off, warn or enforce.
+      RADIUS_SOURCE_CHECK: ${RADIUS_SOURCE_CHECK:-warn}
       # Written by backup.sh after each verified backup; shown on Platform health.
       BACKUP_STATUS_FILE: /backup-status/last-backup
       # Invitation emails need a mail relay (INVITATION_MAIL_FROM); none is set, so inviting

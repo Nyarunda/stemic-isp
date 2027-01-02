@@ -1,6 +1,8 @@
 # RADIUS router identity: design note
 
-Status: **design only, nothing built.** Build before a second ISP is added. Touches no router.
+Status: **step 1 built** (setting `RADIUS_SOURCE_CHECK`: `off`, `warn` (default) or `enforce`); step 2 not built. Touches no router.
+
+**Turning it on.** Rebuild both containers (`docker compose up -d --build api radius`). In `warn` the API logs, with ISP and router ids only, each request that did not come from its router's tunnel address, and lets it through. Once the log shows no mismatches for your routers, set `RADIUS_SOURCE_CHECK=enforce` in the server `.env` and recreate the api container. A router with no WireGuard peer is refused in `enforce`. Addresses are compared, never stored or logged.
 
 ## What is true today
 

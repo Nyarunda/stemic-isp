@@ -864,3 +864,69 @@ async fn failed_logins_are_counted_under_a_keyed_code_never_the_device_address()
     // The limit still works: the same device keeps its failures together, another does not share them.
     assert!(refs.iter().all(|r| r == &refs[0]), "one device, one code");
 }
+
+#[tokio::test]
+async fn with_the_source_check_on_a_request_must_come_from_its_routers_tunnel_address() {
+    use base64::engine::general_purpose::STANDARD;
+    use base64::Engine;
+    let Some(app) = common::setup().await else {
+        return;
+    };
+    let (isp, slug, plan, agent) = setup_isp(&app).await;
+    let nas = nas_for(&app, &isp.owner, isp.tenant).await;
+    let router_id = nas
+        .rsplit_once('-')
+        .map(|_| &nas[nas.len() - 36..])
+        .unwrap();
+    let code = redeemed_code(&app, &isp, &slug, plan, agent).await;
+    let mac = "AA:BB:CC:00:11:33";
+
+    // The same API, with the check turned all the way on.
+    let mut config = (*app.state.config).clone();
+    config.radius_source_check = isp_api::routes::radius::SourceCheck::Enforce;
+    let strict = TestApp {
+        router: isp_api::app(isp_api::state::AppState::new(app.app_pool.clone(), config)),
+        state: app.state.clone(),
+        app_pool: app.app_pool.clone(),
+        migrator_pool: app.migrator_pool.clone(),
+    };
+    let with_ip = |ip: &str| {
+        let mut b = login(&nas, &code, mac);
+        b["nas_ip"] = json!(ip);
+        b
+    };
+
+    // A router with no tunnel peer has no address to come from.
+    let (s, _) = ask(&strict, Some(RADIUS_TOKEN), with_ip("100.96.0.9")).await;
+    assert_eq!(s, StatusCode::UNAUTHORIZED);
+
+    let mut bytes = [0u8; 32];
+    bytes[..16].copy_from_slice(Uuid::new_v4().as_bytes());
+    bytes[16..].copy_from_slice(Uuid::new_v4().as_bytes());
+    let peer = app
+        .post(
+            &format!("/api/routers/{router_id}/wireguard"),
+            Some(&isp.owner),
+            json!({"public_key": STANDARD.encode(bytes), "expected_peer_id": null}),
+        )
+        .await;
+    assert_eq!(peer.status, StatusCode::CREATED, "{:?}", peer.body);
+    let tunnel = peer.body["desired_peer"]["tunnel_ip"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    // Its own address is accepted; another address, junk and no address are not.
+    let (s, body) = ask(&strict, Some(RADIUS_TOKEN), with_ip("100.96.250.250")).await;
+    assert_eq!(s, StatusCode::UNAUTHORIZED, "{body:?}");
+    let (s, _) = ask(&strict, Some(RADIUS_TOKEN), with_ip("not an address")).await;
+    assert_eq!(s, StatusCode::UNAUTHORIZED);
+    let (s, _) = ask(&strict, Some(RADIUS_TOKEN), login(&nas, &code, mac)).await;
+    assert_eq!(s, StatusCode::UNAUTHORIZED);
+    let (s, body) = ask(&strict, Some(RADIUS_TOKEN), with_ip(&tunnel)).await;
+    assert_eq!(s, StatusCode::OK, "{body:?}");
+
+    // The ordinary test setup has the check off and still accepts an unchecked request.
+    let (s, _) = ask(&app, Some(RADIUS_TOKEN), login(&nas, &code, mac)).await;
+    assert_eq!(s, StatusCode::OK);
+}
