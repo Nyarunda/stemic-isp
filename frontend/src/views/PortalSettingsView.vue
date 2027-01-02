@@ -13,7 +13,12 @@ const notice = ref('')
 const canEdit = computed(() => can('tenant.manage'))
 const form = reactive<PortalSettings>({
   display_name: '', theme: 'clean', accent_color: '#0f766e', care_phone: '', notice: '', enabled: false,
-  advert_image_url: '', advert_link_url: '', advert_alt: '', pause_when_offline: true, devices_per_pass: 1,
+  advert_image_url: '', advert_link_url: '', advert_alt: '', pause_when_offline: true, devices_per_pass: 1, extra_device_minor: 0,
+})
+// Entered in shillings, kept in cents.
+const extraKes = computed({
+  get: () => (form.extra_device_minor ?? 0) / 100,
+  set: (v: number) => { form.extra_device_minor = Math.max(0, Math.round((Number(v) || 0) * 100)) },
 })
 // The ISP's own address when the platform has handed one out, otherwise the address in use.
 const origin = ref(window.location.origin)
@@ -226,6 +231,10 @@ watch(() => session.me?.active_tenant?.id, () => { notice.value = ''; void load(
         <div class="field"><label for="p-devices">Devices per pass</label>
           <select id="p-devices" v-model.number="form.devices_per_pass" class="input" :disabled="!canEdit"><option v-for="n in 5" :key="n" :value="n">{{ n }}</option></select>
           <p class="muted">All devices share the pass's time. The first login starts the clock.</p>
+        </div>
+        <div class="field"><label for="p-extra">Price of each extra device (KES)</label>
+          <input id="p-extra" v-model.number="extraKes" class="input" type="number" min="0" max="1000000" step="1" :disabled="!canEdit" />
+          <p class="muted">0 lets every pass use the limit above at no extra cost. Above 0, the pass price covers one device and buyers pick how many they need, up to the limit.</p>
         </div>
         <div class="field"><label><input v-model="form.pause_when_offline" type="checkbox" :disabled="!canEdit" /> Pause new purchases while the network is down</label></div>
         <div v-if="canEdit" class="actions"><button class="btn" type="submit" :disabled="busy">{{ busy ? 'Saving…' : 'Save' }}</button></div>
