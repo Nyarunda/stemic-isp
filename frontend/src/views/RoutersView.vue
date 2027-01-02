@@ -233,6 +233,7 @@ async function setWrites(enabled: boolean) {
 // The router page sends you here to edit, change credentials or open the write switch.
 async function followRequest() {
   const action = String(route.query.do ?? '')
+  if (action === 'register' && canCredentials.value) { openForm('register'); void router.replace({ query: {} }); return }
   const row = rows.value.find((r) => r.id === route.query.id)
   if (!row || row.retired_at) return
   if (action === 'edit' && canManage.value) openForm('edit', row)

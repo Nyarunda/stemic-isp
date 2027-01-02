@@ -7,7 +7,7 @@ import CustomerBillingDialog from '../components/CustomerBillingDialog.vue'
 import CustomersImportDialog from '../components/CustomersImportDialog.vue'
 import { notify } from '../ui'
 import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
-import { useRoute } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { api, formatTime, type Customer } from '../api'
 import { can, session } from '../session'
 
@@ -25,10 +25,13 @@ const importing = ref(false)
 const search = ref('')
 // The dashboard and sidebar open this page with ?status=no_pass.
 const route = useRoute()
+const router = useRouter()
 const statusFromAddress = () => (['active', 'suspended', 'closed', 'no_pass'].includes(String(route.query.status)) ? String(route.query.status) : '')
 const status = ref(statusFromAddress())
 // The sidebar link changes only the address while this page is open.
 watch(() => route.query.status, () => { status.value = statusFromAddress() })
+// "+ New > Customer" in the header lands here.
+onMounted(() => { if (route.query.create === '1' && canManage.value) { openForm('create'); void router.replace({ query: { ...route.query, create: undefined } }) } })
 const mode = ref<'create' | 'edit' | null>(null)
 const selected = ref<Customer | null>(null)
 const form = reactive({ name: '', phone: '', email: '', site: '', notes: '' })
