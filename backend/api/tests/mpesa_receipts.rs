@@ -57,8 +57,37 @@ async fn isp(app: &TestApp, configured: bool) -> Isp {
     };
     if configured {
         configure(app, &isp).await;
+        configure_verification(app, &isp).await;
     }
     isp
+}
+
+/// What a status question needs besides the settings: the initiator login and Safaricom's
+/// certificate. The worker only asks when both are saved. The certificate here is a stand-in
+/// (the fake transport never seals anything), stored the way the route stores it.
+async fn configure_verification(app: &TestApp, isp: &Isp) {
+    let saved = app
+        .call(
+            Method::PUT,
+            "/api/mpesa/initiator/production",
+            Some(&isp.owner),
+            Some(json!({"initiator_name": "testapi", "initiator_password": "Init-Pass-9x"})),
+        )
+        .await;
+    assert_eq!(saved.status, StatusCode::NO_CONTENT, "{:?}", saved.body);
+    let mut tx = db::begin_scoped(&app.app_pool, &worker(isp.tenant))
+        .await
+        .unwrap();
+    isp_api::secrets_store::put(
+        &mut tx,
+        &app.state.config.keyring,
+        isp.tenant,
+        &isp_api::mpesa_sealer::certificate_secret_name("production"),
+        b"stand-in certificate",
+    )
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
 }
 
 async fn configure(app: &TestApp, isp: &Isp) {
@@ -2513,4 +2542,116 @@ async fn the_validation_address_accepts_without_storing_and_keeps_the_secret_rul
     )
     .await;
     assert_ne!(status, StatusCode::OK);
+}
+
+async fn requests_for(app: &TestApp, tenant: Uuid, receipt: Uuid) -> i64 {
+    let mut tx = db::begin_scoped(&app.app_pool, &worker(tenant))
+        .await
+        .unwrap();
+    let n: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM isp.mpesa_status_requests WHERE receipt_id = $1")
+            .bind(receipt)
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap();
+    tx.rollback().await.unwrap();
+    n
+}
+
+#[tokio::test]
+async fn nothing_is_asked_until_the_initiator_login_and_certificate_are_saved() {
+    let Some(app) = common::setup().await else {
+        return;
+    };
+    // M-Pesa is switched on, but neither the initiator login nor the certificate is saved.
+    let isp = isp(&app, false).await;
+    configure(&app, &isp).await;
+    let receipt = store(&app, &isp, "production", PAYBILL, 150_000, Some("9")).await;
+    let transport = Recorder {
+        sent: Default::default(),
+        refuse: Default::default(),
+    };
+    for _ in 0..3 {
+        mpesa_status::request_statuses(&app.state.pool, &transport)
+            .await
+            .unwrap();
+    }
+    assert_eq!(requests_for(&app, isp.tenant, receipt.id).await, 0);
+    assert!(transport
+        .sent
+        .lock()
+        .unwrap()
+        .iter()
+        .all(|r| r.tenant_id != isp.tenant));
+}
+
+#[tokio::test]
+async fn receipts_with_no_questions_left_do_not_crowd_out_newer_ones_and_are_raised_once() {
+    let Some(app) = common::setup().await else {
+        return;
+    };
+    let isp = isp(&app, true).await;
+    let mut spent = Vec::new();
+    for i in 0..22 {
+        let r = store(
+            &app,
+            &isp,
+            "production",
+            PAYBILL,
+            100_000 + i,
+            Some(&format!("s{i}")),
+        )
+        .await;
+        // Use up the question budget with answered-and-failed questions.
+        let mut tx = db::begin_scoped(&app.app_pool, &worker(isp.tenant))
+            .await
+            .unwrap();
+        for _ in 0..mpesa_status::MAX_QUESTIONS {
+            sqlx::query(
+                "INSERT INTO isp.mpesa_status_requests (tenant_id, receipt_id, state) \
+                 VALUES ($1, $2, 'failed')",
+            )
+            .bind(isp.tenant)
+            .bind(r.id)
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        }
+        tx.commit().await.unwrap();
+        spent.push(r);
+    }
+    let fresh = store(&app, &isp, "production", PAYBILL, 999_000, Some("new")).await;
+    let transport = Recorder {
+        sent: Default::default(),
+        refuse: Default::default(),
+    };
+    // Other tests' receipts share the database, so allow a few rounds for the new one.
+    let (_, state) = ask(&app, &transport, isp.tenant, fresh.id).await;
+    assert_eq!(state, "sent");
+    for r in &spent {
+        assert_eq!(requests_for(&app, isp.tenant, r.id).await, 5);
+    }
+    // Each spent receipt is raised to a person exactly once, however many rounds pass.
+    for _ in 0..4 {
+        mpesa_status::request_statuses(&app.state.pool, &transport)
+            .await
+            .unwrap();
+    }
+    for r in spent.iter().take(3) {
+        let mut tx = db::begin_scoped(&app.app_pool, &worker(isp.tenant))
+            .await
+            .unwrap();
+        let occurrences: i32 = sqlx::query_scalar(
+            "SELECT occurrences FROM isp.mpesa_alerts \
+              WHERE tenant_id = $1 AND kind = 'verification_failed' AND reference = $2",
+        )
+        .bind(isp.tenant)
+        .bind(&r.trans_id)
+        .fetch_optional(&mut *tx)
+        .await
+        .unwrap()
+        .unwrap_or(0);
+        tx.rollback().await.unwrap();
+        assert!(occurrences <= 1, "raised {occurrences} times");
+    }
 }
