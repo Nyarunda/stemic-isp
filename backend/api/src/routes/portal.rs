@@ -304,9 +304,11 @@ pub async fn public_page(
           CROSS JOIN LATERAL isp.invoice_amounts(p.price_minor, ss.tax_mode, ss.tax_rate_bp) a \
           WHERE p.tenant_id = $1 AND p.kind = 'hotspot' AND p.retired_at IS NULL \
             AND p.price_minor > 0 \
+            AND ($2::boolean IS FALSE OR EXISTS (SELECT 1 FROM isp.plan_routers pr JOIN isp.routers r ON r.tenant_id = pr.tenant_id AND r.id = pr.router_id WHERE pr.tenant_id = p.tenant_id AND pr.plan_id = p.id AND r.retired_at IS NULL)) \
           ORDER BY p.duration_minutes, p.price_minor LIMIT 50",
     )
     .bind(tenant_id)
+    .bind(state.config.plan_router_check == crate::routes::radius::SourceCheck::Enforce)
     .fetch_all(&mut *tx)
     .await?;
     let sales_paused = settings.pause_when_offline && sales_paused(&mut tx, tenant_id).await?;
@@ -418,13 +420,15 @@ pub async fn create_order(
            JOIN isp.service_settings ss ON ss.tenant_id = p.tenant_id AND ss.hotspot_enabled \
           CROSS JOIN LATERAL isp.invoice_amounts(p.price_minor, ss.tax_mode, ss.tax_rate_bp) a \
           WHERE p.tenant_id = $1 AND p.id = $2 AND p.kind = 'hotspot' \
-            AND p.retired_at IS NULL AND p.price_minor > 0",
+            AND p.retired_at IS NULL AND p.price_minor > 0 \
+            AND ($6::boolean IS FALSE OR EXISTS (SELECT 1 FROM isp.plan_routers pr JOIN isp.routers r ON r.tenant_id = pr.tenant_id AND r.id = pr.router_id WHERE pr.tenant_id = p.tenant_id AND pr.plan_id = p.id AND r.retired_at IS NULL))",
     )
     .bind(tenant_id)
     .bind(request.plan_id)
     .bind(id)
     .bind(&phone)
     .bind(&key)
+    .bind(state.config.plan_router_check == crate::routes::radius::SourceCheck::Enforce)
     .execute(&mut *tx)
     .await?;
     if inserted.rows_affected() != 1 {

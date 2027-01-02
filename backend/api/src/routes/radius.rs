@@ -198,6 +198,18 @@ pub async fn authorize(
         tx.commit().await?;
         return Ok(refuse());
     };
+    if !plan_on_router(
+        &mut tx,
+        state.config.plan_router_check,
+        tenant_id,
+        pass_id,
+        router_id,
+    )
+    .await?
+    {
+        tx.commit().await?;
+        return Ok(refuse());
+    }
     // Two first logins at once must not both start the clock.
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 7312))")
         .bind(pass_id.to_string())
@@ -417,6 +429,38 @@ pub(crate) async fn source_allowed(
         return Ok(true);
     }
     Ok(matches)
+}
+
+/// Is the pass's plan assigned to this router? A plan with no assignment is assigned nowhere.
+pub(crate) async fn plan_on_router(
+    tx: &mut sqlx::PgConnection,
+    mode: SourceCheck,
+    tenant_id: Uuid,
+    pass_id: Uuid,
+    router_id: Uuid,
+) -> ApiResult<bool> {
+    if mode == SourceCheck::Off {
+        return Ok(true);
+    }
+    let assigned: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM isp.hotspot_passes p \
+           LEFT JOIN isp.hotspot_orders o ON o.tenant_id = p.tenant_id AND o.id = p.order_id \
+           LEFT JOIN isp.vouchers v ON v.tenant_id = p.tenant_id AND v.id = p.voucher_id \
+           LEFT JOIN isp.voucher_batches b ON b.tenant_id = v.tenant_id AND b.id = v.batch_id \
+           JOIN isp.plan_routers pr ON pr.tenant_id = p.tenant_id \
+            AND pr.plan_id = coalesce(o.plan_id, b.plan_id) AND pr.router_id = $3 \
+          WHERE p.tenant_id = $1 AND p.id = $2)",
+    )
+    .bind(tenant_id)
+    .bind(pass_id)
+    .bind(router_id)
+    .fetch_one(&mut *tx)
+    .await?;
+    if !assigned && mode == SourceCheck::Warn {
+        tracing::warn!(%tenant_id, %router_id, "pass used on a router its plan is not assigned to");
+        return Ok(true);
+    }
+    Ok(assigned)
 }
 
 /// The request must come from a router this ISP has added and not retired.
