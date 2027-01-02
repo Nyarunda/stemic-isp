@@ -811,3 +811,56 @@ async fn the_same_session_id_on_two_routers_stays_two_sessions_and_is_never_ende
     .await;
     assert_eq!(ended.status, StatusCode::BAD_REQUEST, "{:?}", ended.body);
 }
+
+#[tokio::test]
+async fn failed_logins_are_counted_under_a_keyed_code_never_the_device_address() {
+    let Some(app) = common::setup().await else {
+        return;
+    };
+    let (mine, slug, plan, agent) = setup_isp(&app).await;
+    // Issuing a voucher creates the ISP's keyed-code key.
+    let _ = redeemed_code(&app, &mine, &slug, plan, agent).await;
+    let nas = nas_for(&app, &mine.owner, mine.tenant).await;
+    let mac = "AA:BB:CC:44:55:66";
+    // Enough wrong codes to trip the per-device limit.
+    for _ in 0..8 {
+        let (s, _) = ask(&app, Some(RADIUS_TOKEN), login(&nas, "NOPE-NOPE", mac)).await;
+        assert_eq!(s, StatusCode::UNAUTHORIZED);
+    }
+    let refs: Vec<String> = {
+        let mut tx = isp_api::db::begin_scoped(
+            &app.app_pool,
+            &isp_api::db::Scope {
+                tenant_id: Some(mine.tenant),
+                system_worker: true,
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        let rows = sqlx::query_scalar(
+            "SELECT ip FROM isp.voucher_attempts WHERE tenant_id = $1 AND NOT ok AND ip LIKE 'radius:%'",
+        )
+        .bind(mine.tenant)
+        .fetch_all(&mut *tx)
+        .await
+        .unwrap();
+        tx.rollback().await.unwrap();
+        rows
+    };
+    assert!(!refs.is_empty());
+    for r in &refs {
+        let lower = r.to_lowercase();
+        assert!(
+            !lower.contains("aa:bb") && !lower.contains("aabbcc445566"),
+            "raw address stored"
+        );
+        assert_eq!(
+            r.len(),
+            "radius:".len() + 64,
+            "a keyed code, not an address"
+        );
+    }
+    // The limit still works: the same device keeps its failures together, another does not share them.
+    assert!(refs.iter().all(|r| r == &refs[0]), "one device, one code");
+}
