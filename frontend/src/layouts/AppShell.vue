@@ -5,6 +5,7 @@ import { can, canPlatform, loginLabel, logout, selectTenant, session } from '../
 
 import { ui, toggleTheme, toggleSound } from '../ui'
 import NavIcon from '../components/NavIcon.vue'
+import GlobalSearch from '../components/GlobalSearch.vue'
 import { api } from '../api'
 const router = useRouter()
 const route = useRoute()
@@ -219,6 +220,18 @@ function isOpen(group: { label: string; items: NavItem[] }) {
   return !folded.value.includes(group.label) || group.items.some((i) => i.show && i.to === activeTo.value)
 }
 
+// Every page the person can see, for the header search.
+const searchPages = computed(() => groups.value.flatMap((g) => g.items.filter((i) => i.show).map((i) => ({ to: i.to, label: i.label, section: g.label, icon: ICON[i.to] ?? 'dot' }))))
+
+// "+ New" menu: only things this person is allowed to create; each opens the page's own form.
+const createOpen = ref(false)
+const createItems = computed(() => [
+  { label: 'Customer', to: '/customers?create=1', show: can('customers.manage') },
+  { label: 'Support ticket', to: '/tickets?create=1', show: can('tickets.manage') },
+  { label: 'Router', to: '/routers?do=register', show: can('routers.credentials') && can('routers.manage') },
+].filter((i) => i.show))
+function create(to: string) { createOpen.value = false; void router.push(to) }
+
 // "Section / Page" for the header, taken from the menu entry that is lit.
 const crumbs = computed(() => {
   for (const group of groups.value) {
@@ -286,8 +299,15 @@ async function signOut() {
         <nav v-if="crumbs.length" class="crumbs" aria-label="Breadcrumb">
           <span class="muted">{{ crumbs[0] }}</span><span class="muted" aria-hidden="true">/</span><strong>{{ crumbs[1] }}</strong>
         </nav>
+        <GlobalSearch v-if="me?.active_tenant" :pages="searchPages" />
         <span class="muted header-login">{{ loginLabel(me) }}</span>
         <span class="spacer" />
+        <div v-if="createItems.length && me?.active_tenant" class="create" @keydown.esc="createOpen = false" @focusout="(e: FocusEvent) => { if (!(e.currentTarget as HTMLElement).contains(e.relatedTarget as Node)) createOpen = false }">
+          <button class="btn" type="button" aria-haspopup="menu" :aria-expanded="createOpen" @click="createOpen = !createOpen">+ New</button>
+          <div v-if="createOpen" class="create-menu" role="menu">
+            <button v-for="c in createItems" :key="c.to" class="create-item" type="button" role="menuitem" @click="create(c.to)">{{ c.label }}</button>
+          </div>
+        </div>
         <button class="btn btn-ghost icon-btn" type="button" :aria-label="ui.theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'" :title="ui.theme === 'dark' ? 'Light mode' : 'Dark mode'" @click="toggleTheme">
           <NavIcon :name="ui.theme === 'dark' ? 'sun' : 'moon'" />
         </button>
@@ -351,6 +371,10 @@ async function signOut() {
 .sidebar.collapsed .count { position: absolute; top: 2px; right: 2px; min-width: 14px; height: 14px; line-height: 14px; font-size: 10px; padding: 0 3px; }
 .sidebar.collapsed .menu-item { position: relative; justify-content: center; }
 .sidebar.collapsed .menu-label { display: none; }
+.create { position: relative; }
+.create-menu { position: absolute; right: 0; top: 40px; z-index: 60; min-width: 160px; padding: 4px; background: var(--popover, var(--background)); border: 1px solid var(--border); border-radius: 8px; box-shadow: 0 8px 24px rgb(0 0 0 / 0.12); display: flex; flex-direction: column; }
+.create-item { text-align: left; padding: 7px 10px; border: 0; background: none; color: inherit; border-radius: 6px; cursor: pointer; font: inherit; }
+.create-item:hover, .create-item:focus-visible { background: var(--accent, rgb(0 0 0 / 0.06)); }
 .crumbs { display: flex; align-items: center; gap: 6px; font-size: 14px; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .icon-btn { width: 36px; height: 36px; padding: 0; display: inline-flex; align-items: center; justify-content: center; }
 .menu-item { padding-left: 12px; }
