@@ -60,7 +60,8 @@ pub(crate) async fn evaluate(
     let (plans, sellable, customers): (i64, i64, i64) = sqlx::query_as(
         "SELECT (SELECT count(*) FROM isp.service_plans WHERE tenant_id = $1 AND retired_at IS NULL), \
                 (SELECT count(*) FROM isp.service_plans WHERE tenant_id = $1 AND retired_at IS NULL AND kind = 'hotspot'), \
-                (SELECT count(*) FROM isp.customers WHERE tenant_id = $1 AND closed_at IS NULL)",
+                (SELECT count(*) FROM isp.customers WHERE tenant_id = $1 AND closed_at IS NULL) \
+              + (SELECT count(*) FROM (SELECT 1 FROM isp.hotspot_orders WHERE tenant_id = $1 LIMIT 1) o)",
     )
     .bind(t)
     .fetch_one(&mut *tx)
@@ -243,9 +244,9 @@ pub(crate) async fn evaluate(
             "Customers",
             ready_if(customers >= 1),
             if customers >= 1 {
-                "You have customers on record."
+                "You have customers or hotspot buyers on record."
             } else {
-                "Add your first customer."
+                "Customers appear here when someone buys a pass on the portal. You can also add one by hand."
             },
             "/customers",
         ),
