@@ -27,6 +27,16 @@ async fn summary_counts_and_hides_sections_by_permission() {
     assert_eq!(empty.body["payments"]["days"].as_array().unwrap().len(), 7);
     assert_eq!(empty.body["payments"]["total_minor"], 0);
     assert_eq!(empty.body["routers"]["active"], 0);
+    // M-Pesa items that need a person: all zero for a new ISP, counted as numbers only.
+    for field in [
+        "unmatched_test",
+        "unmatched_live",
+        "awaiting_test",
+        "awaiting_live",
+        "failed_prompts_7_days",
+    ] {
+        assert_eq!(empty.body["mpesa"][field], 0, "{field}");
+    }
 
     let customer = app
         .post(
@@ -92,6 +102,7 @@ async fn summary_counts_and_hides_sections_by_permission() {
         ("customers", "/api/customers"),
         ("tickets", "/api/tickets"),
         ("payments", "/api/payments"),
+        ("mpesa", "/api/payments"),
         ("routers", "/api/routers"),
     ] {
         let allowed = app.get(permission, &viewer).await.status == StatusCode::OK;

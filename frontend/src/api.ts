@@ -293,6 +293,10 @@ export interface DashboardSummary {
   }
   payments?: { days: { day: string; amount_minor: number; count: number }[]; today_minor: number; total_minor: number; month_minor: number; expenses_month_minor: number | null; unpaid_invoices: number; unpaid_minor: number; currency: string }
   routers?: { active: number; retired: number; with_incidents?: number }
+  mpesa?: {
+    unmatched_test: number; unmatched_live: number; awaiting_test: number; awaiting_live: number
+    failed_prompts_7_days: number
+  }
 }
 
 export interface MpesaReport {

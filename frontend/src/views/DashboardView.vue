@@ -18,6 +18,34 @@ const summary = ref<DashboardSummary>({})
 // Monthly bills that are due or due soon (a reminder only says "usually due on day N"; it moves no money).
 type Bill = { id: string; label: string; supplier: string; amount_minor: number | null; day_of_month: number; active: boolean; status: 'paid' | 'due' | 'soon' | 'later' }
 const bills = ref<Bill[]>([])
+// Things a person has to look at. Practice (sandbox) items are labelled so they are never mistaken for money.
+type Need = { key: string; text: string; to: string; tone: 'warn' | 'info' }
+const needs = computed<Need[]>(() => {
+  const m = summary.value.mpesa
+  if (!m) return []
+  const list: Need[] = []
+  const many = (n: number, one: string, more: string) => `${n} ${n === 1 ? one : more}`
+  if (m.unmatched_live) list.push({ key: 'ul', tone: 'warn', to: '/mpesa', text: `${many(m.unmatched_live, 'M-Pesa payment', 'M-Pesa payments')} received but not matched to a customer` })
+  if (m.awaiting_live) list.push({ key: 'al', tone: 'warn', to: '/mpesa', text: `${many(m.awaiting_live, 'M-Pesa payment', 'M-Pesa payments')} waiting for Safaricom to confirm` })
+  if (m.unmatched_test) list.push({ key: 'ut', tone: 'info', to: '/mpesa', text: `${many(m.unmatched_test, 'practice payment', 'practice payments')} not matched (sandbox, no real money)` })
+  if (m.awaiting_test) list.push({ key: 'at', tone: 'info', to: '/mpesa', text: `${many(m.awaiting_test, 'practice payment', 'practice payments')} waiting to be confirmed (sandbox)` })
+  if (m.failed_prompts_7_days) list.push({ key: 'fp', tone: 'info', to: '/mpesa?tab=stk', text: `${many(m.failed_prompts_7_days, 'payment prompt', 'payment prompts')} failed or timed out in the last 7 days` })
+  return list
+})
+// Plain words for the activity list; anything not listed is shown as it is recorded.
+const actionWords: Record<string, string> = {
+  'mpesa.alert': 'M-Pesa alert sent',
+  'mpesa.stk.created': 'Payment prompt sent to a customer',
+  'mpesa.stk.failed': 'Payment prompt failed',
+  'mpesa.callback.received': 'Safaricom sent a payment notice',
+  'mpesa.callback.rejected': 'A payment notice was refused',
+  'mpesa.callback.registered': 'Payment notice address registered with Safaricom',
+  'mpesa.callback.token_rotated': 'Payment notice address replaced',
+  'mpesa.credentials.put': 'M-Pesa credentials saved',
+  'mpesa.initiator.put': 'M-Pesa initiator login saved',
+  'mpesa.certificate.put': 'Safaricom certificate saved',
+}
+const actionText = (action: string) => actionWords[action] ?? action
 const billsDue = computed(() => bills.value.filter((b) => b.active && (b.status === 'due' || b.status === 'soon')))
 
 // One dashboard address: platform staff with no ISP chosen see the platform summary here.
@@ -122,7 +150,7 @@ onMounted(async () => {
       </RouterLink>
     </div>
 
-    <div v-if="summary.payments || summary.tickets" class="split">
+    <div v-if="summary.payments || summary.tickets || needs.length" class="split">
       <div v-if="summary.payments" class="card">
         <div class="card-header"><h2>Payments, last 7 days</h2><p class="description">Money received per day (Nairobi time)</p></div>
         <div class="card-content">
@@ -145,6 +173,17 @@ onMounted(async () => {
             </li>
           </ul>
           <RouterLink to="/expenses" class="muted">Open expenses</RouterLink>
+        </div>
+      </div>
+      <div v-if="needs.length" class="card">
+        <div class="card-header"><h2>Payments that need a person</h2><p class="description">Open the M-Pesa page to deal with them</p></div>
+        <div class="card-content">
+          <ul class="attention" role="list">
+            <li v-for="n in needs" :key="n.key">
+              <RouterLink :to="n.to">{{ n.text }}</RouterLink>
+              <span class="badge" :class="n.tone === 'warn' ? 'badge-destructive' : 'badge-warning'">{{ n.tone === 'warn' ? 'Real money' : 'Practice' }}</span>
+            </li>
+          </ul>
         </div>
       </div>
       <div v-if="summary.tickets" class="card">
@@ -173,7 +212,7 @@ onMounted(async () => {
             <tr v-for="row in audit" :key="row.id">
               <td class="muted">{{ formatTime(row.occurred_at) }}</td>
               <td>{{ row.actor_email ?? (row.acting_as_platform ? 'Stemic support' : '—') }}</td>
-              <td class="mono">{{ row.action }}</td>
+              <td :title="row.action">{{ actionText(row.action) }}</td>
               <td>
                 <span class="badge" :class="row.outcome === 'success' ? 'badge-success' : row.outcome === 'denied' ? 'badge-warning' : 'badge-destructive'">
                   {{ row.outcome }}
