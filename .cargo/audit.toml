@@ -2,7 +2,7 @@
 #
 # RUSTSEC-2023-0071 (rsa, Marvin timing attack) affects private-key operations. Stemic now
 # compiles `rsa` directly, but only to ENCRYPT with Safaricom's public certificate
-# (backend/api/src/mpesa_sealer.rs). CI fails if private-key use (RsaPrivateKey, decrypt,
+# (backend/api/src/mpesa_sealer.rs). CI fails if private-key use (RsaPrivateKey, Pkcs1v15Sign,
 # sign) appears in the backend sources. The libsqlite3-sys advisory below is still only
 # in the lockfile.
 #
