@@ -40,7 +40,7 @@ Recorded as an owner review, not a third-party review. Answers from the running 
 | 1.2 | Yes | `main.rs`: worker starts only if `RADIUS_DISCONNECT_WORKER=1`. Default off. |
 | 1.3 | Yes | Authorize denies when entitlement is unknown. Fail-closed. |
 | 1.4 | Yes | Disconnect secret sealed as `radius.coa.<router-id>`. Not returned, not logged. |
-| 1.5 | Yes | App reaches only RADIUS/CoA ports it is given. No SSH/Winbox/API management path. Router manager is mock-only. |
+| 1.5 | Yes, with a note | No route or worker connects to a router. The router library (`isp-routeros`) does contain connection, TLS and write code and is compiled into the binary, but the API calls only the script builders, the setup preview and a mock read. No call site opens a connection. |
 
 ### 2. Job protocol
 
