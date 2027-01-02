@@ -1,6 +1,12 @@
 # cargo-audit configuration.
 #
-# Both advisories below are in crates that appear in Cargo.lock only because
+# RUSTSEC-2023-0071 (rsa, Marvin timing attack) affects private-key operations. Stemic now
+# compiles `rsa` directly, but only to ENCRYPT with Safaricom's public certificate
+# (backend/api/src/mpesa_sealer.rs). CI fails if private-key use (RsaPrivateKey, decrypt,
+# sign) appears in the backend sources. The libsqlite3-sys advisory below is still only
+# in the lockfile.
+#
+# The advisories below are in crates that appear in Cargo.lock only because
 # sqlx-macros-core lists the MySQL and SQLite drivers as optional dependencies;
 # Cargo records optional packages in the lockfile even when no enabled
 # feature uses them. We build sqlx with `postgres` only, so neither crate is
@@ -9,6 +15,6 @@
 # make these ignores invalid.
 [advisories]
 ignore = [
-    "RUSTSEC-2023-0071", # rsa (via sqlx-mysql): Marvin timing attack; no fixed release
+    "RUSTSEC-2023-0071", # rsa: Marvin timing attack, private-key operations only; no fixed release
     "RUSTSEC-2026-0459", # libsqlite3-sys (via sqlx-sqlite): bundled SQLite CVE
 ]
