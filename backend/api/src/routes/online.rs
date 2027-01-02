@@ -104,7 +104,7 @@ async fn queue_end(
         "INSERT INTO isp.radius_disconnects (tenant_id, router_id, customer_id, session_id, requested_by) \
          SELECT $1, $2, $3, $4, $5 \
           WHERE NOT EXISTS (SELECT 1 FROM isp.radius_disconnects d \
-                             WHERE d.tenant_id = $1 AND d.session_id = $4 AND d.state = 'pending')",
+                             WHERE d.tenant_id = $1 AND d.router_id = $2 AND d.session_id = $4 AND d.state = 'pending')",
     )
     .bind(tenant)
     .bind(router)
@@ -132,18 +132,24 @@ pub async fn end_session(
         true,
     )
     .await?;
-    let found: Option<(Uuid, Option<Uuid>)> = sqlx::query_as(
+    let found: Vec<(Uuid, Option<Uuid>)> = sqlx::query_as(
         "SELECT router_id, customer_id FROM isp.radius_sessions \
           WHERE tenant_id = $1 AND session_id = $2 AND NOT closed \
          UNION ALL \
          SELECT router_id, NULL FROM isp.hotspot_sessions \
-          WHERE tenant_id = $1 AND session_id = $2 AND NOT closed LIMIT 1",
+          WHERE tenant_id = $1 AND session_id = $2 AND NOT closed LIMIT 2",
     )
     .bind(tenant.tenant_id)
     .bind(&session)
-    .fetch_optional(&mut *tx)
+    .fetch_all(&mut *tx)
     .await?;
-    let (router, customer) = found.ok_or(ApiError::NotFound)?;
+    // A session id is only unique per router. Never guess which router's session to end.
+    if found.len() > 1 {
+        return Err(ApiError::BadRequest(
+            "that session id is open on more than one router".into(),
+        ));
+    }
+    let (router, customer) = found.into_iter().next().ok_or(ApiError::NotFound)?;
     let queued = queue_end(
         &mut tx,
         tenant.tenant_id,
@@ -202,14 +208,21 @@ pub async fn block(
     .await?;
     let device: Vec<u8> = match (&request.session_id, &request.mac) {
         (Some(session), None) => {
-            let row: Option<Vec<u8>> = sqlx::query_scalar(
-                "SELECT device FROM isp.hotspot_sessions WHERE tenant_id = $1 AND session_id = $2",
+            let rows: Vec<Vec<u8>> = sqlx::query_scalar(
+                "SELECT device FROM isp.hotspot_sessions WHERE tenant_id = $1 AND session_id = $2 \
+                  ORDER BY updated_at DESC LIMIT 2",
             )
             .bind(tenant.tenant_id)
             .bind(session)
-            .fetch_optional(&mut *tx)
+            .fetch_all(&mut *tx)
             .await?;
-            row.ok_or(ApiError::NotFound)?
+            // A session id is only unique per router; two different devices would be a guess.
+            if rows.len() > 1 && rows[0] != rows[1] {
+                return Err(ApiError::BadRequest(
+                    "that session id belongs to different devices on different routers".into(),
+                ));
+            }
+            rows.into_iter().next().ok_or(ApiError::NotFound)?
         }
         (None, Some(mac)) => {
             let mac = radius::normalise_mac(mac)
