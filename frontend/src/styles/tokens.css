@@ -39,6 +39,7 @@
   --radius-xl: 14px;
   --shadow-xs: 0 1px 2px 0 #0000000d;
   --shadow-md: 0 4px 6px -1px #0000001a, 0 2px 4px -2px #0000001a;
+  --brand: #4f46e5;
   --sidebar-width: 220px;
   --header-height: 48px;
   --ease: cubic-bezier(0.4, 0, 0.2, 1);
@@ -67,6 +68,7 @@
     --sidebar: #171717;
     --sidebar-foreground: #fafafa;
     --sidebar-primary: #1447e6;
+    --brand: #818cf8;
     --sidebar-accent: #262626;
     --sidebar-border: rgba(255, 255, 255, 0.1);
     --success: #00d492;
