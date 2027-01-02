@@ -185,6 +185,7 @@ export interface RouterInventory {
   api_port: number
   tls_fingerprint: string
   revision: number
+  routeros_major?: number | null
   retired_at: string | null
   updated_at: string
 }

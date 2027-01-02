@@ -87,7 +87,7 @@ watch([id, () => session.me?.active_tenant?.id], () => { void load() })
     <div class="page-head">
       <div>
         <h1>{{ row?.name ?? 'Router' }}</h1>
-        <p v-if="row" class="muted">{{ row.site || 'No site' }}</p>
+        <p v-if="row" class="muted">{{ row.site || 'No site' }}<template v-if="row.routeros_major"> · RouterOS {{ row.routeros_major }}</template></p>
       </div>
       <RouterLink to="/routers" class="btn btn-outline">All routers</RouterLink>
     </div>

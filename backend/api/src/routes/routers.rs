@@ -29,6 +29,7 @@ pub struct RouterView {
     pub api_port: i32,
     pub tls_fingerprint: String,
     pub revision: i64,
+    pub routeros_major: Option<i16>,
     #[serde(with = "time::serde::rfc3339::option")]
     pub retired_at: Option<OffsetDateTime>,
     #[serde(with = "time::serde::rfc3339")]
@@ -36,7 +37,7 @@ pub struct RouterView {
 }
 
 const FIELDS: &str =
-    "id, name, site, host(management_ip) AS management_ip, api_port, tls_fingerprint, revision, retired_at, updated_at";
+    "id, name, site, host(management_ip) AS management_ip, api_port, tls_fingerprint, revision, routeros_major, retired_at, updated_at";
 
 #[derive(Deserialize)]
 pub struct ListQuery {
@@ -92,10 +93,22 @@ pub struct Metadata {
     pub name: String,
     #[serde(default)]
     pub site: String,
+    /// 6 or 7, as staff say it. Not read from the router. Empty means not known.
+    #[serde(default)]
+    pub routeros_major: Option<i16>,
 }
 
 impl Metadata {
     fn validate(&self) -> ApiResult<()> {
+        match self.routeros_major {
+            None | Some(7) => {}
+            Some(6) => {
+                return Err(ApiError::BadRequest(
+                    "RouterOS 6 cannot join the WireGuard tunnel; upgrade the router to RouterOS 7 first".into(),
+                ))
+            }
+            Some(_) => return Err(ApiError::BadRequest("RouterOS version must be 6 or 7".into())),
+        }
         if self.name.trim().is_empty()
             || self.name.trim().chars().count() > 100
             || self.site.trim().chars().count() > 100
@@ -239,8 +252,8 @@ pub async fn register(
     )
     .await?;
     let row = sqlx::query_as::<_, RouterView>(&format!(
-        "INSERT INTO isp.routers (tenant_id,id,name,site,management_ip,api_port,tls_fingerprint,credential_name,created_by) \
-         VALUES ($1,$2,$3,$4,$5::inet,$6,$7,$8,$9) RETURNING {FIELDS}"
+        "INSERT INTO isp.routers (tenant_id,id,name,site,management_ip,api_port,tls_fingerprint,credential_name,created_by,routeros_major) \
+         VALUES ($1,$2,$3,$4,$5::inet,$6,$7,$8,$9,$10) RETURNING {FIELDS}"
     ))
     .bind(tenant.tenant_id)
     .bind(id)
@@ -251,6 +264,7 @@ pub async fn register(
     .bind(pin)
     .bind(secret_name)
     .bind(ctx.user_id)
+    .bind(request.metadata.routeros_major)
     .fetch_one(&mut *tx)
     .await?;
     audit::record(
@@ -315,13 +329,14 @@ pub async fn update(
     .await?;
     require_current(&mut tx, tenant.tenant_id, id, request.revision).await?;
     let row = sqlx::query_as::<_, RouterView>(&format!(
-        "UPDATE isp.routers SET name=$3,site=$4,revision=revision+1,updated_at=now() \
+        "UPDATE isp.routers SET name=$3,site=$4,routeros_major=$5,revision=revision+1,updated_at=now() \
          WHERE tenant_id=$1 AND id=$2 RETURNING {FIELDS}"
     ))
     .bind(tenant.tenant_id)
     .bind(id)
     .bind(request.metadata.name.trim())
     .bind(request.metadata.site.trim())
+    .bind(request.metadata.routeros_major)
     .fetch_one(&mut *tx)
     .await?;
     audit::record(
