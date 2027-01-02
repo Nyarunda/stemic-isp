@@ -251,11 +251,17 @@ export interface PortalSettings {
   accent_color: string; care_phone: string; notice: string; enabled: boolean
   advert_image_url?: string; advert_link_url?: string; advert_alt?: string; pause_when_offline?: boolean; devices_per_pass?: number
 }
-export interface PassOffer { id: string; name: string; duration_minutes: number; price_minor: number }
+export interface PassOffer { id: string; name: string; duration_minutes: number; price_minor: number; down_kbps?: number; up_kbps?: number }
 export interface PortalPage extends PortalSettings { plans: PassOffer[]; sales_paused?: boolean }
 export interface HotspotOrder {
   id: string; plan_name: string; duration_minutes: number; gross_minor: number
   status: 'pending' | 'paid'; expires_at: string
+}
+
+/** 5000 kbps -> "5 Mbps"; below 1 Mbps it stays in kbps. */
+export function formatSpeed(kbps: number): string {
+  if (kbps >= 1000) { const m = kbps / 1000; return `${Number.isInteger(m) ? m : m.toFixed(1)} Mbps` }
+  return `${kbps} kbps`
 }
 
 export function formatDuration(minutes: number): string {

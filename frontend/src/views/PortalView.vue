@@ -2,7 +2,7 @@
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { useRoute } from 'vue-router'
 import PortalSheet from '../components/PortalSheet.vue'
-import { ApiError, api, formatDuration, formatKes, newKey, type HotspotOrder, type PassOffer, type PortalPage } from '../api'
+import { ApiError, api, formatDuration, formatKes, formatSpeed, newKey, type HotspotOrder, type PassOffer, type PortalPage } from '../api'
 
 // The page a phone sees when it joins an ISP's WiFi. No sign-in; everything
 // shown comes from that ISP's own public portal address.
@@ -48,6 +48,17 @@ const style = computed(() => {
     '--bg': p.bg, '--card': p.card, '--text': p.text, '--muted': p.muted, '--line': p.border,
     '--accent': page.value?.accent_color ?? '#0f766e',
   }
+})
+
+// The pass name is only worth a line when it says more than the length already shown.
+function showName(offer: PassOffer) {
+  const name = offer.name.trim().toLowerCase().replace(/s$/, '')
+  const length = formatDuration(offer.duration_minutes).toLowerCase().replace(/s$/, '')
+  return name !== '' && name !== length && name.replace(/\s+/g, '') !== length.replace(/\s+/g, '')
+}
+const devicesText = computed(() => {
+  const n = page.value?.devices_per_pass ?? 1
+  return n === 1 ? '1 device' : `Up to ${n} devices`
 })
 
 async function load() {
@@ -208,7 +219,12 @@ onUnmounted(() => { disposed = true; stopPolling() })
             <button type="button" class="plan" :disabled="busy || page.sales_paused" @click="pick(offer)">
               <span class="plan-main">
                 <span class="plan-time">{{ formatDuration(offer.duration_minutes) }}</span>
-                <span class="plan-name">{{ offer.name }}</span>
+                <span v-if="showName(offer)" class="plan-name">{{ offer.name }}</span>
+                <span v-if="offer.down_kbps" class="plan-facts">
+                  <span>↓ {{ formatSpeed(offer.down_kbps) }}</span>
+                  <span v-if="offer.up_kbps">↑ {{ formatSpeed(offer.up_kbps) }}</span>
+                  <span>{{ devicesText }}</span>
+                </span>
               </span>
               <span class="plan-buy"><span class="plan-price">{{ formatKes(offer.price_minor) }}</span><span class="go">Buy</span></span>
             </button>
@@ -239,6 +255,7 @@ onUnmounted(() => { disposed = true; stopPolling() })
           <label for="phone">M-Pesa phone number</label>
           <input id="phone" v-model="phone" inputmode="tel" autocomplete="tel" placeholder="0712 345 678" :disabled="!!order || busy" required />
           <p v-if="order" class="muted small">To change your phone number, close this window and select a pass again. If you already approved payment, check its status first.</p>
+          <p class="sandbox-note" role="note"><strong>Practice payment.</strong> This is a test: no real money moves and no internet access is given.</p>
           <button class="primary" type="submit" :disabled="busy || checking || !retryable || orderExpired || page.sales_paused">
             {{ busy ? 'Please wait…' : `Test pay ${formatKes(order?.gross_minor ?? choice.price_minor)}` }}
           </button>
@@ -283,6 +300,7 @@ onUnmounted(() => { disposed = true; stopPolling() })
 .hero h1 { font-size: 28px; line-height: 1.15; margin: 6px 0 6px; }
 .lead { margin: 0; opacity: 0.92; }
 .muted { color: var(--muted); }
+.sandbox-note { margin: 0; padding: 8px 10px; border: 1px dashed var(--line); border-radius: 8px; font-size: 13px; color: var(--muted); }
 .small { font-size: 14px; }
 .msg { text-align: center; margin: 40px 0; color: var(--muted); }
 .advert { display: block; margin: 12px 0; }
@@ -295,6 +313,7 @@ onUnmounted(() => { disposed = true; stopPolling() })
 .plan:active:not(:disabled) { transform: scale(0.99); }
 .plan-main { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 .plan-time { font-size: 18px; font-weight: 700; }
+.plan-facts { display: flex; flex-wrap: wrap; gap: 4px 10px; color: var(--muted); font-size: 13px; }
 .plan-name { color: var(--muted); font-size: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .plan-buy { display: flex; align-items: center; gap: 10px; }
 .plan-price { color: var(--accent); font-weight: 800; font-size: 18px; white-space: nowrap; }

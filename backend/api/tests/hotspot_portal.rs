@@ -162,6 +162,9 @@ async fn the_portal_is_off_until_enabled_and_shows_only_its_own_hotspot_passes()
     assert_eq!(offers.len(), 1);
     assert_eq!(offers[0]["id"], hotspot.to_string());
     assert_eq!(offers[0]["price_minor"], 2_000);
+    // The page also says how fast each pass is.
+    assert!(offers[0]["down_kbps"].as_i64().unwrap() > 0);
+    assert!(offers[0]["up_kbps"].as_i64().unwrap() > 0);
 
     // Staff rules: support cannot change branding; bad values are refused.
     let denied = call(
