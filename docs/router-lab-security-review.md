@@ -1,8 +1,8 @@
 # Router lab security review checklist
 
-Status: questions for the independent reviewer. Not an authorisation to write to routers.
+Status: owner review answered. Not an authorisation to write to routers.
 Draws on `docs/domain-types/` (reference only) and `docs/notes-radius-coa.md`.
-Router writes stay blocked until this review is answered and the owner gives written authorisation.
+Router writes stay blocked until the remaining open items below are closed and the owner signs `docs/router-write-authorisation-DRAFT.md`.
 
 The domain-type files are design notes. They are not migrations and must not be built from until the owner says so.
 
@@ -27,6 +27,80 @@ Reference files (do not treat as code to ship):
 - `docs/domain-types/applied_state.rs`
 - `docs/domain-types/mock_worker.rs`
 - `docs/domain-types/migration_sketch.sql`
+
+## Owner review answers (2 Jan 2027)
+
+Recorded as an owner review, not a third-party review. Answers from the running code today. Where the checklist says "not built", the answer is "not applicable yet".
+
+### 1. Trust boundary
+
+| # | Answer | Evidence |
+|---|--------|----------|
+| 1.1 | Yes | Payment creates entitlement; RADIUS authorize decides on connect. No direct router call from webhook or portal. |
+| 1.2 | Yes | `main.rs`: worker starts only if `RADIUS_DISCONNECT_WORKER=1`. Default off. |
+| 1.3 | Yes | Authorize denies when entitlement is unknown. Fail-closed. |
+| 1.4 | Yes | Disconnect secret sealed as `radius.coa.<router-id>`. Not returned, not logged. |
+| 1.5 | Yes, with a note | No route or worker connects to a router. The router library (`isp-routeros`) does contain connection, TLS and write code and is compiled into the binary, but the API calls only the script builders, the setup preview and a mock read. No call site opens a connection. |
+
+### 2. Job protocol
+
+| # | Answer |
+|---|--------|
+| 2.1–2.8 | Not applicable yet. Claims, leases, generation, snapshots and `MutationBlocked` exist only in `docs/domain-types/job_protocol.rs`. Not in running code or migrations. |
+
+### 3. Idempotency and desired state
+
+| # | Answer |
+|---|--------|
+| 3.1–3.5 | Not applicable yet. No mutation job queue. |
+
+### 4. Hotspot access
+
+| # | Answer | Evidence |
+|---|--------|----------|
+| 4.1 | Yes | Pass only after committed payment or voucher redeem. |
+| 4.2 | Decision recorded below | Running code reads portal device limit (1–5) at each login; does not snapshot. Lowering the limit does not remove already-added devices. |
+| 4.3 | Yes | Only HMAC device key stored, not raw MAC. |
+| 4.4 | Yes | 24 h redeem window enforced in `radius.rs`. |
+| 4.5 | Not applicable yet | No activation path that writes to a router. |
+| 4.6 | Yes | Current path is payment → entitlement → RADIUS authorize. No router write. |
+
+### 5. Disconnect and CoA
+
+| # | Answer | Evidence |
+|---|--------|----------|
+| 5.1 | Yes | Disconnect-Request carries identification attributes only. |
+| 5.2 | Yes | Secret per router, sealed as `radius.coa.<router-id>`. |
+| 5.3 | No | No packet capture or lab-router test recorded. Code has never met a real router. |
+| 5.4 | Yes | No CoA-Request (code 43) encoder. |
+| 5.5 | Not applicable yet | CoA not implemented. |
+
+### 6. Network path and lab
+
+| # | Answer | Evidence |
+|---|--------|----------|
+| 6.1 | Yes | RADIUS listens only on the tunnel address. |
+| 6.2 | Not applicable yet | RadSec not built. |
+| 6.3 | Not sure | Lab router isolation and backup are operator actions. Not verified in code. |
+| 6.4 | Partial | Router manager has a mock path. No recorded one-success / one-failure mock job for a mutation. |
+
+### 7. Tenancy
+
+| # | Answer | Evidence |
+|---|--------|----------|
+| 7.1 | Not applicable yet | No mutation job queue. Tenant scoping exists on existing tables. |
+| 7.2 | Yes | RLS / tenant scope on router and secret reads. |
+| 7.3 | Yes | Active ISP comes from the server-side session. |
+
+## Still open before any write
+
+These must be closed by the owner. They are not closed by this document.
+
+1. **5.3** — Disconnect has never been tested on hardware. Answer stays **No** until a packet capture or log (secret redacted) is recorded on the lab router.
+2. **4.2** — Device-limit rule. Decision for the current pilot: keep the running behaviour (read the portal setting at each login; lowering the limit does not remove devices already added). A snapshot is not required while there is no router write. Revisit only if a write path is later authorised.
+3. **6.3** — Confirm the lab router is disposable, backed up (`/system backup save`), and has no production SSID. Owner to confirm.
+4. **6.4** — Record one mock success and one mock failure (redacted outcomes) before any live target.
+5. **Authorisation** — Sign `docs/router-write-authorisation-DRAFT.md` for the named router and the named job types. The form stays unsigned until the owner signs it. Signing is the owner's act.
 
 ## 1. Trust boundary
 
@@ -66,7 +140,7 @@ Reference files (do not treat as code to ship):
 | # | Question | What "yes" looks like |
 |---|----------|------------------------|
 | 4.1 | Is a pass created only after a committed payment or a single-use voucher redemption? | No pass from an unconfirmed callback. |
-| 4.2 | Is the device limit fixed when the pass is made? | Domain types propose a snapshot. The running code does not snapshot: it reads the ISP's portal setting (1 to 5, default 1) at each login, and lowering it never removes devices already added. Reviewer decides whether a snapshot is needed before any router write. |
+| 4.2 | Is the device limit fixed when the pass is made? | Domain types propose a snapshot. The running code does not snapshot: it reads the ISP's portal setting (1 to 5, default 1) at each login, and lowering it never removes devices already added. Decision for the pilot: keep the running behaviour. Snapshot is not required while there is no router write. |
 | 4.3 | Is raw MAC never stored? | Only HMAC (`device_key`) and `key_version`. |
 | 4.4 | Is first activation limited (proposed 24 h from pass creation)? | After `redeem_by`, `RedeemByPassed`. |
 | 4.5 | Is activation blocked until fencing and owner approval? | `ActivationBlocked` until the review passes. |
@@ -78,7 +152,7 @@ Reference files (do not treat as code to ship):
 |---|----------|------------------------|
 | 5.1 | Does Disconnect-Request carry only identification attributes? | User-Name, Acct-Session-Id, NAS-Identifier. No rate VSA. |
 | 5.2 | Is the secret per router and sealed? | `radius.coa.<router-id>`. |
-| 5.3 | Has Disconnect been tested on the lab router? | Packet capture or log with secret redacted. Database-only tests are not enough for a "yes". |
+| 5.3 | Has Disconnect been tested on the lab router? | Packet capture or log with secret redacted. Database-only tests are not enough for a "yes". **Answer: No. Not tested on hardware.** |
 | 5.4 | Is CoA-Request absent? | No code 43 encoder. Mid-session rate change is not possible. |
 | 5.5 | Before any production CoA, are Event-Timestamp and Message-Authenticator required, or is an accepted equivalent in place? | Reviewer states which control is enough. |
 
@@ -88,8 +162,8 @@ Reference files (do not treat as code to ship):
 |---|----------|------------------------|
 | 6.1 | Is RADIUS inside the private WireGuard link by default? | Not exposed on the public internet. |
 | 6.2 | If RadSec is proposed, is the listener tested and are client certificates required? | Template alone is not enough. Rotation designed before go-live. |
-| 6.3 | Is the lab router disposable, backed up, and isolated from production customers? | `/system backup save` done. No production SSID on that device. |
-| 6.4 | Is there a mock router path that must pass before any live target? | One success and one failure recorded, then a live target is configured. |
+| 6.3 | Is the lab router disposable, backed up, and isolated from production customers? | `/system backup save` done. No production SSID on that device. **Owner to confirm.** |
+| 6.4 | Is there a mock router path that must pass before any live target? | One success and one failure recorded, then a live target is configured. **Not yet recorded.** |
 
 ## 7. Tenancy
 
@@ -119,4 +193,4 @@ The reviewer can say yes only if all of these hold:
 - The first live write, if any, is limited to the named lab router under written authorisation.
 - The current pilot path (payment → entitlement → RADIUS authorize) needs no router write, and that remains the path until authorisation.
 
-A "yes" on this checklist is not permission to build. The owner still has to authorise the named router and the named job types in writing.
+A "yes" on this checklist is not permission to build. The owner still has to authorise the named router and the named job types in writing. The form stays unsigned until the owner signs it.
